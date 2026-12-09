@@ -53,6 +53,6 @@ jobs:
 
       - name: Upload SARIF results to code scanning
         if: github.event_name != 'pull_request'
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5 # Renovate will pin to SHA on first scan
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6 # Renovate will pin to SHA on first scan
         with:
           sarif_file: results.sarif
