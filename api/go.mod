@@ -3,21 +3,21 @@ module github.com/pypx/api
 go 1.27.4
 
 require (
-	github.com/getkin/kin-openapi v0.153.0
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-chi/cors v1.2.2
 	github.com/pypx/goopy v0.0.0
-	github.com/yuin/goldmark-highlighting/v3 v3.1.1
-	github.com/yuin/goldmark/v2 v2.1.16
+	github.com/yuin/goldmark-highlighting/v3 v3.1.2
+	github.com/yuin/goldmark/v2 v2.1.17
 	golang.org/x/sync v0.25.0
 	golang.org/x/time v0.16.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
-	github.com/alecthomas/chroma/v3 v3.0.0-alpha.5 // indirect
+	github.com/alecthomas/chroma/v3 v3.1.0 // indirect
 	github.com/dlclark/regexp2 v1.12.0 // indirect
-	github.com/dlclark/regexp2/v2 v2.10.0 // indirect
+	github.com/dlclark/regexp2/v2 v2.10.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-openapi/jsonpointer v1.0.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
