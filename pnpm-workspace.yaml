@@ -15,5 +15,6 @@ ignoredOptionalDependencies:
 # Security overrides for transitive dependencies with no patched release in
 # their parents' ranges (pnpm audit). Remove each one when the parent moves.
 overrides:
-  glob: '>=14.0.2'
-  minimatch: '>=11.0.1'
+  tar: '>=8.0.2'
+  glob: '>=14.0.6'
+  minimatch: '>=11.0.10'
