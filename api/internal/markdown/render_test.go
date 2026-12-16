@@ -146,6 +146,25 @@ func TestRenderSafe_FencedCodeBlockSyntaxHighlight(t *testing.T) {
 	run(t, "```python\nprint('hello')\n```", "<span")
 }
 
+// Changelog pages ship no highlighting stylesheet, so token colors must arrive
+// inline, and code that looks like markup must stay text. Both depend on the
+// highlighter and lexer libraries, so this holds across their upgrades.
+func TestRenderSafe_HighlightedCodeKeepsInlineColorsAndEscapes(t *testing.T) {
+	got, err := RenderSafe("```html\n<script>alert(1)</script>\n```")
+	if err != nil {
+		t.Fatalf("RenderSafe() error: %v", err)
+	}
+	// #f92672 is monokai's tag color.
+	for _, want := range []string{`style="color:#f92672">script</span>`, "&lt;"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output does not contain %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "<script") {
+		t.Errorf("code block emitted a live tag: %q", got)
+	}
+}
+
 func TestRenderSafe_IndentedCodeBlock(t *testing.T) {
 	run(t, "    pip install pkg\n", "<code>")
 }
