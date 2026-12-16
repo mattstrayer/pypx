@@ -34,7 +34,7 @@
     "@vueuse/nuxt": "15.1.0",
     "fuse.js": "7.5.0",
     "nuxt": "4.6.4",
-    "shiki": "4.6.0",
+    "shiki": "4.6.1",
     "tailwindcss": "4.3.5",
     "vite": "8.3.8",
     "vue": "3.5.46",
@@ -43,7 +43,7 @@
   },
   "devDependencies": {
     "@nuxt/test-utils": "4.4.0",
-    "@takumi-rs/core": "2.22.1",
+    "@takumi-rs/core": "2.23.2",
     "@vue/test-utils": "2.6.0",
     "@vueuse/core": "15.1.0",
     "happy-dom": "21.0.4",
