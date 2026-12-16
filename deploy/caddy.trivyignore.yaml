@@ -1,0 +1,48 @@
+# Fixable high or critical findings in the official Caddy image that pypx's
+# setup does not reach. The Docker workflow reads this file when it scans the
+# image that docker-compose.prod.yml runs.
+#
+# Each entry names exact package versions, so it stops matching when a new image
+# changes the package. If the finding is still there, the scan reports it again
+# and the reason needs a fresh check. Delete entries the image no longer needs.
+vulnerabilities:
+  - id: CVE-2026-140044
+    purls:
+      - pkg:apk/alpine/busybox@1.37.0-r31
+      - pkg:apk/alpine/busybox-binsh@1.37.0-r31
+      - pkg:apk/alpine/ssl_client@1.37.0-r31
+    statement: >-
+      The flaw is in the httpd start script of busybox-extras-openrc. The image
+      does not install that package and has no httpd.
+
+  - id: CVE-2026-107494
+    purls:
+      - pkg:apk/alpine/libcrypto3@3.5.9-r0
+      - pkg:apk/alpine/libssl3@3.5.9-r0
+    statement: >-
+      The flaw is in OpenSSL's QUIC code. The container runs only Caddy, a
+      static Go binary that does not load OpenSSL.
+
+  - id: CVE-2026-124709
+    purls:
+      - pkg:apk/alpine/libcrypto3@3.5.9-r0
+      - pkg:apk/alpine/libssl3@3.5.9-r0
+    statement: >-
+      The flaw is in OpenSSL's QUIC server code. The container runs only Caddy,
+      a static Go binary that does not load OpenSSL.
+
+  - id: CVE-2026-116591
+    purls:
+      - pkg:golang/github.com/klauspost/compress@v1.20.1
+    statement: >-
+      The flaw is in zstd decompression. Caddy only compresses with zstd, and
+      the v2.11.9 binary does not contain the functions that crash
+      (huff0.ReadTable and fse.Decompress). govulncheck reports a path to them
+      from the encoder, but that call is behind a debug constant set to false.
+
+  - id: CVE-2026-78661
+    purls:
+      - pkg:golang/golang.org/x/net@v0.60.0
+    statement: >-
+      The flaw is in the HTML parser. In Caddy v2.11.9 only the help pages of
+      the smallstep/cli-utils library use it, and Caddy never calls them.

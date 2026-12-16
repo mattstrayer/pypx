@@ -184,3 +184,42 @@ jobs:
         with:
           sarif_file: trivy-${{ matrix.service }}.sarif
           category: trivy-${{ matrix.service }}
+
+  # pypx runs the official Caddy image, so a fix usually waits on a new upstream
+  # build rather than on the change being merged. That is why this reports to the
+  # Security tab and never blocks.
+  trivy-caddy:
+    name: trivy (caddy)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the deployed image
+        id: image
+        run: |
+          ref=$(yq -e '.services.caddy.image' deploy/docker-compose.prod.yml)
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master
+        with:
+          image-ref: ${{ steps.image.outputs.ref }}
+          format: sarif
+          output: trivy-caddy.sarif
+          scanners: vuln
+          severity: 'CRITICAL,HIGH'
+          # Without this the action ignores severity for SARIF output.
+          limit-severities-for-sarif: true
+          ignore-unfixed: true
+          trivyignores: deploy/caddy.trivyignore.yaml
+          exit-code: '0'
+
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-caddy.sarif
+          category: trivy-caddy
