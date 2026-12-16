@@ -32,6 +32,8 @@ depends_on: [api (healthy), web (healthy)]
 ```
 Handles TLS, routes traffic, adds security headers. Volumes for certificate persistence (`caddy_data`, `caddy_config`).
 
+Production runs the official image, pinned by digest. On every push to `main` the Docker workflow scans that image and reports fixable high and critical findings in GitHub's Security tab. [`deploy/caddy.trivyignore.yaml`](../../deploy/caddy.trivyignore.yaml) records the findings that do not apply to this setup and why.
+
 ### api
 ```yaml
 build: ./api
