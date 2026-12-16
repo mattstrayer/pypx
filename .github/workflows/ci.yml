@@ -50,27 +50,21 @@ jobs:
               - '.github/workflows/ci.yml'
 
   api:
-    name: API (Go ${{ matrix.go-version }})
+    name: API (Go 1.27.x)
     needs: changes
     if: ${{ needs.changes.outputs.api == 'true' }}
     runs-on: ubuntu-latest
     env:
-      # Test the matrix version, not the one go.mod's toolchain line names.
       GOTOOLCHAIN: local
-    strategy:
-      fail-fast: false
-      matrix:
-        # go.mod's `go` line is the minimum we support and its `toolchain`
-        # line is the version we ship (matching the golang base image). For
-        # the API both are 1.27: goldmark-highlighting/v3 requires go 1.27.
-        go-version: ['1.27.x']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ matrix.go-version }}
+          # go.mod names the exact release the image ships. A `1.27.x` range
+          # takes the runner's cached patch, which may be older than go.mod allows.
+          go-version-file: api/go.mod
           cache-dependency-path: api/go.sum
       - name: go vet
         working-directory: api
@@ -78,7 +72,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: v2.16.0
           working-directory: api
       - name: go test
         working-directory: api
@@ -119,7 +113,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: v2.16.0
           working-directory: goopy
       - name: go test
         working-directory: goopy
@@ -137,10 +131,10 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.22.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          version: 12.29.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.15.0'
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - name: Install
@@ -167,10 +161,10 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.22.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          version: 12.29.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.15.0'
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - name: Install
@@ -195,7 +189,7 @@ jobs:
       - name: Validate
         run: |
           docker run --rm -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5 \
+            caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
   web-typecheck:
@@ -209,10 +203,10 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 12.22.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          version: 12.29.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.13.1'
+          node-version: '26.15.0'
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - name: Install

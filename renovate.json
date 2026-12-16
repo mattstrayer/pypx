@@ -177,7 +177,7 @@
       "description": "Keep the security floors in pnpm-workspace.yaml as >= ranges. A pin would stop them from picking up later patched versions. Lock file maintenance moves the resolved versions. Only the workspace overrides match, so these packages keep rangeStrategy pin elsewhere.",
       "matchManagers": ["npm"],
       "matchDepTypes": ["pnpm-workspace.overrides"],
-      "matchPackageNames": ["glob", "minimatch", "node-forge"],
+      "matchPackageNames": ["glob", "minimatch", "node-forge", "tar"],
       "rangeStrategy": "replace"
     },
     {

@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 WORKDIR /app
 
 # Copy goopy module first (local dependency).
@@ -13,7 +13,7 @@ RUN go mod download
 COPY api/ ./
 RUN CGO_ENABLED=0 go build -o /pypx-api ./cmd/server
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:5cae533270ab7301a6d13ec3c452b0c9e5b5072dd042cd66a03b3d870b7ee0f1
 RUN apk add --no-cache ca-certificates
 COPY --from=builder /pypx-api /pypx-api
 EXPOSE 8080

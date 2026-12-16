@@ -199,7 +199,7 @@ Full architecture documentation: [`docs/architecture/`](docs/architecture/)
 
 ## Development
 
-**Prerequisites:** Go 1.27.3+ (the `goopy` module alone needs 1.26.6+), Node.js 26 with pnpm, Docker + Compose
+**Prerequisites:** Go 1.27.5+ (the `goopy` module alone needs 1.26.6+), Node.js 26 with pnpm, Docker + Compose
 
 ```bash
 make install      # web dependencies (pnpm via mise)
