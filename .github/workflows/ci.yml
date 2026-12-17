@@ -35,6 +35,7 @@ jobs:
             api:
               - 'api/**'
               - 'api/Dockerfile' # redundant with api/** above — explicit so the Go version pin's reach is obvious
+              - 'goopy/**' # api builds goopy from source (replace in api/go.mod), so a goopy change can break its tests
               - '.github/workflows/ci.yml'
               - '.golangci.yml'
             goopy:
