@@ -125,3 +125,5 @@ dropping its coverage:
 4. Remove the old job in a later pull request.
 
 To drop a check for good, remove it from the ruleset first, then remove the job.
+
+Temporary line to see how the checks treat a documentation-only change.
