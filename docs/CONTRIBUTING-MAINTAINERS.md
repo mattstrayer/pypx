@@ -49,10 +49,13 @@ Rules:
 - [x] Restrict deletions
 - [x] Require linear history
 - [x] Block force pushes
-- [ ] Require a pull request before merging — **not enabled**. A required
-      approval would stop a sole maintainer from merging, since nobody can
-      approve their own pull request. The status check rule already refuses a
-      push to `main` whose commits have not passed the checks.
+- [ ] Require a pull request before merging — **not enabled**. Going through
+      pull requests is project policy (see
+      [`CONTRIBUTING.md`](../CONTRIBUTING.md#pull-requests)), not something
+      GitHub enforces here. GitHub does refuse a push to `main` whose commits
+      have not passed the required checks. If you enable this rule as the sole
+      maintainer, set required approvals to **0**: nobody can approve their own
+      pull request.
 - [x] Require status checks to pass
   - Require branches to be up to date before merging
   - Required checks, each with **GitHub Actions** as the expected source:
@@ -101,10 +104,22 @@ When adding a new workflow that should be required:
 2. Wait for it to run green on 2–3 unrelated PRs, including one that does not
    touch the files it covers. A job skipped by `if:` counts as passing, but a
    workflow skipped by a `paths:` filter never reports.
-3. Edit the `default` ruleset and add the check by name. The name is the job's
-   `name:` alone, without the workflow in front: `Web build`, not
-   `CI / Web build`.
+3. Edit the `default` ruleset and add the check under the exact name a pull
+   request run reports, such as `build (api)`. That is not always the `name:` in
+   the workflow file, where the same job reads `build (${{ matrix.service }})`,
+   and it never includes the workflow name: `Web build`, not `CI / Web build`.
 
-Renaming or removing a required job needs the same edit to the ruleset.
-Otherwise every pull request waits for the old name. `API (Go 1.27.x)` carries
-the Go version, so check it when moving to a new Go minor.
+### Renaming or removing a required check
+
+Every pull request waits for a required name that no longer reports, so keep
+names stable where you can. `API (Go 1.27.x)` carries the Go version, so changing
+it for a new Go minor is a rename. To rename a check without blocking merges or
+dropping its coverage:
+
+1. Land a job that reports the new name, and keep the old job beside it.
+2. Wait for the new name to run green on pull requests.
+3. Edit the `default` ruleset: add the new name and remove the old one in the
+   same save.
+4. Remove the old job in a later pull request.
+
+To drop a check for good, remove it from the ruleset first, then remove the job.

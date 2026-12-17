@@ -61,11 +61,11 @@ Examples: `feat: add conda-forge badge`, `fix: handle missing classifier field`
 
 ## Pull requests
 
-- All changes go through pull requests. Direct pushes to `main` are blocked.
+- All changes go through pull requests. This is project policy: GitHub does not require one, but it refuses a push to `main` whose commits have not passed the required checks.
 - One logical change per PR — keep scope tight.
 - PR title must follow the same Conventional Commits format as commit messages. The `PR Lint` check enforces this.
 - Squash merge is the only merge strategy. The PR title becomes the commit message on `main`, so make it descriptive.
-- All required checks must pass before merge. See `.github/workflows/` for the full list.
+- All required checks must pass before merge. The [maintainer guide](docs/CONTRIBUTING-MAINTAINERS.md#branch-protection-ruleset-for-main) lists them; other checks in `.github/workflows/` run without blocking a merge.
 - Run `go test ./...` before pushing API changes.
 - Describe the *why* in the PR body, not just the what.
 - Maintainer setup is documented in [`docs/CONTRIBUTING-MAINTAINERS.md`](docs/CONTRIBUTING-MAINTAINERS.md).
