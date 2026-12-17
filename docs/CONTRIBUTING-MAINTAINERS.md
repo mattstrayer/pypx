@@ -59,8 +59,8 @@ Rules:
 - [x] Require status checks to pass
   - Require branches to be up to date before merging
   - Required checks, each with **GitHub Actions** as the expected source:
-    - CI: `Detect changes`, `API (Go 1.27.x)`, `Web (Nuxt)`, `Web build`,
-      `Web typecheck`, `Caddyfile`
+    - CI: `Detect changes`, `API (Go 1.27.x)`, `goopy (all Go versions)`,
+      `Web (Nuxt)`, `Web build`, `Web typecheck`, `Caddyfile`
     - Docker: `build (api)`, `build (web)`, `compose-smoke`
     - Security: `gitleaks`, `govulncheck (api)`, `govulncheck (goopy)`,
       `osv-scanner`, `pnpm audit`, `dependency-review`
@@ -70,8 +70,10 @@ A required check that never reports blocks every merge, so these stay out:
 
 - `goopy (Go 1.26.x)` and `goopy (Go 1.27.x)`: when a pull request leaves goopy
   alone, the matrix never expands and the skipped job reports as
-  `goopy (Go ${{ matrix.go-version }})` instead. **A failing goopy test does not
-  block a merge**, so look at it before merging a goopy change.
+  `goopy (Go ${{ matrix.go-version }})` instead. `goopy (all Go versions)` covers
+  them: it always reports, fails unless every matrix job passed, and passes when
+  goopy was skipped. Changing the Go versions in the matrix needs no ruleset
+  edit.
 - `Analyze (...)`: CodeQL default setup does not run on pull requests from forks.
 - `trivy (...)`: scans run only on `main`.
 
