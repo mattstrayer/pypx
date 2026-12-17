@@ -37,45 +37,47 @@ Settings → Code & automation → Copilot → Code review:
 
 ### Branch protection ruleset for `main`
 
-Settings → Rules → Rulesets → New branch ruleset:
+Settings → Rules → Rulesets → `default` (or New branch ruleset):
 
-- **Name:** `main protection`
+- **Name:** `default`
 - **Enforcement status:** Active
 - **Bypass list:** empty (no admin bypass)
-- **Target branches:** include `main` (default branch)
+- **Target branches:** include the default branch (`main`)
 
 Rules:
 
 - [x] Restrict deletions
 - [x] Require linear history
 - [x] Block force pushes
-- [x] Require a pull request before merging
-  - Required approvals: **1**
-  - Dismiss stale pull request approvals when new commits are pushed
-  - Require review from Code Owners
-  - Require approval of the most recent reviewable push
+- [ ] Require a pull request before merging — **not enabled**. Going through
+      pull requests is project policy (see
+      [`CONTRIBUTING.md`](../CONTRIBUTING.md#pull-requests)), not something
+      GitHub enforces here. GitHub does refuse a push to `main` whose commits
+      have not passed the required checks. If you enable this rule as the sole
+      maintainer, set required approvals to **0**: nobody can approve their own
+      pull request.
 - [x] Require status checks to pass
   - Require branches to be up to date before merging
-  - Required checks (add by name as they appear after first run):
-    - `CI / API (Go)`
-    - `CI / goopy (Go)`
-    - `CI / Web (Nuxt)`
-    - `CI / Web build`
-    - `CI / Web typecheck`
-    - `Docker / build (api)`
-    - `Docker / build (web)`
-    - `Docker / compose-smoke`
-    - `Security / gitleaks`
-    - `Security / govulncheck (api)`
-    - `Security / govulncheck (goopy)`
-    - `Security / osv-scanner`
-    - `Security / pnpm audit`
-    - `Security / dependency-review`
-    - `Analyze (actions)`
-    - `Analyze (go)`
-    - `Analyze (javascript-typescript)`
-    - `Analyze (python)`
-    - `PR Lint / conventional-title`
+  - Required checks, each with **GitHub Actions** as the expected source:
+    - CI: `Detect changes`, `API (Go 1.27.x)`, `Web (Nuxt)`, `Web build`,
+      `Web typecheck`, `Caddyfile`
+    - Docker: `build (api)`, `build (web)`, `compose-smoke`
+    - Security: `gitleaks`, `govulncheck (api)`, `govulncheck (goopy)`,
+      `osv-scanner`, `pnpm audit`, `dependency-review`
+    - PR Lint: `conventional-title`
+
+A required check that never reports blocks every merge, so these stay out:
+
+- `goopy (Go 1.26.x)` and `goopy (Go 1.27.x)`: when a pull request leaves goopy
+  alone, the matrix never expands and the skipped job reports as
+  `goopy (Go ${{ matrix.go-version }})` instead. **A failing goopy test does not
+  block a merge**, so look at it before merging a goopy change.
+- `Analyze (...)`: CodeQL default setup does not run on pull requests from forks.
+- `trivy (...)`: scans run only on `main`.
+
+The rule binds admins too. To lift it, edit the ruleset and untick **Require
+status checks to pass**. Release tags are not affected: the ruleset covers only
+`main`, and `deploy.yml` pushes nothing but the tag.
 
 > **CodeQL note:** This repo uses GitHub's CodeQL **default setup** (Settings → Code security → Code scanning), which auto-runs Analyze for `actions`, `go`, `javascript-typescript`, and `python`. There is no `.github/workflows/codeql.yml`; default setup is sufficient and gets strictly more coverage. If you ever need custom queries or build modes, switch to advanced setup.
 
@@ -99,5 +101,25 @@ This only needs to be done once per package.
 When adding a new workflow that should be required:
 
 1. Land the workflow file. It runs on PRs but is not yet required.
-2. Wait for it to run green on 2–3 unrelated PRs.
-3. Edit the `main protection` ruleset and add the check by name.
+2. Wait for it to run green on 2–3 unrelated PRs, including one that does not
+   touch the files it covers. A job skipped by `if:` counts as passing, but a
+   workflow skipped by a `paths:` filter never reports.
+3. Edit the `default` ruleset and add the check under the exact name a pull
+   request run reports, such as `build (api)`. That is not always the `name:` in
+   the workflow file, where the same job reads `build (${{ matrix.service }})`,
+   and it never includes the workflow name: `Web build`, not `CI / Web build`.
+
+### Renaming or removing a required check
+
+Every pull request waits for a required name that no longer reports, so keep
+names stable where you can. `API (Go 1.27.x)` carries the Go version, so changing
+it for a new Go minor is a rename. To rename a check without blocking merges or
+dropping its coverage:
+
+1. Land a job that reports the new name, and keep the old job beside it.
+2. Wait for the new name to run green on pull requests.
+3. Edit the `default` ruleset: add the new name and remove the old one in the
+   same save.
+4. Remove the old job in a later pull request.
+
+To drop a check for good, remove it from the ruleset first, then remove the job.
