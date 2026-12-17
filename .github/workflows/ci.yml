@@ -120,6 +120,31 @@ jobs:
         # Skip tests tagged for the long-running ecosystem suite — that one is run on a schedule.
         run: go test -short ./...
 
+  # The ruleset for main requires this job instead of the matrix jobs. When the
+  # matrix is skipped, its jobs never report under their own names, and a
+  # required check that never reports blocks the merge.
+  goopy-result:
+    name: goopy (all Go versions)
+    needs: [changes, goopy]
+    # Without always(), a failed matrix job would skip this one, and GitHub
+    # counts a skipped required check as passing.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the goopy jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          GOOPY: ${{ needs.goopy.result }}
+        run: |
+          echo "Detect changes: $CHANGES, goopy: $GOOPY"
+          # goopy is also skipped when change detection fails, so a skip counts
+          # only after detection succeeded.
+          case "$CHANGES/$GOOPY" in
+            success/success | success/skipped) ;;
+            *) echo "::error::goopy did not pass on every Go version"; exit 1 ;;
+          esac
+
   web:
     name: Web (Nuxt)
     needs: changes
