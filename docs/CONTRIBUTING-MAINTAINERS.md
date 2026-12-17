@@ -37,45 +37,44 @@ Settings → Code & automation → Copilot → Code review:
 
 ### Branch protection ruleset for `main`
 
-Settings → Rules → Rulesets → New branch ruleset:
+Settings → Rules → Rulesets → `default` (or New branch ruleset):
 
-- **Name:** `main protection`
+- **Name:** `default`
 - **Enforcement status:** Active
 - **Bypass list:** empty (no admin bypass)
-- **Target branches:** include `main` (default branch)
+- **Target branches:** include the default branch (`main`)
 
 Rules:
 
 - [x] Restrict deletions
 - [x] Require linear history
 - [x] Block force pushes
-- [x] Require a pull request before merging
-  - Required approvals: **1**
-  - Dismiss stale pull request approvals when new commits are pushed
-  - Require review from Code Owners
-  - Require approval of the most recent reviewable push
+- [ ] Require a pull request before merging — **not enabled**. A required
+      approval would stop a sole maintainer from merging, since nobody can
+      approve their own pull request. The status check rule already refuses a
+      push to `main` whose commits have not passed the checks.
 - [x] Require status checks to pass
   - Require branches to be up to date before merging
-  - Required checks (add by name as they appear after first run):
-    - `CI / API (Go)`
-    - `CI / goopy (Go)`
-    - `CI / Web (Nuxt)`
-    - `CI / Web build`
-    - `CI / Web typecheck`
-    - `Docker / build (api)`
-    - `Docker / build (web)`
-    - `Docker / compose-smoke`
-    - `Security / gitleaks`
-    - `Security / govulncheck (api)`
-    - `Security / govulncheck (goopy)`
-    - `Security / osv-scanner`
-    - `Security / pnpm audit`
-    - `Security / dependency-review`
-    - `Analyze (actions)`
-    - `Analyze (go)`
-    - `Analyze (javascript-typescript)`
-    - `Analyze (python)`
-    - `PR Lint / conventional-title`
+  - Required checks, each with **GitHub Actions** as the expected source:
+    - CI: `Detect changes`, `API (Go 1.27.x)`, `Web (Nuxt)`, `Web build`,
+      `Web typecheck`, `Caddyfile`
+    - Docker: `build (api)`, `build (web)`, `compose-smoke`
+    - Security: `gitleaks`, `govulncheck (api)`, `govulncheck (goopy)`,
+      `osv-scanner`, `pnpm audit`, `dependency-review`
+    - PR Lint: `conventional-title`
+
+A required check that never reports blocks every merge, so these stay out:
+
+- `goopy (Go 1.26.x)` and `goopy (Go 1.27.x)`: when a pull request leaves goopy
+  alone, the matrix never expands and the skipped job reports as
+  `goopy (Go ${{ matrix.go-version }})` instead. **A failing goopy test does not
+  block a merge**, so look at it before merging a goopy change.
+- `Analyze (...)`: CodeQL default setup does not run on pull requests from forks.
+- `trivy (...)`: scans run only on `main`.
+
+The rule binds admins too. To lift it, edit the ruleset and untick **Require
+status checks to pass**. Release tags are not affected: the ruleset covers only
+`main`, and `deploy.yml` pushes nothing but the tag.
 
 > **CodeQL note:** This repo uses GitHub's CodeQL **default setup** (Settings → Code security → Code scanning), which auto-runs Analyze for `actions`, `go`, `javascript-typescript`, and `python`. There is no `.github/workflows/codeql.yml`; default setup is sufficient and gets strictly more coverage. If you ever need custom queries or build modes, switch to advanced setup.
 
@@ -99,5 +98,13 @@ This only needs to be done once per package.
 When adding a new workflow that should be required:
 
 1. Land the workflow file. It runs on PRs but is not yet required.
-2. Wait for it to run green on 2–3 unrelated PRs.
-3. Edit the `main protection` ruleset and add the check by name.
+2. Wait for it to run green on 2–3 unrelated PRs, including one that does not
+   touch the files it covers. A job skipped by `if:` counts as passing, but a
+   workflow skipped by a `paths:` filter never reports.
+3. Edit the `default` ruleset and add the check by name. The name is the job's
+   `name:` alone, without the workflow in front: `Web build`, not
+   `CI / Web build`.
+
+Renaming or removing a required job needs the same edit to the ruleset.
+Otherwise every pull request waits for the old name. `API (Go 1.27.x)` carries
+the Go version, so check it when moving to a new Go minor.
