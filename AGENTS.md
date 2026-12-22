@@ -4,96 +4,14 @@
 
 pypx is a modern frontend for PyPI (Python Package Index). It enriches PyPI's public data with search, dependency analysis, download stats, changelogs, security advisories, and API docs. Live at **https://pypx.app**.
 
-## Stack
+## Commands
 
-| Layer | Technology |
-|---|---|
-| API | Go 1.27, chi v5, goldmark (markdown→HTML), modernc.org/sqlite |
-| Frontend | Nuxt 4, Vue 3, Tailwind 4, VueUse, @nuxtjs/seo |
-| Search | SQLite FTS5 (porter + unicode61 tokenizer) |
-| Cache | Two-tier: in-memory LRU (1,000 entries) + SQLite persistent TTL store |
-| Doc extraction | Go, goopy (pure Go in-process wheel parser) |
-| Proxy | Caddy 2 |
-| Deploy | Docker Compose (Caddy + Go API + Nuxt) |
+The root `Makefile` is the source of truth for dev, test, lint and gentypes commands; run `make help`.
 
-## Directory Map
+## Rules not visible in the code
 
-```
-api/                    Go API service
-  cmd/server/main.go    Entry point — router, service wiring, graceful shutdown
-  internal/
-    cache/              Two-tier cache (memory.go, sqlite.go)
-    handler/            HTTP handlers (one file per route group)
-    pypi/               PyPI JSON API client
-    stats/              pypistats.org client
-    github/             GitHub API client + source implementations
-    gitlab/             GitLab API client + source implementations
-    osv/                OSV (vulnerability) client
-    conda/              conda-forge availability client
-    enrichment/         Pure functions: dependencies, wheels, platforms, cadence, maintainers
-    changelog/          Parallel source registry + parser + renderer
-    search/             FTS5 index (index.go)
-    worker/             Background sync worker (background.go)
-    textfmt/            Plain-text formatters for agent .txt endpoints (one file per resource)
-
-web/                    Nuxt 4 frontend
-  app/
-    pages/              Route components (index.vue, popular.vue, compare.vue, packages/[name].vue)
-    components/         Reusable UI components
-    composables/        useApi.ts, useSearchTypeahead.ts, usePackageManager.ts
-    types/api.ts        TypeScript interfaces matching Go response shapes
-  nuxt.config.ts        Build config, runtime config, SEO config
-
-goopy/                  Pure Go Python doc extractor (in-process)
-  internal/             Parser, extractor, wheel downloader, ecosystem tests
-
-docs/architecture/      Architecture documentation (Mermaid diagrams)
-Caddyfile               Reverse proxy routing + security headers
-docker-compose.yml      Full stack definition
-```
-
-## Key Files
-
-| File | Purpose |
-|---|---|
-| `api/cmd/server/main.go` | Service wiring, router setup, env var defaults |
-| `api/internal/cache/sqlite.go` | Persistent TTL cache with stale-while-revalidate |
-| `api/internal/cache/memory.go` | LRU memory layer wrapping SQLite cache |
-| `api/internal/handler/packages.go` | Core package endpoint — enrichment orchestration |
-| `api/internal/handler/changelog.go` | Changelog endpoint — delegates to registry |
-| `api/internal/handler/llms.go` | Discovery endpoint for plain-text routes |
-| `api/internal/textfmt/` | Pure formatter functions emitting plain text for /api/.../*.txt routes |
-| `api/internal/changelog/registry.go` | Parallel source fetch with priority selection |
-| `api/internal/search/index.go` | FTS5 index: Search(), TopByDownloads(), UpsertBatch() |
-| `api/internal/worker/background.go` | Index sync: SyncIndex() + SyncDownloads(), runs every 6h |
-| `api/internal/enrichment/dependencies.go` | PEP 508 `requires_dist` parser |
-| `api/internal/enrichment/wheels.go` | Install size + platform coverage from distribution files |
-| `web/app/composables/useApi.ts` | API wrapper — handles server vs. client base URL |
-| `web/app/pages/packages/[name].vue` | Main package page — SSR + client-side parallel loads |
-| `web/app/types/api.ts` | TypeScript type shim — re-exports from `api.gen.ts`; run `cd api && go run ./cmd/gentypes -out ../web/app/types/api.gen.ts` after changing a response struct |
-| `web/app/types/api.gen.ts` | Generated TypeScript interfaces (DO NOT EDIT — commit after regenerating) |
-| `api/cmd/gentypes/main.go` | Generator — reflects on Go response structs to emit `api.gen.ts` |
-| `web/nuxt.config.ts` | Runtime config: `apiBase` (server), `public.apiBase` (client); `fonts` (self-hosted Geist) |
-| `scripts/check-fonts-bundled.mjs` | Post-build guard: brand fonts must ship self-hosted, never from a third-party host. Run via `make check-fonts` after a web build; CI runs it in `web-build`. |
-
-## Development Commands
-
-The root `Makefile` is the source of truth for dev/test/lint/gentypes commands — run `make help` for the full list.
-
-```bash
-make dev-api      # Run Go API on :8080
-make dev-web      # Run Nuxt dev server on :3000 (proxies /api/* to :8080)
-make test         # Run all test suites (api, goopy, web)
-make test-api     # Go API tests
-make test-web     # Web tests (vitest)
-make test-goopy   # goopy tests (-short skips the scheduled ecosystem suite)
-make lint         # go vet (api, goopy) + oxlint (web)
-make typecheck    # Web typecheck (nuxi typecheck)
-make gentypes     # Regenerate web/app/types/api.gen.ts from Go response structs
-
-# Full stack
-docker compose up --build     # Production-like stack
-```
+- After changing a Go response struct, run `cd api && go run ./cmd/gentypes -out ../web/app/types/api.gen.ts` and commit the result. `web/app/types/api.gen.ts` is generated; never edit it by hand.
+- Brand fonts must ship self-hosted (Geist), never from a third-party host. `make check-fonts` enforces this after a web build, and CI runs it in `web-build`.
 
 ## Patterns to Follow
 
