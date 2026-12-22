@@ -14,6 +14,8 @@ FROM node:26.15.0-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b
 WORKDIR /app
 # The runtime only runs node, so drop the package managers the base image ships.
 RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+# Alpine publishes busybox security fixes before the base image is rebuilt.
+RUN apk upgrade --no-cache busybox
 COPY --from=builder /app/web/.output .output
 EXPOSE 3000
 CMD ["node", ".output/server/index.mjs"]
