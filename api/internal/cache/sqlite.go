@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -51,6 +52,12 @@ func New(dsn string) (*Cache, error) {
 		)
 	`)
 	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	// readiness holds the one row that CheckReady writes.
+	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS readiness (id INTEGER PRIMARY KEY, ticks INTEGER NOT NULL)`); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -202,4 +209,23 @@ func (c *Cache) ListPackageNames() ([]string, error) {
 		names = append(names, name)
 	}
 	return names, rows.Err()
+}
+
+// CheckReady verifies that the cache database accepts a write and returns it
+// on read. It uses its own connection with a busy timeout, because the pool's
+// other connections do not carry the pragma set in New.
+func (c *Cache) CheckReady(ctx context.Context) error {
+	conn, err := c.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `PRAGMA busy_timeout=2000`); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO readiness (id, ticks) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET ticks = ticks + 1`); err != nil {
+		return err
+	}
+	var ticks int64
+	return conn.QueryRowContext(ctx, `SELECT ticks FROM readiness WHERE id = 1`).Scan(&ticks)
 }

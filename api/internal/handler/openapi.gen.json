@@ -1573,7 +1573,7 @@
     },
     "/api/health": {
       "get": {
-        "description": "This route has no plain-text twin; `Accept: text/plain` is ignored. Server-side timeout: 30s.",
+        "description": "Answers 200 when the cache and search databases accept a write and read, the search index holds packages and the data volume has free space. Otherwise answers 503 with the same body and the failing check named. This route has no plain-text twin; `Accept: text/plain` is ignored. Server-side timeout: 30s.",
         "operationId": "getApiHealth",
         "responses": {
           "200": {
@@ -1581,12 +1581,31 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "checks": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "disk_free_bytes": {
+                      "type": "integer"
+                    },
+                    "index_packages": {
+                      "type": "integer"
+                    },
                     "status": {
+                      "enum": [
+                        "ok",
+                        "unavailable"
+                      ],
                       "type": "string"
                     }
                   },
                   "required": [
-                    "status"
+                    "status",
+                    "checks",
+                    "index_packages",
+                    "disk_free_bytes"
                   ],
                   "type": "object"
                 }
@@ -1635,7 +1654,7 @@
             "description": "Error. Upstream failures surface as 502; internal failures as 500."
           }
         },
-        "summary": "Liveness probe"
+        "summary": "Readiness probe"
       }
     },
     "/api/openapi.json": {

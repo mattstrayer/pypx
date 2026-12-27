@@ -152,6 +152,7 @@ func main() {
 		LLMS:      llmsHandler,
 		Compare:   compareHandler,
 		Diff:      diffHandler,
+		Health:    handler.NewHealth(sqliteCache, searchIdx, sqlitePath, handler.MinFreeBytes),
 	}, limiter.Limit)
 
 	srv := &http.Server{

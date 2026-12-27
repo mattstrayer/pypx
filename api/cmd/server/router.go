@@ -27,6 +27,8 @@ type apiHandlers struct {
 	LLMS      *handler.LLMSHandler
 	Compare   *handler.CompareHandler
 	Diff      *handler.DiffHandler
+	// Health is the readiness check; see handler.NewHealth.
+	Health http.HandlerFunc
 }
 
 // newRouter builds the API router. limit is the rate limiter's middleware; it
@@ -52,7 +54,7 @@ func newRouter(h apiHandlers, limit func(http.Handler) http.Handler) http.Handle
 		r.Use(middleware.Timeout(30 * time.Second))
 		r.Get("/api", handler.APIRoot)
 		r.Get("/api/", handler.APIRoot)
-		r.Get("/api/health", handler.Health)
+		r.Get("/api/health", h.Health)
 		r.Get("/api/openapi.json", handler.OpenAPI)
 		r.Get("/api/packages/{name}", h.Package.Serve)
 		r.Get("/api/packages/{name}/versions", h.Package.GetVersions)

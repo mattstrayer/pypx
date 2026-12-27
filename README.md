@@ -166,7 +166,7 @@ Full architecture documentation: [`docs/architecture/`](docs/architecture/)
 
 | Endpoint | Cache TTL | Description |
 |---|---|---|
-| `GET /api/health` | — | Health check |
+| `GET /api/health` | — | Readiness check: 200, or 503 when a database, the search index or disk space is failing |
 | `GET /api/packages/{name}` | 1 hour | Enriched package metadata |
 | `GET /api/packages/{name}/versions` | 1 hour | Full version history with file lists |
 | `GET /api/packages/{name}/dependencies` | 1 hour | Parsed dependency tree with extras |
