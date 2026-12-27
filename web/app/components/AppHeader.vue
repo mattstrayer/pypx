@@ -3,8 +3,18 @@ defineProps<{
   hideSearch?: boolean;
 }>();
 
-const { query, results, selectedIndex, isOpen, isLoading, onKeydown, navigateToResult, close } =
-  useSearchTypeahead();
+const {
+  query,
+  results,
+  selectedIndex,
+  isOpen,
+  isLoading,
+  error: searchError,
+  retry: retrySearch,
+  onKeydown,
+  navigateToResult,
+  close,
+} = useSearchTypeahead();
 const searchWrapper = ref<HTMLElement | null>(null);
 
 // Close dropdown when clicking outside the search wrapper
@@ -92,8 +102,10 @@ onUnmounted(() => {
             :results="results"
             :selected-index="selectedIndex"
             :loading="isLoading"
+            :error="searchError"
             :has-query="!!query.trim()"
             listbox-id="header-search-listbox"
+            @retry="retrySearch"
             @select="navigateToResult"
             @hover="(i) => (selectedIndex = i)"
           />

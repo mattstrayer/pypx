@@ -14,7 +14,12 @@ const periodOptions = [
 const period = ref("4w");
 
 const { fetchStats } = useApi();
-const { data: stats, pending } = useAsyncData(
+const {
+  data: stats,
+  pending,
+  error,
+  refresh,
+} = useAsyncData(
   () => `stats-${props.name}-${period.value}`,
   () => fetchStats(props.name, period.value),
   { server: false, watch: [period, () => props.name] },
@@ -143,6 +148,8 @@ const sparklineXLabels = computed(() => {
     <div v-if="pending" class="flex items-center justify-center py-24">
       <div class="h-8 w-8 animate-spin rounded-full border-2 border-subtle border-t-primary" />
     </div>
+
+    <FetchError v-else-if="error" message="Couldn't load download stats." @retry="refresh()" />
 
     <div v-else-if="stats" class="space-y-8">
       <!-- Hero stats row -->

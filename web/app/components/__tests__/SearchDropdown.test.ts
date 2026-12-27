@@ -47,4 +47,26 @@ describe("SearchDropdown", () => {
     const option = wrapper.find('[role="option"]');
     expect(option.attributes("id")).toBeUndefined();
   });
+
+  // Intent (PYPX-57, audit P14 web-error-states-misreported): a failed search is not "no results".
+  it("says search is unavailable, not 'No packages found', when the search failed, and offers retry", async () => {
+    const wrapper = await mountSuspended(SearchDropdown, {
+      props: { results: [], selectedIndex: -1, loading: false, hasQuery: true, error: true },
+    });
+
+    expect(wrapper.text()).toContain("Search is unavailable");
+    expect(wrapper.text()).not.toContain("No packages found");
+
+    await wrapper.find("button").trigger("click");
+    expect(wrapper.emitted("retry")).toHaveLength(1);
+  });
+
+  it("still says 'No packages found' when the search succeeded with no results", async () => {
+    const wrapper = await mountSuspended(SearchDropdown, {
+      props: { results: [], selectedIndex: -1, loading: false, hasQuery: true, error: false },
+    });
+
+    expect(wrapper.text()).toContain("No packages found");
+    expect(wrapper.text()).not.toContain("Search is unavailable");
+  });
 });

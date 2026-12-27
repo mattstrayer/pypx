@@ -1,6 +1,16 @@
 <script setup lang="ts">
-const { query, results, selectedIndex, isOpen, isLoading, onKeydown, navigateToResult, close } =
-  useSearchTypeahead();
+const {
+  query,
+  results,
+  selectedIndex,
+  isOpen,
+  isLoading,
+  error: searchError,
+  retry: retrySearch,
+  onKeydown,
+  navigateToResult,
+  close,
+} = useSearchTypeahead();
 const searchWrapper = ref<HTMLElement | null>(null);
 
 function onSearch() {
@@ -100,8 +110,10 @@ defineOgImage("SiteCard", {}, { width: 1200, height: 630 });
             :results="results"
             :selected-index="selectedIndex"
             :loading="isLoading"
+            :error="searchError"
             :has-query="!!query.trim()"
             listbox-id="hero-search-listbox"
+            @retry="retrySearch"
             @select="navigateToResult"
             @hover="(i) => (selectedIndex = i)"
           />

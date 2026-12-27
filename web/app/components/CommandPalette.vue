@@ -1,6 +1,16 @@
 <script setup lang="ts">
-const { query, results, selectedIndex, isOpen, isLoading, onKeydown, navigateToResult, reset } =
-  useSearchTypeahead();
+const {
+  query,
+  results,
+  selectedIndex,
+  isOpen,
+  isLoading,
+  error: searchError,
+  retry: retrySearch,
+  onKeydown,
+  navigateToResult,
+  reset,
+} = useSearchTypeahead();
 const inputRef = ref<HTMLInputElement | null>(null);
 const modalRef = ref<HTMLElement | null>(null);
 const previouslyFocused = ref<HTMLElement | null>(null);
@@ -152,9 +162,11 @@ onUnmounted(() => {
             :results="results"
             :selected-index="selectedIndex"
             :loading="isLoading"
+            :error="searchError"
             :has-query="!!query.trim()"
             listbox-id="palette-search-listbox"
             class="border-0 rounded-none shadow-none"
+            @retry="retrySearch"
             @select="
               (r) => {
                 navigateToResult(r);

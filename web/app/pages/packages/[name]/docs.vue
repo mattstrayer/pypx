@@ -18,9 +18,15 @@ const {
 
 const pageStatus = computed(() => pageStatusForApiError(pkgError.value));
 
-const { data: docs, status: docsStatus } = useAsyncData(
+// A failed request is not "no docs": only the API's own available:false answer says that.
+const {
+  data: docs,
+  status: docsStatus,
+  error: docsError,
+  refresh: refreshDocs,
+} = useAsyncData(
   () => `docs-data-${name.value}`,
-  () => api.fetchDocs(name.value).catch(() => null),
+  () => api.fetchDocs(name.value),
   { server: false, default: () => null, watch: [name] },
 );
 
@@ -355,6 +361,13 @@ if (pkg.value) {
 
         <!-- Docs fetch skeleton -->
         <DocsSkeletonLoader v-if="docsStatus === 'pending'" mode="fetch" />
+
+        <FetchError
+          v-else-if="docsError"
+          message="Couldn't load API documentation."
+          class="my-16"
+          @retry="refreshDocs()"
+        />
 
         <!-- Docs unavailable -->
         <div v-else-if="!docs?.available" class="py-16 text-center">

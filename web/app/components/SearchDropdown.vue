@@ -6,12 +6,14 @@ defineProps<{
   selectedIndex: number;
   loading: boolean;
   hasQuery: boolean;
+  error?: boolean;
   listboxId?: string;
 }>();
 
 const emit = defineEmits<{
   select: [result: SearchResult];
   hover: [index: number];
+  retry: [];
 }>();
 </script>
 
@@ -60,6 +62,18 @@ const emit = defineEmits<{
         <span>{{ results.length }} results</span>
       </div>
     </template>
+
+    <!-- The request failed: not the same as no results -->
+    <div v-else-if="error" role="alert" class="px-3 py-4 text-center text-sm text-muted">
+      <p>Search is unavailable.</p>
+      <button
+        type="button"
+        class="mt-2 cursor-pointer text-xs font-medium text-[var(--color-brand)] hover:underline"
+        @click="emit('retry')"
+      >
+        Retry
+      </button>
+    </div>
 
     <!-- No results -->
     <div v-else class="px-3 py-4 text-center text-sm text-muted">No packages found</div>

@@ -6,7 +6,12 @@ const props = defineProps<{
 }>();
 
 const { fetchVersions, fetchChangelog } = useApi();
-const { data: versions, status } = useAsyncData(
+const {
+  data: versions,
+  status,
+  error: versionsError,
+  refresh: refreshVersions,
+} = useAsyncData(
   () => `versions-${props.name}`,
   () => fetchVersions(props.name),
   { watch: [() => props.name] },
@@ -67,6 +72,12 @@ function toggleVersion(version: string) {
       <div class="h-6 w-6 animate-spin rounded-full border-2 border-subtle border-t-primary" />
     </div>
 
+    <FetchError
+      v-else-if="versionsError"
+      message="Couldn't load versions."
+      @retry="refreshVersions()"
+    />
+
     <!-- Source badge: shown when changelog data comes from a non-default source -->
     <div v-if="showSourceBadge" class="flex items-center justify-end mb-2">
       <span
@@ -109,7 +120,7 @@ function toggleVersion(version: string) {
     </div>
 
     <!-- Table -->
-    <table class="w-full text-sm">
+    <table v-if="!versionsError" class="w-full text-sm">
       <thead>
         <tr class="border-b border-subtle text-left text-muted">
           <th class="pb-2 pr-6 font-medium">Version</th>

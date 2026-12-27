@@ -27,4 +27,23 @@ describe("PackageStats", () => {
       expect(fetchStats).toHaveBeenCalledWith("requests", "3m");
     });
   });
+
+  // Intent (PYPX-57, audit P14 web-error-states-misreported): a failed stats call shows an
+  // error with a retry, not a tab that holds only its period buttons.
+  it("shows a load error with a working Retry when the stats request fails", async () => {
+    fetchStats.mockClear();
+    fetchStats.mockRejectedValueOnce({ statusCode: 429 });
+
+    const wrapper = await mountSuspended(PackageStats, { props: { name: "flaky-stats" } });
+
+    await vi.waitFor(() => expect(wrapper.find('[role="alert"]').exists()).toBe(true));
+    expect(wrapper.find('[role="alert"]').text()).toContain("Couldn't load download stats");
+
+    const retry = wrapper.find('[role="alert"] button');
+    expect(retry.text()).toBe("Retry");
+    await retry.trigger("click");
+
+    await vi.waitFor(() => expect(wrapper.find('[role="alert"]').exists()).toBe(false));
+    expect(fetchStats).toHaveBeenCalledTimes(2);
+  });
 });

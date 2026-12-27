@@ -94,7 +94,7 @@ describe("useSearchTypeahead", () => {
     expect(mockSearchPackages).not.toHaveBeenCalled();
   });
 
-  it("rejection from searchPackages yields results=[] and no throw (swallow behavior)", async () => {
+  it("rejection from searchPackages yields results=[], flags the error and does not throw", async () => {
     mockSearchPackages.mockRejectedValue(new Error("network error"));
 
     const c = await mountTypeahead();
@@ -105,7 +105,33 @@ describe("useSearchTypeahead", () => {
     await flushPromises();
 
     expect(c.results.value).toEqual([]);
+    expect(c.error.value).toBe(true);
     expect(c.isLoading.value).toBe(false);
+  });
+
+  // Intent (PYPX-57, audit P14 web-error-states-misreported): a failed search is not "no results".
+  it("retry() searches the current query again and clears the error", async () => {
+    const stubResults = [makeResult("requests")];
+    mockSearchPackages.mockRejectedValueOnce(new Error("429")).mockResolvedValueOnce(stubResults);
+
+    const c = await mountTypeahead();
+
+    c.query.value = "req";
+    await flushPromises();
+    vi.advanceTimersByTime(150);
+    await flushPromises();
+    expect(c.error.value).toBe(true);
+
+    c.retry();
+    await flushPromises();
+    expect(c.error.value).toBe(false);
+    expect(c.isLoading.value).toBe(true);
+
+    vi.advanceTimersByTime(150);
+    await flushPromises();
+    expect(c.results.value).toEqual(stubResults);
+    expect(c.error.value).toBe(false);
+    expect(mockSearchPackages).toHaveBeenLastCalledWith("req", 5);
   });
 
   it("out-of-order responses do not clobber newer results", async () => {

@@ -7,6 +7,8 @@ export function useSearchTypeahead() {
   const selectedIndex = ref(-1);
   const isOpen = ref(false);
   const isLoading = ref(false);
+  // A failed request is not an empty result list; the dropdown says search is unavailable.
+  const error = ref(false);
   const router = useRouter();
   const { searchPackages } = useApi();
 
@@ -16,6 +18,7 @@ export function useSearchTypeahead() {
     const seq = ++requestSeq;
     if (!q.trim()) {
       results.value = [];
+      error.value = false;
       isLoading.value = false;
       return;
     }
@@ -23,17 +26,27 @@ export function useSearchTypeahead() {
       const res = await searchPackages(q, 5);
       if (seq !== requestSeq) return; // a newer request replaced this one
       results.value = res;
+      error.value = false;
       selectedIndex.value = -1;
     } catch {
       if (seq !== requestSeq) return;
       results.value = [];
+      error.value = true;
     } finally {
       if (seq === requestSeq) isLoading.value = false;
     }
   }, 150);
 
+  function retry() {
+    if (!query.value.trim()) return;
+    error.value = false;
+    isLoading.value = true;
+    performSearch(query.value);
+  }
+
   watch(query, (val) => {
     if (val.trim()) {
+      error.value = false;
       isLoading.value = true;
       isOpen.value = true;
     } else {
@@ -88,6 +101,7 @@ export function useSearchTypeahead() {
     requestSeq++;
     query.value = "";
     results.value = [];
+    error.value = false;
     selectedIndex.value = -1;
     isOpen.value = false;
     isLoading.value = false;
@@ -99,6 +113,8 @@ export function useSearchTypeahead() {
     selectedIndex,
     isOpen,
     isLoading,
+    error,
+    retry,
     onKeydown,
     navigateToResult,
     open,
