@@ -113,7 +113,7 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 
 ## HTTP Cache-Control Headers
 
-The API also sets `Cache-Control` headers on responses. Browsers follow them; the Cloudflare cache rule for `/api/packages/*` ignores them and holds every answer at the edge for the time set in the rule. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed.
+The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page does not use `cache.Load`: it sends one hour whether or not its own copy is stale, and it has no partial answers.
 
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
@@ -126,7 +126,7 @@ The API also sets `Cache-Control` headers on responses. Browsers follow them; th
 | Search | `public, max-age=300` (5 minutes) | |
 | Docs (`/docs`, `/docs/status`, `/docs.txt`, `/docs/{symbol}`, `/symbols.txt`) | `public, max-age=3600` (1 hour; the URLs name no version, so they follow the latest release) | |
 
-With the cache rules in `docs/cloudflare-setup.md`, Cloudflare serves repeat requests for `/api/packages/*` and `/api/popular` from its edge for up to an hour (`cf-cache-status: HIT`), so the Go API is not hit for them. Without those rules every response is `DYNAMIC`, because Cloudflare does not cache JSON by default. Search, HTML pages and error responses are not cached at the edge.
+With the cache rules in `docs/cloudflare-setup.md`, Cloudflare serves repeat requests for the package page (`/api/packages/{name}` and `/api/packages/{name}.txt`) and `/api/popular` from its edge for the time in the API's header, 1 hour and 6 hours when fresh (`cf-cache-status: HIT`), so the Go API is not hit for them. Without those rules every response is `DYNAMIC`, because Cloudflare does not cache JSON by default. The routes under a package, search, HTML pages and error responses are not cached at the edge.
 
 ## Two-Database Setup
 

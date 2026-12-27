@@ -85,11 +85,11 @@ See `docs/cloudflare-setup.md` for the full setup guide. Key settings:
 **Cache Rules:**
 | URL pattern | Edge TTL | Browser TTL |
 |---|---|---|
-| `pypx.app/api/packages/*`, `pypx.app/api/popular` | 1 hour (errors are not cached) | Respect origin |
+| `pypx.app/api/packages/{name}` (one path segment), `pypx.app/api/popular` | The API's own `Cache-Control` (1 hour for a package page, 6 hours for the popular list); no `Cache-Control`, or a status of 400 or above, is not cached | Respect origin |
 | `pypx.app/llms.txt` | 1 hour | Respect origin |
-| `/api/*` when `Accept` contains `text/` | Bypass (listed last so it wins) | — |
+| `/api/*` when `Accept` contains `text/` | Bypass (listed after the package rule so it wins) | — |
 
-Search, HTML pages and `/_nuxt/*` have no rule: search and HTML are not cached, and Cloudflare already caches the hashed `/_nuxt/*` files.
+The other package routes (`/api/packages/{name}/stats`, `/security`, `/changelog`, `/docs` and so on), search, HTML pages and `/_nuxt/*` have no rule: the API's own cache serves the package routes, search and HTML are not cached, and Cloudflare already caches the hashed `/_nuxt/*` files.
 
 **SSL/TLS:** Full mode — Cloudflare ↔ origin uses HTTPS with Caddy's internal-CA certificate, which Cloudflare does not validate. Full (strict) needs an Origin CA certificate in Caddy first.
 
