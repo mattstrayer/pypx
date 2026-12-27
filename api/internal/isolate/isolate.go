@@ -66,8 +66,8 @@ type Result struct {
 // processor time. A child stops itself with ExitMemoryLimit when it holds too
 // much memory. The kernel ends a child past its CPU limit, or past the
 // container's memory, with a signal, and the Go runtime stops a child that
-// outgrew the kernel's memory limit with an out-of-memory error. The same input does the same
-// again, so the caller can treat the input as too large to read.
+// outgrew the kernel's memory limit with an out-of-memory error. The same input
+// does the same again, so the caller can treat the input as too large to read.
 func (r Result) HitLimit() bool {
 	if r.ExitCode == ExitMemoryLimit || killedByLimit(r.Signal) {
 		return true
