@@ -48,8 +48,7 @@ func TestGo_RecoversPanicLogsAndCounts(t *testing.T) {
 	wg.Add(1)
 	safego.Go("compare.fetchOne", func() {
 		defer wg.Done()
-		var m map[string]int
-		m["boom"] = 1 // assignment to a nil map panics
+		panic("boom from a fetch goroutine")
 	})
 	wg.Wait()
 	safego.Wait()
@@ -58,7 +57,7 @@ func TestGo_RecoversPanicLogsAndCounts(t *testing.T) {
 		t.Errorf("Panics() grew by %d, want 1", got)
 	}
 	out := logged.String()
-	for _, want := range []string{"compare.fetchOne", "assignment to entry in nil map", "safego_test.go"} {
+	for _, want := range []string{"compare.fetchOne", "boom from a fetch goroutine", "safego_test.go"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log %q does not contain %q", out, want)
 		}

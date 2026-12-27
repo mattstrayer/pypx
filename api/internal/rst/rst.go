@@ -46,7 +46,7 @@ func headingLevel(ch byte) int {
 // any printable 7-bit ASCII character that is not alphanumeric.
 func isAdornment(ch byte) bool {
 	return ch > ' ' && ch < 0x7f &&
-		!(ch >= '0' && ch <= '9') && !(ch >= 'A' && ch <= 'Z') && !(ch >= 'a' && ch <= 'z')
+		(ch < '0' || ch > '9') && (ch < 'A' || ch > 'Z') && (ch < 'a' || ch > 'z')
 }
 
 // underlineChar returns the adornment character when underline is a run of one
