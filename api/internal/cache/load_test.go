@@ -302,13 +302,12 @@ func TestLoad_RefetchStaleWaitsForTheNewValueAndFallsBackOnError(t *testing.T) {
 func TestLoad_PanicInFetchIsAnErrorNotACrash(t *testing.T) {
 	mc, _ := newLoadCache(t)
 	var logs bytes.Buffer
+	orig := log.Writer()
 	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(log.Writer()) })
+	t.Cleanup(func() { log.SetOutput(orig) })
 
 	_, err := Load(context.Background(), mc, "changelog:foo", time.Hour, func(context.Context) (Value, error) {
-		var m map[string]int
-		m["x"] = 1
-		return Value{}, nil
+		panic("decoder blew up on a payload")
 	})
 	if err == nil || !strings.Contains(err.Error(), "panicked") {
 		t.Errorf("err = %v, want a panic error", err)
@@ -353,7 +352,11 @@ func TestLoad_FlightsAreScopedToTheirCache(t *testing.T) {
 	}()
 	<-started
 
-	got, err := Load(context.Background(), b, "security:foo", time.Hour, func(context.Context) (Value, error) {
+	// A cache that wrongly joined a's build would wait for it until release is
+	// closed, so the wait is bounded and the test fails instead of hanging.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	got, err := Load(ctx, b, "security:foo", time.Hour, func(context.Context) (Value, error) {
 		return Value{Data: []byte(`"from b"`)}, nil
 	})
 	close(release)
@@ -395,8 +398,9 @@ func TestSetFailureIsLoggedOncePerFamily(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
+	orig := log.Writer()
 	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(log.Writer()) })
+	t.Cleanup(func() { log.SetOutput(orig) })
 	setFailureLog.Lock()
 	setFailureLog.last = nil
 	setFailureLog.Unlock()

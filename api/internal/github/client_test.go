@@ -634,7 +634,7 @@ func TestFetchRawFile_ListsOnceAndMatchesCaseInsensitively(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	candidates := []string{"CHANGELOG.md", "CHANGELOG", "Changes.rst", "CHANGES.rst", "HISTORY.md", "NEWS.md"}
+	candidates := []string{"CHANGELOG.md", "CHANGELOG", "Changes.rst", "HISTORY.md", "NEWS.md"}
 	content, name, err := NewClient(WithBaseURL(srv.URL)).FetchRawFile(context.Background(), "pallets", "click", candidates)
 	if err != nil {
 		t.Fatal(err)
