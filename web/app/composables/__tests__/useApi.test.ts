@@ -49,6 +49,24 @@ describe("useApi", () => {
     });
   });
 
+  describe("fetchDocs", () => {
+    it("passes a caller's timeout through to $fetch, and none by default", async () => {
+      const mockFetch = vi.fn().mockResolvedValue({});
+      vi.stubGlobal("$fetch", mockFetch);
+
+      const useApi = await importUseApi();
+      const { fetchDocs } = useApi();
+      await fetchDocs("httpx", { timeout: 2000 });
+      await fetchDocs("httpx");
+
+      const [[, withTimeout], [, withoutTimeout]] = mockFetch.mock.calls as Array<
+        [string, { timeout?: number }]
+      >;
+      expect(withTimeout.timeout).toBe(2000);
+      expect(withoutTimeout.timeout).toBeUndefined();
+    });
+  });
+
   describe("searchPackages", () => {
     it("passes q and limit params", async () => {
       const mockFetch = vi.fn().mockResolvedValue([]);

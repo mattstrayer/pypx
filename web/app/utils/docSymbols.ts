@@ -119,3 +119,54 @@ export function docEntries(modules: DocModule[]): DocEntries {
 
   return { functions, classes, exceptions, constants, aliases };
 }
+
+/** One line of the server-rendered symbol index. */
+export interface DocSummaryItem {
+  path: string;
+  kind: DocSymbol["kind"];
+  signature: string;
+  /** The docstring's first non-empty line, or "". */
+  summary: string;
+}
+
+export interface DocSummary {
+  /** Every symbol in the package, including those past `items`. */
+  total: number;
+  items: DocSummaryItem[];
+}
+
+/** Symbols the server lists. The full docs, with every symbol, load in the browser. */
+export const DOC_SUMMARY_LIMIT = 100;
+const DOC_SUMMARY_LINE_MAX = 200;
+
+function clipLine(text: string): string {
+  return text.length > DOC_SUMMARY_LINE_MAX ? `${text.slice(0, DOC_SUMMARY_LINE_MAX - 1)}…` : text;
+}
+
+/**
+ * A short, bounded symbol index for the server-rendered page, which crawlers, agents and the
+ * Markdown twin read. It lists functions, then classes, then exceptions, in module order.
+ * It is null when there is nothing to list.
+ */
+export function docSummary(
+  docs: { available: boolean; modules: DocModule[] },
+  limit = DOC_SUMMARY_LIMIT,
+): DocSummary | null {
+  if (!docs.available) return null;
+  const { functions, classes, exceptions } = docEntries(docs.modules);
+  const symbols = [...functions, ...classes, ...exceptions];
+  if (symbols.length === 0) return null;
+
+  const items = symbols.slice(0, limit).map((s) => ({
+    path: s.path,
+    kind: s.kind,
+    signature: clipLine(s.signature),
+    summary: clipLine(
+      s.docstring
+        .split("\n")
+        .map((line) => line.trim())
+        .find(Boolean) ?? "",
+    ),
+  }));
+  return { total: symbols.length, items };
+}

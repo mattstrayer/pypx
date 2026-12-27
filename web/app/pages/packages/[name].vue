@@ -126,6 +126,7 @@ useHead({
     pkg.value
       ? [
           {
+            key: "agent-text-alternate",
             rel: "alternate",
             type: "text/plain",
             href: `https://pypx.app/api/packages/${name.value}.txt`,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { docEntries } from "../docSymbols";
+import { docEntries, docSummary } from "../docSymbols";
 import type { DocModule, DocSymbol } from "~/types/api";
 
 function sym(name: string, kind: DocSymbol["kind"] = "function"): DocSymbol {
@@ -141,5 +141,69 @@ describe("docEntries", () => {
       ]);
       expect(e.aliases).toEqual([{ name: "X", module: "a", path: "a.X", targetId: "a.core.X" }]);
     });
+  });
+});
+
+// Intent (PYPX-57, audit P14 web-docs-page-empty-for-crawlers-and-agents): the server
+// renders a short symbol index of the docs for crawlers, agents and the Markdown twin.
+describe("docSummary", () => {
+  const documented = (name: string, docstring: string, signature = `${name}()`): DocSymbol => ({
+    ...sym(name),
+    docstring,
+    signature,
+  });
+
+  it("lists functions, then classes, then exceptions, with each docstring's first line", () => {
+    const summary = docSummary({
+      available: true,
+      modules: [
+        mod("httpx", {
+          functions: [
+            documented("get", "Send a GET request.\n\nMore detail.", "get(url, **kwargs)"),
+          ],
+          classes: [{ ...documented("Client", "\n  An HTTP client.\n"), kind: "class" }],
+          exceptions: [{ ...documented("HTTPError", ""), kind: "exception" }],
+        }),
+      ],
+    });
+
+    expect(summary).toEqual({
+      total: 3,
+      items: [
+        {
+          path: "httpx.get",
+          kind: "function",
+          signature: "get(url, **kwargs)",
+          summary: "Send a GET request.",
+        },
+        { path: "httpx.Client", kind: "class", signature: "Client()", summary: "An HTTP client." },
+        { path: "httpx.HTTPError", kind: "exception", signature: "HTTPError()", summary: "" },
+      ],
+    });
+  });
+
+  it("keeps the whole count but only the first symbols once past the limit", () => {
+    const functions = Array.from({ length: 5 }, (_, i) => documented(`f${i}`, `doc ${i}`));
+    const summary = docSummary({ available: true, modules: [mod("m", { functions })] }, 2);
+
+    expect(summary?.total).toBe(5);
+    expect(summary?.items.map((i) => i.path)).toEqual(["m.f0", "m.f1"]);
+  });
+
+  it("cuts a very long signature and docstring line so the page stays small", () => {
+    const long = "x".repeat(500);
+    const summary = docSummary({
+      available: true,
+      modules: [mod("m", { functions: [documented("f", long, long)] })],
+    });
+
+    expect(summary?.items[0]!.signature).toHaveLength(200);
+    expect(summary?.items[0]!.summary).toHaveLength(200);
+    expect(summary?.items[0]!.signature.endsWith("…")).toBe(true);
+  });
+
+  it("is null when the package has no docs, or none of its symbols are documented", () => {
+    expect(docSummary({ available: false, modules: [] })).toBeNull();
+    expect(docSummary({ available: true, modules: [mod("m")] })).toBeNull();
   });
 });
