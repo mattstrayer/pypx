@@ -272,68 +272,68 @@ export interface DocsStatusResponse {
 }
 
 export interface CompareInput {
-  Skipped: SkippedPackage[];
-  Packages: ComparePackageInput[];
+  skipped: SkippedPackage[];
+  packages: ComparePackageInput[];
 }
 
 export interface SkippedPackage {
-  Name: string;
-  Reason: string;
+  name: string;
+  reason: string;
 }
 
 export interface ComparePackageInput {
-  Name: string;
-  Version: string;
-  Summary: string;
-  License: string;
-  PythonMin: string;
-  InstallSize: number;
-  ModuleFormat: string;
-  LastReleasedDate: string;
-  ReleasesLast12Mo: number;
-  DepCount: number;
-  Downloads30d: number;
-  VulnCount: number | null;
-  Typed: string;
-  RepoURL: string;
-  DocURL: string;
+  name: string;
+  version: string;
+  summary: string;
+  license: string;
+  python_min: string;
+  install_size: number;
+  module_format: string;
+  last_released_date: string;
+  releases_last_12mo: number;
+  dep_count: number;
+  downloads_30d: number;
+  vuln_count: number | null;
+  typed: string;
+  repo_url: string;
+  doc_url: string;
 }
 
 export interface DiffInput {
-  Package: string;
-  From: string;
-  To: string;
-  Changelog: Entry[];
-  ChangelogUnavailable: string;
-  DepChanges: DepDiff;
-  DepChangesUnavailable: string;
-  APIChanges: APIDiff;
-  APIChangesUnavailable: string;
+  package: string;
+  from: string;
+  to: string;
+  changelog: Entry[];
+  changelog_unavailable: string;
+  dep_changes: DepDiff;
+  dep_changes_unavailable: string;
+  api_changes: APIDiff;
+  api_changes_unavailable: string;
 }
 
 export interface DepDiff {
-  Added: string[];
-  Removed: string[];
-  Bumped: DepBump[];
+  added: string[];
+  removed: string[];
+  bumped: DepBump[];
 }
 
 export interface DepBump {
-  Name: string;
-  FromConstraint: string;
-  ToConstraint: string;
+  name: string;
+  from_constraint: string;
+  to_constraint: string;
 }
 
 export interface APIDiff {
-  Added: string[];
-  Removed: string[];
-  Changed: APIChange[];
-  AddedTruncated: number;
-  RemovedTruncated: number;
-  ChangedTruncated: number;
+  added: string[];
+  removed: string[];
+  changed: APIChange[];
+  added_truncated: number;
+  removed_truncated: number;
+  changed_truncated: number;
 }
 
 export interface APIChange {
-  Path: string;
-  FromSig: string;
-  ToSig: string;
+  path: string;
+  from_sig: string;
+  to_sig: string;
 }

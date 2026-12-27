@@ -219,8 +219,8 @@ func TestCompareHandler_GetJSON_HappyPath(t *testing.T) {
 
 	var body struct {
 		Packages []struct {
-			Name string `json:"Name"`
-		} `json:"Packages"`
+			Name string `json:"name"`
+		} `json:"packages"`
 	}
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
 		t.Fatalf("decode error: %v", err)
@@ -382,9 +382,9 @@ func TestCompareHandler_CountsAdvisoriesForShownVersion(t *testing.T) {
 	}
 	var resp struct {
 		Packages []struct {
-			Name      string
-			VulnCount *int
-		}
+			Name      string `json:"name"`
+			VulnCount *int   `json:"vuln_count"`
+		} `json:"packages"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)

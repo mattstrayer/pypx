@@ -174,26 +174,32 @@ func TestOpenAPIPackagesPathAndTextTwin(t *testing.T) {
 
 // TestOpenAPICoversEveryRegisteredRoute parses the real router source and
 // asserts the generated document describes exactly the routes it registers.
-// The expectation is derived from api/cmd/server/main.go rather than restated
+// The expectation is derived from api/cmd/server/router.go rather than restated
 // here, so a route added there without a routes.go entry (or vice versa) fails
 // this test instead of silently going undocumented.
 func TestOpenAPICoversEveryRegisteredRoute(t *testing.T) {
 	doc, _ := buildTestDoc(t)
 	paths := doc["paths"].(map[string]any)
 
-	registered := parseRegisteredRoutes(t, "../server/main.go")
+	registered := parseRegisteredRoutes(t, "../server/router.go")
 	if len(registered) == 0 {
-		t.Fatal("parsed no routes from ../server/main.go — the parser is broken")
+		t.Fatal("parsed no routes from ../server/router.go — the parser is broken")
+	}
+	// PackageHandler.Serve answers the bare package route and its .txt twin,
+	// because chi cannot route "{name}.txt" for dotted names, so the twin has
+	// no pattern of its own.
+	if registered["/api/packages/{name}"] {
+		registered["/api/packages/{name}.txt"] = true
 	}
 
 	for p := range registered {
 		if _, ok := paths[p]; !ok {
-			t.Errorf("route %s is registered in main.go but not documented", p)
+			t.Errorf("route %s is registered in router.go but not documented", p)
 		}
 	}
 	for p := range paths {
 		if !registered[p] {
-			t.Errorf("path %s is documented but not registered in main.go", p)
+			t.Errorf("path %s is documented but not registered in router.go", p)
 		}
 	}
 }

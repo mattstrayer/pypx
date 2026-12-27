@@ -378,7 +378,8 @@ func DocsErrKey(name, version string) string {
 // DiffFormatVersion is bumped when the way a diff section is computed changes,
 // because diffs are cached forever and would otherwise keep the old answer.
 // Version 2: dependency changes ignore extras and keep environment markers.
-const DiffFormatVersion = 2
+// Version 3: the JSON diff uses snake_case keys, so PascalCase rows are never served.
+const DiffFormatVersion = 3
 
 // DiffTextKey and DiffJSONKey return cache keys for rendered diffs. Diffs derive
 // from docs, so they carry the same extractor version, and DiffFormatVersion.

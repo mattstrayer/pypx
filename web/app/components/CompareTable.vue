@@ -11,38 +11,38 @@ interface Row {
 }
 
 const rows = computed<Row[]>(() => [
-  { label: "Version", values: props.packages.map((p) => p.Version || "—") },
-  { label: "Summary", values: props.packages.map((p) => p.Summary || "—") },
-  { label: "License", values: props.packages.map((p) => p.License || "—") },
-  { label: "Python min", values: props.packages.map((p) => p.PythonMin || "—") },
+  { label: "Version", values: props.packages.map((p) => p.version || "—") },
+  { label: "Summary", values: props.packages.map((p) => p.summary || "—") },
+  { label: "License", values: props.packages.map((p) => p.license || "—") },
+  { label: "Python min", values: props.packages.map((p) => p.python_min || "—") },
   {
     label: "Install size",
-    values: props.packages.map((p) => formatSize(p.InstallSize)),
+    values: props.packages.map((p) => formatSize(p.install_size)),
   },
-  { label: "Module format", values: props.packages.map((p) => p.ModuleFormat || "—") },
+  { label: "Module format", values: props.packages.map((p) => p.module_format || "—") },
   {
     label: "Last release",
-    values: props.packages.map((p) => p.LastReleasedDate || "—"),
+    values: props.packages.map((p) => p.last_released_date || "—"),
   },
   {
     label: "Releases/12mo",
-    values: props.packages.map((p) => (p.ReleasesLast12Mo ? String(p.ReleasesLast12Mo) : "—")),
+    values: props.packages.map((p) => (p.releases_last_12mo ? String(p.releases_last_12mo) : "—")),
   },
   {
     label: "Dependencies",
-    values: props.packages.map((p) => (p.DepCount ? String(p.DepCount) : "—")),
+    values: props.packages.map((p) => (p.dep_count ? String(p.dep_count) : "—")),
   },
   {
     label: "Downloads/30d",
-    values: props.packages.map((p) => (p.Downloads30d ? formatDownloads(p.Downloads30d) : "—")),
+    values: props.packages.map((p) => (p.downloads_30d ? formatDownloads(p.downloads_30d) : "—")),
   },
   {
     label: "Advisories affecting version",
     values: props.packages.map((p) =>
-      typeof p.VulnCount === "number" ? String(p.VulnCount) : "—",
+      typeof p.vuln_count === "number" ? String(p.vuln_count) : "—",
     ),
   },
-  { label: "Typed", values: props.packages.map((p) => p.Typed || "—") },
+  { label: "Typed", values: props.packages.map((p) => p.typed || "—") },
 ]);
 </script>
 
@@ -56,14 +56,14 @@ const rows = computed<Row[]>(() => [
           </th>
           <th
             v-for="pkg in packages"
-            :key="pkg.Name"
+            :key="pkg.name"
             class="py-2.5 px-4 text-left text-xs font-semibold text-primary"
           >
             <NuxtLink
-              :to="`/packages/${pkg.Name}`"
+              :to="`/packages/${pkg.name}`"
               class="text-[var(--color-brand)] hover:underline"
             >
-              {{ pkg.Name }}
+              {{ pkg.name }}
             </NuxtLink>
           </th>
         </tr>
@@ -89,10 +89,10 @@ const rows = computed<Row[]>(() => [
         <!-- Links row -->
         <tr class="transition-colors hover:bg-[var(--color-brand-muted)]">
           <td class="py-2 pl-4 pr-3 text-[11px] uppercase tracking-[0.07em] text-muted">Docs</td>
-          <td v-for="pkg in packages" :key="`doc-${pkg.Name}`" class="px-4 py-2 text-xs">
+          <td v-for="pkg in packages" :key="`doc-${pkg.name}`" class="px-4 py-2 text-xs">
             <a
-              v-if="pkg.DocURL"
-              :href="pkg.DocURL"
+              v-if="pkg.doc_url"
+              :href="pkg.doc_url"
               target="_blank"
               rel="noopener noreferrer"
               class="text-[var(--color-brand)] hover:underline"
@@ -104,10 +104,10 @@ const rows = computed<Row[]>(() => [
         </tr>
         <tr class="transition-colors hover:bg-[var(--color-brand-muted)]">
           <td class="py-2 pl-4 pr-3 text-[11px] uppercase tracking-[0.07em] text-muted">Repo</td>
-          <td v-for="pkg in packages" :key="`repo-${pkg.Name}`" class="px-4 py-2 text-xs">
+          <td v-for="pkg in packages" :key="`repo-${pkg.name}`" class="px-4 py-2 text-xs">
             <a
-              v-if="pkg.RepoURL"
-              :href="pkg.RepoURL"
+              v-if="pkg.repo_url"
+              :href="pkg.repo_url"
               target="_blank"
               rel="noopener noreferrer"
               class="text-[var(--color-brand)] hover:underline"

@@ -16,7 +16,7 @@ export type { ExtrasResponse as ExtrasData } from "./api.gen";
 export type { DocsResponse as DocsData } from "./api.gen";
 
 // Compare / diff: the JSON routes (GET /api/compare, GET /api/packages/{name}/diff)
-// marshal the Go textfmt input structs directly; their generated interfaces are
+// use handler response structs; their generated interfaces are
 // re-exported here under the frontend's historical names. Covered by the
 // gentypes drift gate.
 export type { CompareInput as CompareData } from "./api.gen";

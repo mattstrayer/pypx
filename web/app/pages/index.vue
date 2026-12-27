@@ -8,14 +8,11 @@ const {
   error: searchError,
   retry: retrySearch,
   onKeydown,
+  submit,
   navigateToResult,
   close,
 } = useSearchTypeahead();
 const searchWrapper = ref<HTMLElement | null>(null);
-
-function onSearch() {
-  // Search is handled via the typeahead dropdown; form submit is a no-op.
-}
 
 // Close dropdown when clicking outside
 function onClickOutside(e: MouseEvent) {
@@ -78,7 +75,7 @@ defineOgImage("SiteCard", {}, { width: 1200, height: 630 });
       </p>
 
       <div ref="searchWrapper" class="relative mt-8 w-full max-w-[560px]">
-        <form @submit.prevent="onSearch">
+        <form @submit.prevent="submit">
           <div class="relative">
             <input
               v-model="query"

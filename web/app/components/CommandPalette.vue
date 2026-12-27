@@ -10,7 +10,8 @@ const {
   onKeydown,
   navigateToResult,
   reset,
-} = useSearchTypeahead();
+  // closeModal is a hoisted function declaration, so it is safe to name here.
+} = useSearchTypeahead({ onNavigate: closeModal });
 const inputRef = ref<HTMLInputElement | null>(null);
 const modalRef = ref<HTMLElement | null>(null);
 const previouslyFocused = ref<HTMLElement | null>(null);
@@ -167,12 +168,7 @@ onUnmounted(() => {
             listbox-id="palette-search-listbox"
             class="border-0 rounded-none shadow-none"
             @retry="retrySearch"
-            @select="
-              (r) => {
-                navigateToResult(r);
-                closeModal();
-              }
-            "
+            @select="navigateToResult"
             @hover="(i) => (selectedIndex = i)"
           />
 

@@ -222,7 +222,7 @@ func (h *DiffHandler) GetJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	encoded, err := jsonBytes(res.in)
+	encoded, err := jsonBytes(diffResponse(res.in))
 	if err != nil {
 		http.Error(w, "encoding error", http.StatusInternalServerError)
 		return

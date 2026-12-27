@@ -2,13 +2,13 @@
 import type { Maintainer, RepoInfo } from "~/types/api";
 
 const props = defineProps<{
-  maintainers: Maintainer[];
+  maintainers: Maintainer[] | null;
   repoInfo?: RepoInfo | null;
 }>();
 
 // Build display list: prefer GitHub org owner if available, then maintainers.
 const displayMaintainers = computed(() => {
-  return props.maintainers.slice(0, 5); // cap at 5
+  return (props.maintainers ?? []).slice(0, 5); // cap at 5
 });
 
 const hasAny = computed(() => displayMaintainers.value.length > 0 || !!props.repoInfo?.owner);

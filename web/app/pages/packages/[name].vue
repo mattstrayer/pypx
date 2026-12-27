@@ -2,7 +2,9 @@
 const route = useRoute();
 const router = useRouter();
 const name = computed(() => route.params.name as string);
-const isChildRoute = computed(() => route.path !== `/packages/${name.value}`);
+// Nested pages (docs, diff, a version) add a matched record under this page.
+// route.path is no use here: it keeps a trailing slash and percent-encoding.
+const isChildRoute = computed(() => route.matched.length > 1);
 
 const api = useApi();
 const {

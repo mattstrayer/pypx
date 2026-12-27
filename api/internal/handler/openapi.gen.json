@@ -3,60 +3,60 @@
     "schemas": {
       "APIChange": {
         "properties": {
-          "FromSig": {
+          "from_sig": {
             "type": "string"
           },
-          "Path": {
+          "path": {
             "type": "string"
           },
-          "ToSig": {
+          "to_sig": {
             "type": "string"
           }
         },
         "required": [
-          "Path",
-          "FromSig",
-          "ToSig"
+          "path",
+          "from_sig",
+          "to_sig"
         ],
         "type": "object"
       },
       "APIDiff": {
         "properties": {
-          "Added": {
+          "added": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "AddedTruncated": {
+          "added_truncated": {
             "type": "integer"
           },
-          "Changed": {
+          "changed": {
             "items": {
               "$ref": "#/components/schemas/APIChange"
             },
             "type": "array"
           },
-          "ChangedTruncated": {
+          "changed_truncated": {
             "type": "integer"
           },
-          "Removed": {
+          "removed": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "RemovedTruncated": {
+          "removed_truncated": {
             "type": "integer"
           }
         },
         "required": [
-          "Added",
-          "Removed",
-          "Changed",
-          "AddedTruncated",
-          "RemovedTruncated",
-          "ChangedTruncated"
+          "added",
+          "removed",
+          "changed",
+          "added_truncated",
+          "removed_truncated",
+          "changed_truncated"
         ],
         "type": "object"
       },
@@ -157,13 +157,13 @@
       },
       "CompareInput": {
         "properties": {
-          "Packages": {
+          "packages": {
             "items": {
               "$ref": "#/components/schemas/ComparePackageInput"
             },
             "type": "array"
           },
-          "Skipped": {
+          "skipped": {
             "items": {
               "$ref": "#/components/schemas/SkippedPackage"
             },
@@ -171,56 +171,56 @@
           }
         },
         "required": [
-          "Skipped",
-          "Packages"
+          "skipped",
+          "packages"
         ],
         "type": "object"
       },
       "ComparePackageInput": {
         "properties": {
-          "DepCount": {
+          "dep_count": {
             "type": "integer"
           },
-          "DocURL": {
+          "doc_url": {
             "type": "string"
           },
-          "Downloads30d": {
+          "downloads_30d": {
             "type": "integer"
           },
-          "InstallSize": {
+          "install_size": {
             "type": "integer"
           },
-          "LastReleasedDate": {
+          "last_released_date": {
             "type": "string"
           },
-          "License": {
+          "license": {
             "type": "string"
           },
-          "ModuleFormat": {
+          "module_format": {
             "type": "string"
           },
-          "Name": {
+          "name": {
             "type": "string"
           },
-          "PythonMin": {
+          "python_min": {
             "type": "string"
           },
-          "ReleasesLast12Mo": {
+          "releases_last_12mo": {
             "type": "integer"
           },
-          "RepoURL": {
+          "repo_url": {
             "type": "string"
           },
-          "Summary": {
+          "summary": {
             "type": "string"
           },
-          "Typed": {
+          "typed": {
             "type": "string"
           },
-          "Version": {
+          "version": {
             "type": "string"
           },
-          "VulnCount": {
+          "vuln_count": {
             "type": [
               "integer",
               "null"
@@ -228,21 +228,21 @@
           }
         },
         "required": [
-          "Name",
-          "Version",
-          "Summary",
-          "License",
-          "PythonMin",
-          "InstallSize",
-          "ModuleFormat",
-          "LastReleasedDate",
-          "ReleasesLast12Mo",
-          "DepCount",
-          "Downloads30d",
-          "VulnCount",
-          "Typed",
-          "RepoURL",
-          "DocURL"
+          "name",
+          "version",
+          "summary",
+          "license",
+          "python_min",
+          "install_size",
+          "module_format",
+          "last_released_date",
+          "releases_last_12mo",
+          "dep_count",
+          "downloads_30d",
+          "vuln_count",
+          "typed",
+          "repo_url",
+          "doc_url"
         ],
         "type": "object"
       },
@@ -298,38 +298,38 @@
       },
       "DepBump": {
         "properties": {
-          "FromConstraint": {
+          "from_constraint": {
             "type": "string"
           },
-          "Name": {
+          "name": {
             "type": "string"
           },
-          "ToConstraint": {
+          "to_constraint": {
             "type": "string"
           }
         },
         "required": [
-          "Name",
-          "FromConstraint",
-          "ToConstraint"
+          "name",
+          "from_constraint",
+          "to_constraint"
         ],
         "type": "object"
       },
       "DepDiff": {
         "properties": {
-          "Added": {
+          "added": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "Bumped": {
+          "bumped": {
             "items": {
               "$ref": "#/components/schemas/DepBump"
             },
             "type": "array"
           },
-          "Removed": {
+          "removed": {
             "items": {
               "type": "string"
             },
@@ -337,9 +337,9 @@
           }
         },
         "required": [
-          "Added",
-          "Removed",
-          "Bumped"
+          "added",
+          "removed",
+          "bumped"
         ],
         "type": "object"
       },
@@ -387,47 +387,47 @@
       },
       "DiffInput": {
         "properties": {
-          "APIChanges": {
+          "api_changes": {
             "$ref": "#/components/schemas/APIDiff"
           },
-          "APIChangesUnavailable": {
+          "api_changes_unavailable": {
             "type": "string"
           },
-          "Changelog": {
+          "changelog": {
             "items": {
               "$ref": "#/components/schemas/Entry"
             },
             "type": "array"
           },
-          "ChangelogUnavailable": {
+          "changelog_unavailable": {
             "type": "string"
           },
-          "DepChanges": {
+          "dep_changes": {
             "$ref": "#/components/schemas/DepDiff"
           },
-          "DepChangesUnavailable": {
+          "dep_changes_unavailable": {
             "type": "string"
           },
-          "From": {
+          "from": {
             "type": "string"
           },
-          "Package": {
+          "package": {
             "type": "string"
           },
-          "To": {
+          "to": {
             "type": "string"
           }
         },
         "required": [
-          "Package",
-          "From",
-          "To",
-          "Changelog",
-          "ChangelogUnavailable",
-          "DepChanges",
-          "DepChangesUnavailable",
-          "APIChanges",
-          "APIChangesUnavailable"
+          "package",
+          "from",
+          "to",
+          "changelog",
+          "changelog_unavailable",
+          "dep_changes",
+          "dep_changes_unavailable",
+          "api_changes",
+          "api_changes_unavailable"
         ],
         "type": "object"
       },
@@ -1172,16 +1172,16 @@
       },
       "SkippedPackage": {
         "properties": {
-          "Name": {
+          "name": {
             "type": "string"
           },
-          "Reason": {
+          "reason": {
             "type": "string"
           }
         },
         "required": [
-          "Name",
-          "Reason"
+          "name",
+          "reason"
         ],
         "type": "object"
       },

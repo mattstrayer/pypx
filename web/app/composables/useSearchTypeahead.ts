@@ -1,7 +1,7 @@
 import { useDebounceFn } from "@vueuse/core";
 import type { SearchResult } from "~/types/api";
 
-export function useSearchTypeahead() {
+export function useSearchTypeahead(options: { onNavigate?: () => void } = {}) {
   const query = ref("");
   const results = ref<SearchResult[]>([]);
   const selectedIndex = ref(-1);
@@ -13,6 +13,9 @@ export function useSearchTypeahead() {
   const { searchPackages } = useApi();
 
   let requestSeq = 0;
+  // The newest debounced search, settled once its request has answered. Enter
+  // waits on it so it acts on results for the query as typed, not a stale set.
+  let latestSearch: Promise<void> = Promise.resolve();
 
   const performSearch = useDebounceFn(async (q: string) => {
     const seq = ++requestSeq;
@@ -52,7 +55,7 @@ export function useSearchTypeahead() {
     } else {
       isOpen.value = false;
     }
-    performSearch(val);
+    latestSearch = performSearch(val) ?? Promise.resolve();
   });
 
   function onKeydown(e: KeyboardEvent) {
@@ -61,30 +64,53 @@ export function useSearchTypeahead() {
       close();
       return;
     }
-    if (!isOpen.value || results.value.length === 0) {
-      if (e.key === "Enter") {
-        e.preventDefault();
+    if (e.key === "Enter") {
+      // Always claim Enter: letting the form submit as well would navigate twice.
+      e.preventDefault();
+      const selected = results.value[selectedIndex.value];
+      if (isOpen.value && selectedIndex.value >= 0 && selected) {
+        navigateToResult(selected);
+      } else {
+        void submit();
       }
       return;
     }
+    if (!isOpen.value || results.value.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       selectedIndex.value = Math.min(selectedIndex.value + 1, results.value.length - 1);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       selectedIndex.value = Math.max(selectedIndex.value - 1, -1);
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      const selected = results.value[selectedIndex.value];
-      if (selectedIndex.value >= 0 && selected) {
-        navigateToResult(selected);
-      }
     }
+  }
+
+  /**
+   * Opens the result whose PEP 503 normalized name equals the normalized query,
+   * else the first result, once the search for the query as typed has answered.
+   */
+  async function submit() {
+    const wanted = normalizePackageName(query.value.trim());
+    if (!wanted) return;
+
+    // Typing more while waiting starts a newer search; follow it to the end.
+    let waited: Promise<void>;
+    do {
+      waited = latestSearch;
+      await waited;
+    } while (waited !== latestSearch);
+
+    // The query may have been cleared or replaced while waiting.
+    if (normalizePackageName(query.value.trim()) !== wanted) return;
+    const best =
+      results.value.find((r) => normalizePackageName(r.name) === wanted) ?? results.value[0];
+    if (best) navigateToResult(best);
   }
 
   function navigateToResult(result: SearchResult) {
     router.push(`/packages/${result.name}`);
     close();
+    options.onNavigate?.();
   }
 
   function open() {
@@ -116,6 +142,7 @@ export function useSearchTypeahead() {
     error,
     retry,
     onKeydown,
+    submit,
     navigateToResult,
     open,
     close,

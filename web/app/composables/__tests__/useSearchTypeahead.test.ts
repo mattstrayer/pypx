@@ -230,17 +230,110 @@ describe("useSearchTypeahead", () => {
       pushSpy.mockRestore();
     });
 
-    it("Enter with no selection (selectedIndex=-1) does NOT navigate", async () => {
-      const { c } = await setupWithResults(3);
+    // Source: PYPX-49 — typing a package name and pressing Enter did nothing in
+    // the hero, header search and command palette (all share this handler).
+    describe("Enter with no item selected", () => {
+      async function typeAndSettle(
+        c: Awaited<ReturnType<typeof mountTypeahead>>,
+        text: string,
+        found: SearchResult[],
+      ) {
+        mockSearchPackages.mockResolvedValue(found);
+        c.query.value = text;
+        await flushPromises();
+        vi.advanceTimersByTime(150);
+        await flushPromises();
+      }
 
-      const router = useRouter();
-      const pushSpy = vi.spyOn(router, "push").mockResolvedValue(undefined);
+      function pressEnter(c: Awaited<ReturnType<typeof mountTypeahead>>) {
+        const event = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+        c.onKeydown(event);
+        return event;
+      }
 
-      expect(c.selectedIndex.value).toBe(-1);
-      c.onKeydown(new KeyboardEvent("keydown", { key: "Enter" }));
+      it("opens the result whose PEP 503 normalized name equals the query, even when it is not first", async () => {
+        const c = await mountTypeahead();
+        const pushSpy = vi.spyOn(useRouter(), "push").mockResolvedValue(undefined);
+        await typeAndSettle(c, "Typing_Extensions", [
+          makeResult("typing-extensions-stubs"),
+          makeResult("typing-extensions"),
+        ]);
 
-      expect(pushSpy).not.toHaveBeenCalled();
-      pushSpy.mockRestore();
+        const event = pressEnter(c);
+        await flushPromises();
+
+        expect(event.defaultPrevented).toBe(true);
+        expect(pushSpy).toHaveBeenCalledExactlyOnceWith("/packages/typing-extensions");
+        pushSpy.mockRestore();
+      });
+
+      it("opens the first result when none matches the query exactly", async () => {
+        const c = await mountTypeahead();
+        const pushSpy = vi.spyOn(useRouter(), "push").mockResolvedValue(undefined);
+        await typeAndSettle(c, "reqs", [makeResult("requests"), makeResult("requests-oauthlib")]);
+
+        pressEnter(c);
+        await flushPromises();
+
+        expect(pushSpy).toHaveBeenCalledExactlyOnceWith("/packages/requests");
+        pushSpy.mockRestore();
+      });
+
+      it("waits for the debounce and the in-flight search, then opens the match for the final query", async () => {
+        const c = await mountTypeahead();
+        const pushSpy = vi.spyOn(useRouter(), "push").mockResolvedValue(undefined);
+        let settle!: (v: SearchResult[]) => void;
+        mockSearchPackages.mockImplementation(
+          () => new Promise<SearchResult[]>((resolve) => (settle = resolve)),
+        );
+
+        c.query.value = "httpx";
+        await flushPromises();
+        // Debounce still pending: no request has been sent yet.
+        pressEnter(c);
+        await flushPromises();
+        expect(pushSpy).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(150);
+        await flushPromises();
+        // Request sent but unanswered.
+        expect(mockSearchPackages).toHaveBeenCalledExactlyOnceWith("httpx", 5);
+        expect(pushSpy).not.toHaveBeenCalled();
+
+        settle([makeResult("httpx-sse"), makeResult("httpx")]);
+        await flushPromises();
+
+        expect(pushSpy).toHaveBeenCalledExactlyOnceWith("/packages/httpx");
+        pushSpy.mockRestore();
+      });
+
+      it("does nothing for an empty query or when the search finds nothing", async () => {
+        const c = await mountTypeahead();
+        const pushSpy = vi.spyOn(useRouter(), "push").mockResolvedValue(undefined);
+
+        pressEnter(c);
+        await flushPromises();
+        expect(mockSearchPackages).not.toHaveBeenCalled();
+
+        await typeAndSettle(c, "zzzzzz", []);
+        const event = pressEnter(c);
+        await flushPromises();
+
+        expect(event.defaultPrevented).toBe(true);
+        expect(pushSpy).not.toHaveBeenCalled();
+        pushSpy.mockRestore();
+      });
+
+      it("submit() from a form submit opens the same match", async () => {
+        const c = await mountTypeahead();
+        const pushSpy = vi.spyOn(useRouter(), "push").mockResolvedValue(undefined);
+        await typeAndSettle(c, "six", [makeResult("sixer"), makeResult("six")]);
+
+        await c.submit();
+
+        expect(pushSpy).toHaveBeenCalledExactlyOnceWith("/packages/six");
+        pushSpy.mockRestore();
+      });
     });
 
     it("Escape closes the dropdown and resets selectedIndex", async () => {

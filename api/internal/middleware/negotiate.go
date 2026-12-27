@@ -11,7 +11,7 @@ import (
 // {name} segments never contain "/" (PEP 503 normalized names).
 //
 // Note: there is deliberately no entry for /api/packages/{name}/docs/{symbol}.
-// That route has no .txt twin — main.go registers only the JSON route, whose
+// That route has no .txt twin — router.go registers only the JSON route, whose
 // handler is text-only and strips a ".txt" suffix off the symbol itself.
 // Matching it here would be a no-op today by luck (nothing appends real
 // content after the rewrite) but a latent trap the moment a real twin route
@@ -28,7 +28,7 @@ var txtTwins = []*regexp.Regexp{
 // when negotiation doesn't apply (or is ambiguous), the JSON route wins.
 //
 // The rate limiter is deliberately mounted before this middleware (see
-// main.go), so requests it rejects with 429 never reach here — those
+// router.go), so requests it rejects with 429 never reach here — those
 // responses are neither negotiated (no .txt rewrite) nor tagged with
 // "Vary: Accept". Do not reorder the two.
 func NegotiateText(next http.Handler) http.Handler {
