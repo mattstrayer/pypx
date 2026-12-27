@@ -5,11 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/changelog"
 	gh "github.com/pypx/api/internal/github"
@@ -64,7 +62,7 @@ type changelogResult struct {
 // many visitors ask for it, on a context a closed tab cannot cancel. An answer
 // built while a source failed is served but not stored as the 7-day answer.
 func (h *ChangelogHandler) fetchChangelog(ctx context.Context, name string) (changelogResult, error) {
-	cacheKey := "changelog:" + strings.ToLower(name)
+	cacheKey := "changelog:" + pypi.NormalizeName(name)
 
 	resp, entry, err := cache.LoadJSON(ctx, h.cache, cacheKey, changelogTTL, func(ctx context.Context) (ChangelogResponse, bool, error) {
 		// Fetch PyPI package info to get project URLs.
@@ -92,9 +90,8 @@ func changelogCacheControl(fresh bool) string {
 
 // Get handles GET /api/packages/{name}/changelog.
 func (h *ChangelogHandler) Get(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if err := pypi.ValidateName(name); err != nil {
-		http.Error(w, "invalid package name", http.StatusBadRequest)
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
@@ -115,9 +112,8 @@ func (h *ChangelogHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // GetText handles GET /api/packages/{name}/changelog.txt.
 func (h *ChangelogHandler) GetText(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if err := pypi.ValidateName(name); err != nil {
-		http.Error(w, "invalid package name", http.StatusBadRequest)
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 

@@ -404,3 +404,126 @@ func TestRateLimiter_CleanupStaleVisitors(t *testing.T) {
 		t.Errorf("expected 0 visitors after cleanup, got %d", limiter.VisitorCount())
 	}
 }
+
+// serve sends one request through the handler and returns its status code.
+func serve(h http.Handler, remoteAddr string, headers map[string]string) int {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = remoteAddr
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr.Code
+}
+
+// Source: audit finding perf-ssr-shared-rate-bucket. The web server renders
+// pages for every visitor from one container address; each visitor it names
+// must get their own bucket, or one crawler would starve everyone.
+func TestRateLimiter_VisitorsNamedByWebServerGetSeparateBuckets(t *testing.T) {
+	const webServer = "172.18.0.4:51000"
+	// Burst of 1 and a negligible refill: a second request from the same
+	// bucket is refused.
+	h := middleware.NewRateLimiter(0.001, 1).Limit(okHandler)
+	visitor := func(ip string) map[string]string { return map[string]string{middleware.VisitorIPHeader: ip} }
+
+	if got := serve(h, webServer, visitor("198.51.100.1")); got != http.StatusOK {
+		t.Fatalf("first request of visitor 1 = %d, want 200", got)
+	}
+	if got := serve(h, webServer, visitor("198.51.100.1")); got != http.StatusTooManyRequests {
+		t.Errorf("second request of visitor 1 = %d, want 429", got)
+	}
+	if got := serve(h, webServer, visitor("198.51.100.2")); got != http.StatusOK {
+		t.Errorf("first request of visitor 2 = %d, want 200 from their own bucket", got)
+	}
+	if got := serve(h, webServer, visitor("2001:db8::7")); got != http.StatusOK {
+		t.Errorf("first request of an IPv6 visitor = %d, want 200 from their own bucket", got)
+	}
+	// Without a named visitor the web server's own address is the bucket.
+	if got := serve(h, webServer, nil); got != http.StatusOK {
+		t.Fatalf("first anonymous request = %d, want 200", got)
+	}
+	if got := serve(h, webServer, nil); got != http.StatusTooManyRequests {
+		t.Errorf("second anonymous request = %d, want 429", got)
+	}
+}
+
+// The header is trusted only when the request came straight from the web
+// server. Caddy forwards any header a client sends, so a client can send it
+// too; trusting it from them would let anyone pick their own bucket.
+func TestRateLimiter_VisitorHeaderIsTrustedOnlyFromWebServer(t *testing.T) {
+	cases := []struct {
+		name        string
+		remoteAddr  string
+		extra       map[string]string
+		wantTrusted bool
+	}{
+		{"private peer, no proxy header", "172.18.0.4:51000", nil, true},
+		{"loopback peer", "127.0.0.1:51000", nil, true},
+		{"IPv6 loopback peer", "[::1]:51000", nil, true},
+		{"IPv4-mapped private peer", "[::ffff:10.0.0.9]:51000", nil, true},
+		{"private peer, request came through Caddy (X-Forwarded-For set)", "172.18.0.3:51000", map[string]string{"X-Forwarded-For": "203.0.113.50"}, false},
+		{"public peer", "203.0.113.9:51000", nil, false},
+		{"peer address that does not parse", "garbage", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := middleware.NewRateLimiter(0.001, 1).Limit(okHandler)
+			headers := func(visitor string) map[string]string {
+				m := map[string]string{middleware.VisitorIPHeader: visitor}
+				for k, v := range tc.extra {
+					m[k] = v
+				}
+				return m
+			}
+			first := serve(h, tc.remoteAddr, headers("198.51.100.1"))
+			second := serve(h, tc.remoteAddr, headers("198.51.100.2"))
+			if first != http.StatusOK {
+				t.Fatalf("first request = %d, want 200", first)
+			}
+			// A trusted header puts the second visitor in a fresh bucket; an
+			// ignored one leaves both in the peer's bucket.
+			if tc.wantTrusted && second != http.StatusOK {
+				t.Errorf("header was ignored: second visitor = %d, want 200", second)
+			}
+			if !tc.wantTrusted && second != http.StatusTooManyRequests {
+				t.Errorf("header was trusted: second visitor = %d, want 429", second)
+			}
+		})
+	}
+}
+
+func TestRateLimiter_InvalidVisitorHeaderFallsBackToPeer(t *testing.T) {
+	h := middleware.NewRateLimiter(0.001, 1).Limit(okHandler)
+	const webServer = "172.18.0.4:51000"
+	for i, bad := range []string{"not-an-ip", "198.51.100.1, 198.51.100.2", "198.51.100.1\x00", "999.1.1.1"} {
+		got := serve(h, webServer, map[string]string{middleware.VisitorIPHeader: bad})
+		want := http.StatusOK
+		if i > 0 {
+			want = http.StatusTooManyRequests // all share the web server's own bucket
+		}
+		if got != want {
+			t.Errorf("header %q: status = %d, want %d", bad, got, want)
+		}
+	}
+}
+
+// Source: the task's cap on the limiter's visitor map. A flood of distinct
+// addresses must not grow memory without bound, nor lock out a new visitor.
+func TestRateLimiter_VisitorMapIsCapped(t *testing.T) {
+	const max = 100
+	rl := middleware.NewRateLimiter(10, 5, middleware.WithMaxVisitors(max))
+	defer rl.Close()
+	h := rl.Limit(okHandler)
+
+	for i := 0; i < 1000; i++ {
+		ip := "198.51.100." + strconv.Itoa(i%250) + "-" + strconv.Itoa(i)
+		got := serve(h, "203.0.113.9:1", map[string]string{"CF-Connecting-IP": ip})
+		if got != http.StatusOK {
+			t.Fatalf("request from new address #%d = %d, want 200", i, got)
+		}
+		if n := rl.VisitorCount(); n > max {
+			t.Fatalf("tracked visitors = %d after %d addresses, want at most %d", n, i+1, max)
+		}
+	}
+}

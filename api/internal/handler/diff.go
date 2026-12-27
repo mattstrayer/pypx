@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/enrichment"
 	"github.com/pypx/api/internal/pypi"
@@ -157,8 +156,8 @@ func diffCacheControl(res buildResult) (header string, store bool) {
 
 // Get handles GET /api/packages/{name}/diff.txt?from=&to=.
 func (h *DiffHandler) Get(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
@@ -197,8 +196,8 @@ func (h *DiffHandler) Get(w http.ResponseWriter, r *http.Request) {
 // GetJSON handles GET /api/packages/{name}/diff?from=&to= — same assembly as
 // Get but returns the DiffInput struct as JSON.
 func (h *DiffHandler) GetJSON(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 

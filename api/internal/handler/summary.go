@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/osv"
 	"github.com/pypx/api/internal/pypi"
 	"github.com/pypx/api/internal/textfmt"
@@ -24,8 +23,8 @@ func NewSummaryHandler(pkg packageFetcher, osvClient *osv.Client) *SummaryHandle
 
 // Get handles GET /api/packages/{name}/summary.txt.
 func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 

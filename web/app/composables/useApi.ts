@@ -20,6 +20,10 @@ export function useApi() {
     ? (config.apiBase as string) || config.public.apiBase
     : config.public.apiBase;
 
+  // Read while the page's setup is running; the request context is gone after
+  // an await. The browser has no incoming request headers, so this is empty there.
+  const headers = visitorHeaders(useRequestHeaders(["cf-connecting-ip", "x-forwarded-for"]));
+
   async function request<T>(
     path: string,
     params?: Record<string, unknown>,
@@ -31,6 +35,7 @@ export function useApi() {
       return await $fetch<T>(`${baseURL}${path}`, {
         retry: 0,
         ...(params ? { params } : {}),
+        ...(headers ? { headers } : {}),
         ...options,
       });
     } catch (err) {

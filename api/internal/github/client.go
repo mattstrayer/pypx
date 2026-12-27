@@ -272,34 +272,13 @@ func rateLimitReset(resp *http.Response, now time.Time) (time.Time, bool) {
 // It returns an empty slice (not an error) on 404 or 403 responses, and
 // ErrRateLimited when GitHub's rate limit is spent.
 func (c *Client) FetchReleases(ctx context.Context, owner, repo string) ([]Release, error) {
-	if err := c.breaker.Allow(); err != nil {
-		return nil, fmt.Errorf("github: %w", err)
-	}
-
-	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100", c.baseURL, owner, repo), acceptJSON)
-	if err != nil {
-		c.recordOutcome(err)
-		return nil, fmt.Errorf("github: request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
-		// Not a service failure — repo simply doesn't exist or isn't accessible.
-		c.breaker.RecordSuccess()
-		return []Release{}, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("github: unexpected status %d for %s/%s", resp.StatusCode, owner, repo)
-	}
-
 	var raw []ghRelease
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("github: failed to decode response: %w", err)
+	_, err := c.guardedGet(ctx, fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100", c.baseURL, owner, repo), owner, repo,
+		"github: request failed", "github: failed to decode response", &raw)
+	if err != nil {
+		return nil, err
 	}
 
-	c.breaker.RecordSuccess()
 	releases := make([]Release, len(raw))
 	for i, r := range raw {
 		releases[i] = Release{
@@ -314,14 +293,38 @@ func (c *Client) FetchReleases(ctx context.Context, owner, repo string) ([]Relea
 	return releases, nil
 }
 
-// recordOutcome tells the breaker how a failed request ended. A rate limit
-// means GitHub answered, so it is not an outage; anything else is.
-func (c *Client) recordOutcome(err error) {
-	if errors.Is(err, ErrRateLimited) {
-		c.breaker.RecordSuccess()
-		return
+// guardedGet runs one breaker-guarded JSON GET and decodes the answer into out.
+// found is false when GitHub says the repository does not exist or is not
+// accessible (404 or 403 that is not a rate limit): that is the upstream
+// answering, so it closes the breaker. A rate-limit answer closes it too,
+// because GitHub answered; the client's own gate then stops further requests
+// until the limit resets. requestMsg and decodeMsg prefix the errors of the
+// request and of decoding.
+func (c *Client) guardedGet(ctx context.Context, rawURL, owner, repo, requestMsg, decodeMsg string, out any) (found bool, err error) {
+	err = c.breaker.Do(ctx, func() (bool, error) {
+		resp, err := c.get(ctx, rawURL, acceptJSON)
+		if err != nil {
+			return errors.Is(err, ErrRateLimited), fmt.Errorf("%s: %w", requestMsg, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		switch {
+		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden:
+			return true, nil
+		case resp.StatusCode != http.StatusOK:
+			return circuitbreaker.HealthyStatus(resp.StatusCode),
+				fmt.Errorf("github: unexpected status %d for %s/%s", resp.StatusCode, owner, repo)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return false, fmt.Errorf("%s: %w", decodeMsg, err)
+		}
+		found = true
+		return true, nil
+	})
+	if errors.Is(err, circuitbreaker.ErrOpen) {
+		return false, fmt.Errorf("github: %w", err)
 	}
-	c.breaker.RecordFailure()
+	return found, err
 }
 
 const (
@@ -333,34 +336,13 @@ const (
 // Returns nil (no error) on 404 or 403 — the package simply has no GitHub repo —
 // and ErrRateLimited when GitHub's rate limit is spent.
 func (c *Client) FetchRepoInfo(ctx context.Context, owner, repo string) (*RepoInfo, error) {
-	if err := c.breaker.Allow(); err != nil {
-		return nil, fmt.Errorf("github: %w", err)
-	}
-
-	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s", c.baseURL, owner, repo), acceptJSON)
-	if err != nil {
-		c.recordOutcome(err)
-		return nil, fmt.Errorf("github: repo request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
-		// Not a service failure — repo simply doesn't exist or isn't accessible.
-		c.breaker.RecordSuccess()
-		return nil, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("github: unexpected status %d for %s/%s", resp.StatusCode, owner, repo)
-	}
-
 	var raw ghRepo
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("github: decode repo: %w", err)
+	found, err := c.guardedGet(ctx, fmt.Sprintf("%s/repos/%s/%s", c.baseURL, owner, repo), owner, repo,
+		"github: repo request failed", "github: decode repo", &raw)
+	if err != nil || !found {
+		return nil, err
 	}
 
-	c.breaker.RecordSuccess()
 	isOrg := strings.EqualFold(raw.Owner.Type, "Organization")
 	displayName := c.fetchOwnerName(ctx, raw.Owner.Login, isOrg)
 

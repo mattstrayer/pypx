@@ -110,10 +110,11 @@ func (c *Client) encodedPath(projectPath string) string {
 	return url.PathEscape(projectPath)
 }
 
+// get sends one breaker-guarded GET and returns the response for the caller
+// to read and close. Any answer below 500, a 404 or 403 included, shows
+// GitLab is up and closes the breaker; 5xx and 429 count as failures, and so
+// does a transport error unless the caller cancelled it.
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
-	if err := c.breaker.Allow(); err != nil {
-		return nil, fmt.Errorf("gitlab: %w", err)
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
 		return nil, err
@@ -121,16 +122,21 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	if c.token != "" {
 		req.Header.Set("PRIVATE-TOKEN", c.token)
 	}
-	resp, err := c.httpClient.Do(req)
+	var resp *http.Response
+	err = c.breaker.Do(ctx, func() (bool, error) {
+		var err error
+		resp, err = c.httpClient.Do(req)
+		if err != nil {
+			return false, err
+		}
+		return circuitbreaker.HealthyStatus(resp.StatusCode), nil
+	})
+	if errors.Is(err, circuitbreaker.ErrOpen) {
+		return nil, fmt.Errorf("gitlab: %w", err)
+	}
 	if err != nil {
-		c.breaker.RecordFailure()
 		return nil, err
 	}
-	if resp.StatusCode >= 500 {
-		c.breaker.RecordFailure()
-		return resp, nil
-	}
-	c.breaker.RecordSuccess()
 	return resp, nil
 }
 

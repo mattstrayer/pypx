@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pypx/api/internal/changelog"
 	"github.com/pypx/api/internal/circuitbreaker"
@@ -267,5 +268,48 @@ func TestGitLabClient_BreakerNotTrippedBy404(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&hits); got != 10 {
 		t.Errorf("expected all 10 calls to reach the server (breaker should not open on 404s), got %d hits", got)
+	}
+}
+
+// TestGitLabClient_BreakerOpensOn429 verifies that GitLab throttling counts
+// as a failure, like a 5xx does, rather than as a healthy answer.
+func TestGitLabClient_BreakerOpensOn429(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	c := gitlab.NewClient(gitlab.WithBaseURL(srv.URL))
+	for i := 0; i < 5; i++ {
+		_, _ = c.FetchTags(context.Background(), "user/repo")
+	}
+	if _, err := c.FetchTags(context.Background(), "user/repo"); !errors.Is(err, circuitbreaker.ErrOpen) {
+		t.Errorf("after 5 throttled answers err = %v, want circuitbreaker.ErrOpen", err)
+	}
+}
+
+// TestGitLabClient_BreakerIgnoresVisitorsWhoLeave verifies that requests the
+// caller cancels do not count against GitLab. Source: audit finding
+// ext-request-context-shared-work.
+func TestGitLabClient_BreakerIgnoresVisitorsWhoLeave(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(300 * time.Millisecond):
+			_, _ = w.Write([]byte(`[]`))
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	c := gitlab.NewClient(gitlab.WithBaseURL(srv.URL))
+	for i := 0; i < 5; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(10*time.Millisecond, cancel)
+		if _, err := c.FetchTags(ctx, "user/repo"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled request %d: err = %v, want context.Canceled", i+1, err)
+		}
+	}
+	if _, err := c.FetchTags(context.Background(), "user/repo"); err != nil {
+		t.Errorf("next caller with a healthy GitLab: %v", err)
 	}
 }

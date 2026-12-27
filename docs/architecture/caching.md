@@ -95,6 +95,8 @@ The **Invalidate Cache** workflow deletes rows by key prefix from `pypx.db` and 
 
 ## Cache Key Naming
 
+In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs of `-`, `_` and `.` collapsed to `-`).
+
 | Pattern | Example | TTL |
 |---|---|---|
 | `raw:{name}` | `raw:requests` | 1 hour |

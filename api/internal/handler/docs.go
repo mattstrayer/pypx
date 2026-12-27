@@ -201,8 +201,8 @@ func NewDocsHandler(pypiClient *pypi.Client, c cache.Cacher) *DocsHandler {
 
 // Get handles GET /api/packages/{name}/docs.
 func (h *DocsHandler) Get(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
@@ -229,8 +229,8 @@ type DocsStatusResponse struct {
 // GetStatus handles GET /api/packages/{name}/docs/status. It reports whether
 // docs exist without sending the full docs payload.
 func (h *DocsHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
@@ -281,7 +281,7 @@ func (h *DocsHandler) fetchDocsBytes(ctx context.Context, name string) ([]byte, 
 // latestVersion resolves the latest version of a package. The answer is reused
 // for docsLatestTTL. If PyPI fails, a stale answer is served.
 func (h *DocsHandler) latestVersion(ctx context.Context, name string) (string, error) {
-	key := "docs-latest:" + strings.ToLower(name)
+	key := "docs-latest:" + pypi.NormalizeName(name)
 	data, fresh, cerr := h.cache.Get(key, docsLatestTTL)
 	if cerr == nil && data != nil && fresh {
 		return string(data), nil
@@ -333,22 +333,22 @@ func docsAvailable(data []byte) (available, ok bool) {
 // DocsCacheKey returns the cache key for extracted docs. The key embeds
 // goopy.ExtractorVersion so an extractor change makes old entries unreachable.
 func DocsCacheKey(name, version string) string {
-	return fmt.Sprintf("docs:v%d:%s:%s", goopy.ExtractorVersion, strings.ToLower(name), version)
+	return fmt.Sprintf("docs:v%d:%s:%s", goopy.ExtractorVersion, pypi.NormalizeName(name), version)
 }
 
 // DocsErrKey returns the cache key for a cached docs extraction error.
 func DocsErrKey(name, version string) string {
-	return fmt.Sprintf("docs-err:v%d:%s:%s", goopy.ExtractorVersion, strings.ToLower(name), version)
+	return fmt.Sprintf("docs-err:v%d:%s:%s", goopy.ExtractorVersion, pypi.NormalizeName(name), version)
 }
 
 // DiffTextKey and DiffJSONKey return cache keys for rendered diffs. Diffs derive
 // from docs, so they carry the same extractor version.
 func DiffTextKey(name, from, to string) string {
-	return fmt.Sprintf("diff:v%d:%s:%s:%s", goopy.ExtractorVersion, strings.ToLower(name), from, to)
+	return fmt.Sprintf("diff:v%d:%s:%s:%s", goopy.ExtractorVersion, pypi.NormalizeName(name), from, to)
 }
 
 func DiffJSONKey(name, from, to string) string {
-	return fmt.Sprintf("diffjson:v%d:%s:%s:%s", goopy.ExtractorVersion, strings.ToLower(name), from, to)
+	return fmt.Sprintf("diffjson:v%d:%s:%s:%s", goopy.ExtractorVersion, pypi.NormalizeName(name), from, to)
 }
 
 const (
@@ -401,7 +401,7 @@ func (h *DocsHandler) docsAtVersion(ctx context.Context, name, version string, d
 	// Concurrent misses for one (name, version) share one extraction. The shared
 	// work runs on its own context, so one caller leaving does not fail the
 	// others. A caller whose own context ends returns without writing anything.
-	ch := h.sf.DoChan(strings.ToLower(name)+":"+version, func() (any, error) {
+	ch := h.sf.DoChan(pypi.NormalizeName(name)+":"+version, func() (any, error) {
 		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.workTimeout)
 		defer cancel()
 		return h.extractAndCache(workCtx, name, version)
@@ -649,7 +649,7 @@ func (h *DocsHandler) findStubs(ctx context.Context, name, version string) (stub
 	if h.stubs != nil {
 		return h.stubs(ctx, name, version)
 	}
-	return resolveStubs(ctx, h.pypi, strings.ToLower(name), version)
+	return resolveStubs(ctx, h.pypi, pypi.NormalizeName(name), version)
 }
 
 // resolveStubs fetches and parses a stub package for the given source package.
@@ -1512,8 +1512,8 @@ func exceptionClasses(pkg *model.Package) map[*model.Class]bool {
 
 // GetText handles GET /api/packages/{name}/docs.txt[?prefix=].
 func (h *DocsHandler) GetText(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
@@ -1628,8 +1628,8 @@ func constantInputFrom(c DocConstant) textfmt.DocAttributeInput {
 // An alias whose target has no block, such as a module attribute, answers with
 // its own name and target. A symbol with a block always wins over such an alias.
 func (h *DocsHandler) GetSymbol(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 	symbolPath := chi.URLParam(r, "symbol")
@@ -1691,8 +1691,8 @@ func (h *DocsHandler) writeSymbolText(w http.ResponseWriter, body string) {
 
 // GetSymbols handles GET /api/packages/{name}/symbols.txt[?q=&kind=&limit=].
 func (h *DocsHandler) GetSymbols(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 

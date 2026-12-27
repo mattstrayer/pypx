@@ -47,12 +47,16 @@ func parseNames(raw string) ([]string, string) {
 	names := make([]string, 0, len(parts))
 	seen := make(map[string]bool, len(parts))
 	for _, p := range parts {
-		n := strings.ToLower(strings.TrimSpace(p))
-		if n == "" || seen[n] {
+		n := strings.TrimSpace(p)
+		if n == "" {
 			continue
 		}
 		if err := pypi.ValidateName(n); err != nil {
 			return nil, "invalid package name: " + n
+		}
+		n = pypi.NormalizeName(n)
+		if seen[n] {
+			continue
 		}
 		seen[n] = true
 		names = append(names, n)

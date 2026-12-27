@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/osv"
 	"github.com/pypx/api/internal/pypi"
@@ -31,7 +29,9 @@ type SecurityHandler struct {
 	cache cache.Cacher
 }
 
-// NewSecurityHandler creates a new SecurityHandler.
+// NewSecurityHandler creates a new SecurityHandler. pkg confirms that a
+// package and version exist before a request spends an OSV call and a
+// permanent cache row on them.
 func NewSecurityHandler(osvClient *osv.Client, c cache.Cacher, pkg packageFetcher) *SecurityHandler {
 	return &SecurityHandler{osv: osvClient, cache: c, pkg: pkg}
 }
@@ -43,7 +43,7 @@ func NewSecurityHandler(osvClient *osv.Client, c cache.Cacher, pkg packageFetche
 func (h *SecurityHandler) fetchSecurity(ctx context.Context, name, version string) (SecurityResponse, []byte, bool, error) {
 	// v2: entries cached before records were merged by alias list one advisory
 	// per record id and keep fixed_in as a string.
-	cacheKey := "security:v2:" + strings.ToLower(name)
+	cacheKey := "security:v2:" + pypi.NormalizeName(name)
 	if version != "" {
 		cacheKey += ":" + version
 	}
@@ -81,7 +81,10 @@ func securityCacheControl(fresh bool) string {
 // resolveVersion returns the version to check: the ?version= asked for, or the
 // latest release when it is absent or empty. A package PyPI does not know
 // answers 404 here, since OSV answers an empty list for any name and that would
-// read as "no known vulnerabilities".
+// read as "no known vulnerabilities". A version the package never released
+// answers 400, so the cache holds one row per real version and nothing else. A
+// package whose release list is empty skips that check, since there is nothing
+// to compare against.
 func (h *SecurityHandler) resolveVersion(w http.ResponseWriter, r *http.Request, name string) (string, bool) {
 	pkg, err := h.pkg.FetchPackage(r.Context(), name)
 	if err != nil {
@@ -92,10 +95,41 @@ func (h *SecurityHandler) resolveVersion(w http.ResponseWriter, r *http.Request,
 		}
 		return "", false
 	}
-	if version := r.URL.Query().Get("version"); version != "" {
-		return version, true
+	version := r.URL.Query().Get("version")
+	if version == "" {
+		return pkg.Info.Version, true
 	}
-	return pkg.Info.Version, true
+	if _, released := pkg.Releases[version]; !released && len(pkg.Releases) > 0 {
+		http.Error(w, "version does not exist: "+version, http.StatusBadRequest)
+		return "", false
+	}
+	return version, true
+}
+
+// lookup validates the request, then returns the security data for the
+// package and version it names, and whether that answer is fresh. It writes
+// the error response itself and returns ok false when it fails.
+func (h *SecurityHandler) lookup(w http.ResponseWriter, r *http.Request) (resp SecurityResponse, encoded []byte, fresh, ok bool) {
+	name, ok := packageName(w, r)
+	if !ok {
+		return resp, nil, false, false
+	}
+	if version := r.URL.Query().Get("version"); version != "" {
+		if err := pypi.ValidateVersion(version); err != nil {
+			http.Error(w, "invalid version", http.StatusBadRequest)
+			return resp, nil, false, false
+		}
+	}
+	version, ok := h.resolveVersion(w, r, name)
+	if !ok {
+		return resp, nil, false, false
+	}
+	resp, encoded, fresh, err := h.fetchSecurity(r.Context(), name, version)
+	if err != nil {
+		http.Error(w, "failed to fetch security data", http.StatusBadGateway)
+		return resp, nil, false, false
+	}
+	return resp, encoded, fresh, true
 }
 
 // Get handles GET /api/packages/{name}/security.
@@ -104,19 +138,8 @@ func (h *SecurityHandler) resolveVersion(w http.ResponseWriter, r *http.Request,
 // latest release, so the answer matches the version the package page shows.
 // A package PyPI does not know answers 404.
 func (h *SecurityHandler) Get(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
-		return
-	}
-
-	version, ok := h.resolveVersion(w, r, name)
+	_, encoded, fresh, ok := h.lookup(w, r)
 	if !ok {
-		return
-	}
-
-	_, encoded, fresh, err := h.fetchSecurity(r.Context(), name, version)
-	if err != nil {
-		http.Error(w, "failed to fetch security data", http.StatusBadGateway)
 		return
 	}
 
@@ -127,18 +150,8 @@ func (h *SecurityHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // GetText handles GET /api/packages/{name}/security.txt.
 func (h *SecurityHandler) GetText(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
-		return
-	}
-	version, ok := h.resolveVersion(w, r, name)
+	resp, _, fresh, ok := h.lookup(w, r)
 	if !ok {
-		return
-	}
-
-	resp, _, fresh, err := h.fetchSecurity(r.Context(), name, version)
-	if err != nil {
-		http.Error(w, "failed to fetch security data", http.StatusBadGateway)
 		return
 	}
 
