@@ -89,8 +89,9 @@ y : str, optional
 	if len(doc.Params) != 2 {
 		t.Fatalf("len(Params) = %d, want 2", len(doc.Params))
 	}
-	if doc.Params[1].Type != "str, optional" {
-		t.Errorf("Params[1].Type = %q, want %q", doc.Params[1].Type, "str, optional")
+	// The ", optional" marker is stripped: the signature already shows the default.
+	if doc.Params[1].Type != "str" {
+		t.Errorf("Params[1].Type = %q, want %q", doc.Params[1].Type, "str")
 	}
 	if doc.Params[1].Name != "y" {
 		t.Errorf("Params[1].Name = %q, want y", doc.Params[1].Name)

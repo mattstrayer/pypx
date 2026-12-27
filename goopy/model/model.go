@@ -227,6 +227,9 @@ type DocParam struct {
 
 // DocReturn represents return value documentation.
 type DocReturn struct {
+	// Name is the value's name in a NumPy "name : type" entry. It is empty when
+	// the docstring names none or documents several values.
+	Name        string `json:"name,omitempty"`
 	Type        string `json:"type,omitempty"`
 	Description string `json:"description,omitempty"`
 }
