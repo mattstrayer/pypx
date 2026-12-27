@@ -861,6 +861,12 @@ func convertFunction(fn *model.Function, stubFn *model.Function) DocSymbol {
 	} else if stubFn != nil && stubFn.Returns != nil && stubFn.Returns.Raw != "" {
 		sym.Returns = &DocReturn{Type: stubFn.Returns.Raw}
 	}
+	if fn.Docstring != nil && fn.Docstring.Returns != nil && fn.Docstring.Returns.Description != "" {
+		if sym.Returns == nil {
+			sym.Returns = &DocReturn{}
+		}
+		sym.Returns.Description = fn.Docstring.Returns.Description
+	}
 
 	// Generators document Yields in place of Returns; show it as the return description.
 	if fn.Docstring != nil && fn.Docstring.Returns == nil && fn.Docstring.Yields != nil {
