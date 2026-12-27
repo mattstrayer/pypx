@@ -3,6 +3,7 @@ package middleware_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,18 +96,6 @@ func TestRateLimiter_TokenRefillOverTime(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("after refill, request should succeed, got %d", rr.Code)
 	}
-}
-
-// serve sends one request through handler and returns the status code.
-func serve(handler http.Handler, remoteAddr string, headers map[string]string) int {
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = remoteAddr
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-	return rr.Code
 }
 
 // A client that reaches the origin directly can send any CF-Connecting-IP or
@@ -515,8 +504,8 @@ func TestRateLimiter_VisitorMapIsCapped(t *testing.T) {
 	h := rl.Limit(okHandler)
 
 	for i := 0; i < 1000; i++ {
-		ip := "198.51.100." + strconv.Itoa(i%250) + "-" + strconv.Itoa(i)
-		got := serve(h, "203.0.113.9:1", map[string]string{"CF-Connecting-IP": ip})
+		ip := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}).String()
+		got := serve(h, "203.0.113.9:1", map[string]string{"X-Real-IP": ip})
 		if got != http.StatusOK {
 			t.Fatalf("request from new address #%d = %d, want 200", i, got)
 		}
