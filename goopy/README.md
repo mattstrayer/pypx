@@ -146,7 +146,7 @@ goopy/
 go test -race -short ./...
 ```
 
-A separate slow ecosystem suite in `internal/ecosystem` downloads real wheels for popular packages (numpy, pandas, requests, and others) and checks extraction against griffe and the CPython AST. These tests call `testing.Short()`, so `go test -short ./...` skips them. Run them without `-short` and with a long `-timeout`, for example `go test ./internal/ecosystem/ -run TestASTConformance -count=1 -timeout 1200s`. The `goopy-ecosystem.yml` GitHub Actions workflow runs the suite on a schedule.
+A separate slow ecosystem suite in `internal/ecosystem` downloads real wheels for popular packages (numpy, pandas, requests, and others) and checks extraction against griffe and the CPython AST. These tests call `testing.Short()`, so `go test -short ./...` skips them. Run them without `-short` and with a long `-timeout`, for example `go test ./internal/ecosystem/ -run TestASTConformance -count=1 -timeout 1200s`. The `goopy-ecosystem.yml` GitHub Actions workflow runs `TestExtraction`, `TestParity`, `TestASTConformance`, `TestPublicAPICoverage`, `TestBundledStubs` and `TestMemberShape` on a schedule. `TestParity` fails when griffe cannot load more than three packages, when goopy lacks a module griffe has, and when a parameter or return that griffe finds documented loses its description in goopy.
 
 `internal/benchmark` times goopy on a fixed list of packages. Run it with `go test ./internal/benchmark/ -v -count=1 -timeout 600s`.
 

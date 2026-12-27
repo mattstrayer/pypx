@@ -49,6 +49,10 @@ type griffeSymbol struct {
 	Params       []string `json:"params,omitempty"`
 	Methods      []string `json:"methods,omitempty"`
 	HasDocstring bool     `json:"has_docstring"`
+	// DocParams names the parameters griffe's docstring parser documents, and
+	// HasReturns says it found a Returns or Yields entry.
+	DocParams  []string `json:"doc_params,omitempty"`
+	HasReturns bool     `json:"has_returns"`
 }
 
 type griffeResult struct {
@@ -93,9 +97,34 @@ func TestExtraction(t *testing.T) {
 	}
 }
 
+// Parity limits. A run that exceeds one fails, so a harness that stops comparing
+// cannot pass: griffe crashed on 19 of 60 packages once and the test still passed.
+const (
+	// maxGriffeFailures allows for a package whose download or griffe run fails
+	// by chance. Every other package must be compared.
+	maxGriffeFailures = 3
+	// maxMissingModules counts modules griffe has symbols in and goopy lacks.
+	maxMissingModules = 0
+	// maxReturnMisses counts functions whose Returns or Yields section griffe
+	// finds and goopy does not.
+	maxReturnMisses = 0
+)
+
+// knownDocParamMisses are parameters griffe reports as documented that goopy
+// leaves without a description on purpose. In each, the Sphinx field is empty
+// (":param x:") and is the last one, and griffe gives it the prose that follows
+// the field list as its description. Any other miss fails the run.
+var knownDocParamMisses = map[string]bool{
+	"packaging: packaging.version.normalize_pre(letter)":                          true,
+	"oauthlib: oauthlib.oauth2.rfc6749.parameters.parse_implicit_response(scope)": true,
+}
+
 // TestParity compares goopy against griffe on a per-module, per-symbol basis.
 // For modules that both tools extract, every symbol griffe finds must also
-// appear in goopy's output. The test FAILS on any missed symbol.
+// appear in goopy's output, and every parameter griffe finds documented must
+// carry its description in goopy's output. The test FAILS on any missed symbol,
+// on a module griffe has and goopy lacks, and when griffe fails for more than
+// maxGriffeFailures packages.
 //
 // Requires: python3 with griffe and httpx installed.
 func TestParity(t *testing.T) {
@@ -117,6 +146,13 @@ func TestParity(t *testing.T) {
 		totalParamMatch    int
 		totalParamMismatch int
 		allMissed          []string // "pkg/module: symbol" for reporting
+
+		griffeFailures     []string
+		missingModules     []string // "pkg: module"
+		docParamMisses     []string // "pkg: module.func(param)"
+		returnMisses       []string // "pkg: module.func"
+		returnTypeLeaks    []string // "pkg: module.func"
+		totalDocParamsSeen int
 	)
 
 	for _, pkg := range list.Packages {
@@ -124,24 +160,31 @@ func TestParity(t *testing.T) {
 			goopyResult := extractGoopy(t, pkg)
 			griffeRef := extractGriffe(t, pkg)
 			if griffeRef == nil {
+				griffeFailures = append(griffeFailures, pkg.Name)
 				return
 			}
 
 			goopyMods := indexGoopyModules(goopyResult)
+			testDirs := testPackages(griffeRef.Modules)
 
 			var pkgMissedFuncs, pkgMissedClasses []string
 
 			for modName, griffeMod := range griffeRef.Modules {
 				goopyMod, exists := goopyMods[modName]
 				if !exists {
-					// Module exists in griffe but not goopy — skip.
-					// This happens for griffe's submodule duplication.
+					// griffe lists the module only when it has public functions or
+					// classes, so goopy lacking it is a gap the summary fails on,
+					// unless goopy leaves test code out on purpose.
+					if !isTestModuleName(modName, testDirs) {
+						missingModules = append(missingModules, pkg.Name+": "+modName)
+					}
 					continue
 				}
 
 				// Check functions
 				for fname, gSym := range griffeMod.Functions {
-					goopyParams, found := goopyMod.funcs[fname]
+					goopyFn, found := goopyMod.funcs[fname]
+					goopyParams := goopyFn.params
 					if !found {
 						pkgMissedFuncs = append(pkgMissedFuncs, fmt.Sprintf("%s.%s", modName, fname))
 						totalMissedFuncs++
@@ -156,6 +199,25 @@ func TestParity(t *testing.T) {
 						totalParamMismatch++
 						t.Logf("param mismatch %s.%s: goopy=%v griffe=%v",
 							modName, fname, goopyParams, gSym.Params)
+					}
+
+					// Docstring sections: a parameter griffe finds documented must
+					// carry its description in goopy's output too.
+					for _, name := range gSym.DocParams {
+						if !slices.Contains(gSym.Params, name) {
+							continue
+						}
+						totalDocParamsSeen++
+						miss := fmt.Sprintf("%s: %s.%s(%s)", pkg.Name, modName, fname, name)
+						if !goopyFn.documented[name] && !knownDocParamMisses[miss] {
+							docParamMisses = append(docParamMisses, miss)
+						}
+					}
+					if gSym.HasReturns && !goopyFn.hasReturns {
+						returnMisses = append(returnMisses, fmt.Sprintf("%s: %s.%s", pkg.Name, modName, fname))
+					}
+					if strings.Contains(goopyFn.returnType, " : ") {
+						returnTypeLeaks = append(returnTypeLeaks, fmt.Sprintf("%s: %s.%s -> %s", pkg.Name, modName, fname, goopyFn.returnType))
 					}
 				}
 
@@ -201,12 +263,36 @@ func TestParity(t *testing.T) {
 		t.Logf("Classes:   %d/%d found (%.1f%%)", totalSharedClasses, classTotal, pct(totalSharedClasses, classTotal))
 		t.Logf("Params:    %d/%d match (%.1f%%)", totalParamMatch, paramTotal, pct(totalParamMatch, paramTotal))
 
+		t.Logf("Doc params: %d documented by griffe, %d without a description in goopy beyond the %d known", totalDocParamsSeen, len(docParamMisses), len(knownDocParamMisses))
+		t.Logf("Returns:    %d functions griffe documents a return for, goopy has none", len(returnMisses))
+
 		if totalMissedFuncs > 0 || totalMissedClasses > 0 {
 			t.Logf("--- Missed symbols ---")
 			sort.Strings(allMissed)
 			for _, s := range allMissed {
 				t.Logf("  %s", s)
 			}
+		}
+
+		if len(griffeFailures) > maxGriffeFailures {
+			t.Errorf("griffe failed for %d packages (limit %d), so they were not compared: %s",
+				len(griffeFailures), maxGriffeFailures, strings.Join(griffeFailures, ", "))
+		}
+		if len(missingModules) > maxMissingModules {
+			t.Errorf("%d modules griffe has are missing from goopy (limit %d):\n  %s",
+				len(missingModules), maxMissingModules, strings.Join(missingModules, "\n  "))
+		}
+		if len(returnTypeLeaks) > 0 {
+			t.Errorf("%d return types hold a \"name : type\" pair instead of a type:\n  %s",
+				len(returnTypeLeaks), strings.Join(returnTypeLeaks, "\n  "))
+		}
+		if len(docParamMisses) > 0 {
+			t.Errorf("%d documented parameters lost their description:\n  %s",
+				len(docParamMisses), strings.Join(docParamMisses, "\n  "))
+		}
+		if len(returnMisses) > maxReturnMisses {
+			t.Errorf("%d functions lost their return documentation (limit %d):\n  %s",
+				len(returnMisses), maxReturnMisses, strings.Join(returnMisses, "\n  "))
 		}
 	})
 }
@@ -970,8 +1056,17 @@ func diffDefs(got, want []conformance.Def) (missing, extra, paramMismatch, docMi
 // Helpers
 // ---------------------------------------------------------------------------
 
+type goopyFunc struct {
+	params []string
+	// documented holds the parameters that carry a docstring description.
+	documented map[string]bool
+	// hasReturns is true if the docstring has a Returns or Yields section.
+	hasReturns bool
+	returnType string
+}
+
 type goopyModIndex struct {
-	funcs      map[string][]string // name -> param names
+	funcs      map[string]goopyFunc
 	classes    map[string]bool
 	docstrings map[string]bool
 }
@@ -1014,20 +1109,72 @@ func extractGriffe(t *testing.T, pkg packageEntry) *griffeResult {
 	return &result
 }
 
+// isTestLeaf reports whether a module's last name segment marks test code.
+func isTestLeaf(leaf string) bool {
+	return leaf == "tests" || leaf == "conftest" ||
+		strings.HasPrefix(leaf, "test_") || strings.HasSuffix(leaf, "_test")
+}
+
+// testPackages returns the "test" packages that directly hold a test module,
+// as goopy.isTestModule does from the file tree. Only those are test code; a
+// "test" package without test modules, such as django.test, is public API.
+func testPackages(mods map[string]griffeModule) map[string]bool {
+	dirs := map[string]bool{}
+	for name := range mods {
+		i := strings.LastIndex(name, ".")
+		if i < 0 || !isTestLeaf(name[i+1:]) {
+			continue
+		}
+		if dir := name[:i]; dir[strings.LastIndex(dir, ".")+1:] == "test" {
+			dirs[dir] = true
+		}
+	}
+	return dirs
+}
+
+// isTestModuleName reports whether a dotted module name is test code, which
+// goopy leaves out on purpose. It follows goopy.isTestModule, which works on
+// file paths: a "tests" package, a "test" package that holds test modules
+// (testDirs), or a module named tests, conftest, test_* or *_test. A "test" or
+// "testing" module stays public, because documented API such as werkzeug.test
+// and numpy.testing lives there.
+func isTestModuleName(name string, testDirs map[string]bool) bool {
+	parts := strings.Split(name, ".")
+	for i := 1; i < len(parts); i++ {
+		part := parts[i]
+		if i == len(parts)-1 {
+			return isTestLeaf(part)
+		}
+		if part == "tests" || (part == "test" && testDirs[strings.Join(parts[:i+1], ".")]) {
+			return true
+		}
+	}
+	return false
+}
+
 func indexGoopyModules(pkg *model.Package) map[string]goopyModIndex {
 	result := make(map[string]goopyModIndex)
 	for _, mod := range pkg.Modules {
 		idx := goopyModIndex{
-			funcs:      make(map[string][]string),
+			funcs:      make(map[string]goopyFunc),
 			classes:    make(map[string]bool),
 			docstrings: make(map[string]bool),
 		}
 		for _, fn := range mod.Functions {
-			var params []string
+			f := goopyFunc{documented: map[string]bool{}}
 			for _, p := range fn.Parameters {
-				params = append(params, p.Name)
+				f.params = append(f.params, p.Name)
+				if p.DocParam != nil && p.DocParam.Description != "" {
+					f.documented[p.Name] = true
+				}
 			}
-			idx.funcs[fn.Name] = params
+			if ds := fn.Docstring; ds != nil {
+				f.hasReturns = ds.Returns != nil || ds.Yields != nil
+				if ds.Returns != nil {
+					f.returnType = ds.Returns.Type
+				}
+			}
+			idx.funcs[fn.Name] = f
 			idx.docstrings[fn.Name] = fn.Docstring != nil
 		}
 		for _, cls := range mod.Classes {

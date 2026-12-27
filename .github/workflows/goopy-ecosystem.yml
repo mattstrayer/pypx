@@ -44,6 +44,12 @@ jobs:
         working-directory: goopy
         run: go test ./internal/ecosystem/ -run TestASTConformance -count=1 -timeout 1200s -v
 
+      # These three guard the public API, the bundled stubs and the shape of
+      # members. They are cheap and run nowhere else.
+      - name: Run public API coverage, bundled stubs and member shape
+        working-directory: goopy
+        run: go test ./internal/ecosystem/ -run 'TestPublicAPICoverage|TestBundledStubs|TestMemberShape' -count=1 -timeout 900s -v
+
   unit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
