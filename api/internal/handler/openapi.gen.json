@@ -468,6 +468,9 @@
           "default_digest": {
             "type": "string"
           },
+          "description": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },

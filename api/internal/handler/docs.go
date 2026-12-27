@@ -65,12 +65,14 @@ type DocModule struct {
 	Aliases []DocAlias `json:"aliases,omitempty"`
 }
 
-// DocConstant is a module constant or type alias. No extracted one has a docstring,
-// and it is never a property, so it has only these fields of DocAttribute.
+// DocConstant is a module constant or type alias. It is never a property, so it
+// has only these fields of DocAttribute. Only a constant has a description, from
+// the string after its assignment.
 type DocConstant struct {
-	Name    string `json:"name"`
-	Type    string `json:"type,omitempty"`
-	Default string `json:"default,omitempty"`
+	Name        string `json:"name"`
+	Type        string `json:"type,omitempty"`
+	Description string `json:"description,omitempty"`
+	Default     string `json:"default,omitempty"`
 	// DefaultDigest identifies the full value when Default is truncated, so a diff
 	// sees a change past the cut.
 	DefaultDigest string `json:"default_digest,omitempty"`
@@ -1090,7 +1092,7 @@ func servedDefault(value string) (shown, digest string) {
 func moduleConstants(mod *model.Module) []DocConstant {
 	var out []DocConstant
 	for _, a := range mod.Attributes {
-		c := DocConstant{Name: a.Name}
+		c := DocConstant{Name: a.Name, Description: cleanDocstringText(a.Docstring)}
 		if a.Type != nil {
 			c.Type = a.Type.Raw
 		}
@@ -1620,7 +1622,7 @@ func attributeInputFrom(a DocAttribute) textfmt.DocAttributeInput {
 }
 
 func constantInputFrom(c DocConstant) textfmt.DocAttributeInput {
-	return textfmt.DocAttributeInput{Name: c.Name, Type: c.Type, Default: c.Default}
+	return textfmt.DocAttributeInput{Name: c.Name, Type: c.Type, Default: c.Default, Description: c.Description}
 }
 
 // GetSymbol handles GET /api/packages/{name}/docs/{symbol}.txt.

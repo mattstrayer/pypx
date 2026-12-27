@@ -62,7 +62,7 @@ func collapseDefinitions(fns *[]*model.Function, classes *[]*model.Class, attrs 
 // found. It recurses into PassThrough and If bodies so that nested definitions
 // (e.g. inside try/except or if TYPE_CHECKING blocks) are not silently dropped.
 func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[string]struct{}) {
-	for _, stmt := range stmts {
+	for i, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *ast.FunctionDef:
 			fn := e.extractFunction(s, false)
@@ -85,6 +85,7 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 			if attr == nil || attr.Name == "__all__" {
 				continue
 			}
+			attr.Docstring = attributeDocstring(stmts, i)
 			if isPublic(attr.Name, exports) {
 				m.Attributes = append(m.Attributes, attr)
 			} else {
@@ -94,11 +95,11 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 		case *ast.Assign:
 			// Extract __all__ is handled separately; skip it here.
 			// Also extract simple module-level assignments as attributes.
-			addAttr := func(name, value string) {
+			addAttr := func(name, value string, doc *model.Docstring) {
 				if name == "__all__" {
 					return
 				}
-				attr := &model.Attribute{Name: name, Value: value}
+				attr := &model.Attribute{Name: name, Value: value, Docstring: doc}
 				if isPublic(name, exports) {
 					m.Attributes = append(m.Attributes, attr)
 				} else {
@@ -108,7 +109,12 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 			for _, target := range s.Targets {
 				switch t := target.(type) {
 				case *ast.Name:
-					addAttr(t.Name, exprToString(s.Value))
+					// "a = b = 1" has no single attribute for the string to describe.
+					var doc *model.Docstring
+					if len(s.Targets) == 1 {
+						doc = attributeDocstring(stmts, i)
+					}
+					addAttr(t.Name, exprToString(s.Value), doc)
 				case *ast.Tuple:
 					// "a, b = 1, 2" pairs values with names. For any other value
 					// the parts are unknown, so the attributes have no value.
@@ -122,7 +128,7 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 						if values != nil && len(values.Elts) == len(t.Elts) {
 							value = exprToString(values.Elts[i])
 						}
-						addAttr(n.Name, value)
+						addAttr(n.Name, value, nil)
 					}
 				}
 			}
@@ -318,7 +324,7 @@ func InheritConstructor(cls *model.Class, ctor *model.Function) {
 // into If and PassThrough bodies like extractStmts. __init__ lands in cls.Methods
 // until extractClass moves it to cls.Constructor.
 func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, moduleExports map[string]struct{}) {
-	for _, stmt := range stmts {
+	for i, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *ast.FunctionDef:
 			if isPrivateMember(s.Name) {
@@ -340,6 +346,7 @@ func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, module
 		case *ast.AnnAssign:
 			attr := e.extractAttribute(s)
 			if attr != nil && !isPrivateMember(attr.Name) {
+				attr.Docstring = attributeDocstring(stmts, i)
 				cls.Attributes = append(cls.Attributes, attr)
 			}
 
@@ -352,6 +359,9 @@ func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, module
 					attr := &model.Attribute{
 						Name:  n.Name,
 						Value: exprToString(s.Value),
+					}
+					if len(s.Targets) == 1 {
+						attr.Docstring = attributeDocstring(stmts, i)
 					}
 					cls.Attributes = append(cls.Attributes, attr)
 				}
@@ -694,7 +704,7 @@ func (e *Extractor) extractPropertyAttribute(fd *ast.FunctionDef) *model.Attribu
 // extractInitAttributes extracts self.x = ... assignments from __init__ body.
 func (e *Extractor) extractInitAttributes(fd *ast.FunctionDef) []*model.Attribute {
 	var attrs []*model.Attribute
-	for _, stmt := range fd.Body {
+	for i, stmt := range fd.Body {
 		switch s := stmt.(type) {
 		case *ast.Assign:
 			for _, target := range s.Targets {
@@ -703,11 +713,15 @@ func (e *Extractor) extractInitAttributes(fd *ast.FunctionDef) []*model.Attribut
 						if isPrivateMember(a.Attr) {
 							continue
 						}
-						attrs = append(attrs, &model.Attribute{
+						attr := &model.Attribute{
 							Name:     a.Attr,
 							Value:    exprToString(s.Value),
 							Instance: true,
-						})
+						}
+						if len(s.Targets) == 1 {
+							attr.Docstring = attributeDocstring(fd.Body, i)
+						}
+						attrs = append(attrs, attr)
 					}
 				}
 			}
@@ -718,9 +732,10 @@ func (e *Extractor) extractInitAttributes(fd *ast.FunctionDef) []*model.Attribut
 						continue
 					}
 					attr := &model.Attribute{
-						Name:     a.Attr,
-						Type:     exprToTypeExpr(s.Annotation),
-						Instance: true,
+						Name:      a.Attr,
+						Type:      exprToTypeExpr(s.Annotation),
+						Docstring: attributeDocstring(fd.Body, i),
+						Instance:  true,
 					}
 					if s.Value != nil {
 						attr.Value = exprToString(s.Value)
@@ -848,6 +863,19 @@ func attachDocParams(params []*model.Parameter, docParams []*model.DocParam) {
 			break
 		}
 	}
+}
+
+// attributeDocstring returns the docstring of the assignment at stmts[i]: a
+// string literal as the very next statement, the convention griffe, Sphinx
+// autodoc and pdoc read. The caller passes only assignments to one name.
+func attributeDocstring(stmts []ast.Stmt, i int) *model.Docstring {
+	if i+1 >= len(stmts) {
+		return nil
+	}
+	if ds := extractDocstring(stmts[i+1]); ds != "" {
+		return docstring.Parse(ds)
+	}
+	return nil
 }
 
 // extractDocstring checks if stmt is an expression statement containing a string

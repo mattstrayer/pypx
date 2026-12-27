@@ -200,6 +200,7 @@ export interface DocAttribute {
 export interface DocConstant {
   name: string;
   type?: string;
+  description?: string;
   default?: string;
   default_digest?: string;
 }
