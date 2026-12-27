@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -43,7 +44,7 @@ func fakePyPI(t *testing.T) *httptest.Server {
 func testRouter(t *testing.T) http.Handler {
 	t.Helper()
 	pypiSrv := fakePyPI(t)
-	sqliteCache, err := cache.New(":memory:")
+	sqliteCache, err := cache.New(filepath.Join(t.TempDir(), "cache.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

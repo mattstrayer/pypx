@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestPackageResponseContract(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer upstream.Close()
-	c, err := cache.New(":memory:")
+	c, err := cache.New(filepath.Join(t.TempDir(), "cache.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,12 +114,14 @@ func TestCompareAndDiffResponseContract(t *testing.T) {
 	defer upstream.Close()
 	emptyService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
 	defer emptyService.Close()
-	c, err := cache.New(":memory:")
+	// A ":memory:" database is private to each pooled connection, so the
+	// concurrent fetches in compare leave connections that lack the tables.
+	c, err := cache.New(filepath.Join(t.TempDir(), "cache.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	idx, err := search.NewIndex(":memory:")
+	idx, err := search.NewIndex(filepath.Join(t.TempDir(), "search.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
