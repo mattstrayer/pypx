@@ -19,10 +19,13 @@ const extrasTTL = 24 * time.Hour
 
 // ExtrasResponse is the response for GET /api/packages/{name}/extras.
 type ExtrasResponse struct {
-	Package     string                `json:"package"`
-	TypeSupport pypi.TypeSupport      `json:"type_support"`
-	CondaForge  *conda.CondaForgeInfo `json:"conda_forge"`
-	RepoInfo    *gh.RepoInfo          `json:"repo_info,omitempty"`
+	Package     string           `json:"package"`
+	TypeSupport pypi.TypeSupport `json:"type_support"`
+	// ProjectStatus is the PEP 792 status from the Simple API. It is absent
+	// when the Simple API has no such project or could not be reached.
+	ProjectStatus *pypi.ProjectStatus   `json:"project_status,omitempty"`
+	CondaForge    *conda.CondaForgeInfo `json:"conda_forge"`
+	RepoInfo      *gh.RepoInfo          `json:"repo_info,omitempty"`
 }
 
 // ExtrasHandler serves type support, conda-forge, and GitHub repo data.
@@ -79,6 +82,8 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 	var (
 		typeSupport = pypi.TypeSupport{Status: "untyped"}
 		typeErr     = safego.ErrPanicked
+		status      *pypi.ProjectStatus
+		statusErr   = safego.ErrPanicked
 		condaInfo   conda.CondaForgeInfo
 		condaErr    = safego.ErrPanicked
 		repoInfo    *gh.RepoInfo
@@ -86,10 +91,17 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 		wg          sync.WaitGroup
 	)
 
-	wg.Add(3)
+	wg.Add(4)
 	safego.Go("extras.typeSupport", func() {
 		defer wg.Done()
 		typeSupport, typeErr = pypi.CheckTypeSupport(ctx, h.pypi, name)
+	})
+	safego.Go("extras.projectStatus", func() {
+		defer wg.Done()
+		status, statusErr = h.pypi.FetchProjectStatus(ctx, name)
+		if errors.Is(statusErr, pypi.ErrNotFound) {
+			statusErr = nil // the Simple API answered: it has no such project
+		}
 	})
 	safego.Go("extras.conda", func() {
 		defer wg.Done()
@@ -116,14 +128,15 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 	partial = partial || typedPartial
 
 	resp = ExtrasResponse{
-		Package:     name,
-		TypeSupport: typeSupport,
-		RepoInfo:    repoInfo,
+		Package:       name,
+		TypeSupport:   typeSupport,
+		ProjectStatus: status,
+		RepoInfo:      repoInfo,
 	}
 	if condaErr == nil {
 		resp.CondaForge = &condaInfo
 	}
-	return resp, partial || typeErr != nil || condaErr != nil || repoErr != nil, nil
+	return resp, partial || typeErr != nil || statusErr != nil || condaErr != nil || repoErr != nil, nil
 }
 
 // extrasCacheControl lets a client keep a fresh answer for the full TTL and a
@@ -181,6 +194,9 @@ func extrasResponseToInput(resp *ExtrasResponse) *textfmt.ExtrasInput {
 	}
 	if resp.TypeSupport.Status == "stubs" {
 		in.StubPackage = resp.TypeSupport.StubsPackage
+	}
+	if resp.ProjectStatus != nil && resp.ProjectStatus.Status != pypi.StatusActive {
+		in.ProjectStatus = resp.ProjectStatus.Status
 	}
 	if resp.CondaForge != nil && resp.CondaForge.Available {
 		in.CondaAvailable = true

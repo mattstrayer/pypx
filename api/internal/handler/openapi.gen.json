@@ -778,6 +778,16 @@
           "package": {
             "type": "string"
           },
+          "project_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repo_info": {
             "anyOf": [
               {
@@ -1006,6 +1016,17 @@
           "macos_arm64",
           "windows_x86_64",
           "musl"
+        ],
+        "type": "object"
+      },
+      "ProjectStatus": {
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
         ],
         "type": "object"
       },

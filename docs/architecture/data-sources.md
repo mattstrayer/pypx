@@ -42,6 +42,8 @@ graph LR
 **Timeout:** 120 seconds (large payload)  
 **Auth:** None
 
+The per-project index, `https://pypi.org/simple/{name}/` with `Accept: application/vnd.pypi.simple.v1+json`, is read by the extras handler for the PEP 792 `project-status` (`active`, `archived`, `deprecated`, `quarantined`). The JSON API carries no status, and answers 404 for a quarantined project. The plan for moving the version lists onto this index is in [pypi-simple-api-migration.md](pypi-simple-api-migration.md).
+
 ---
 
 ### pypistats.org

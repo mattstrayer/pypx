@@ -11,6 +11,7 @@ type ExtrasInput struct {
 	Package        string
 	TypeStatus     string // "typed" | "stubs" | "untyped"
 	StubPackage    string // empty if not applicable (only set when TypeStatus == "stubs")
+	ProjectStatus  string // PEP 792 status other than "active"; empty omits the line
 	CondaAvailable bool
 	CondaLatest    string // empty if not on conda-forge
 	HasRepo        bool   // true iff repo info is present
@@ -30,6 +31,7 @@ func FormatExtras(in *ExtrasInput) string {
 	if in.TypeStatus == "stubs" && in.StubPackage != "" {
 		WriteKV(&b, "stub_package", in.StubPackage)
 	}
+	WriteKV(&b, "project_status", in.ProjectStatus)
 
 	if in.CondaAvailable {
 		b.WriteString("\n## conda_forge\n")

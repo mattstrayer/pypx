@@ -15,6 +15,7 @@ const vulnCount = computed(() => props.security?.vulns?.length ?? 0);
 const typeStatus = computed(() => props.extras?.type_support?.status);
 const condaAvailable = computed(() => props.extras?.conda_forge?.available);
 const condaUrl = computed(() => props.extras?.conda_forge?.url ?? null);
+const projectStatus = computed(() => describeProjectStatus(props.extras?.project_status));
 </script>
 
 <template>
@@ -85,6 +86,21 @@ const condaUrl = computed(() => props.extras?.conda_forge?.url ?? null);
     >
       {{ vulnCount }} {{ vulnCount === 1 ? "advisory" : "advisories" }} affecting v{{ pkg.version }}
     </a>
+
+    <!-- PyPI project status (PEP 792): shown only for archived, deprecated or quarantined projects -->
+    <span
+      v-if="projectStatus"
+      data-testid="project-status-badge"
+      :title="projectStatus.description"
+      class="inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-xs ring-1"
+      :class="
+        projectStatus.status === 'quarantined'
+          ? 'bg-red-50 text-red-700 ring-red-200 dark:bg-red-950 dark:text-red-300 dark:ring-red-800'
+          : 'bg-amber-50 text-amber-700 ring-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:ring-amber-800'
+      "
+    >
+      {{ projectStatus.label }} on PyPI
+    </span>
 
     <!-- Maintenance status badge -->
     <span

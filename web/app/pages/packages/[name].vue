@@ -205,7 +205,12 @@ useSchemaOrg(
     </div>
 
     <!-- Error state -->
-    <PackageLoadError v-else-if="pageStatus" :status="pageStatus" :name="name" />
+    <PackageLoadError
+      v-else-if="pageStatus"
+      :status="pageStatus"
+      :name="name"
+      :project-status="extras?.project_status"
+    />
 
     <!-- Loaded state -->
     <div v-else-if="pkg">

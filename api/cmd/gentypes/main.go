@@ -49,6 +49,7 @@ var contract = []any{
 	osv.VulnInfo{},
 	handler.SecurityResponse{},
 	pypi.TypeSupport{},
+	pypi.ProjectStatus{},
 	conda.CondaForgeInfo{},
 	handler.ExtrasResponse{},
 	handler.DocAttribute{},

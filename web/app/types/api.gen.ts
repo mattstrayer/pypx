@@ -177,6 +177,10 @@ export interface TypeSupport {
   stubs_package?: string;
 }
 
+export interface ProjectStatus {
+  status: string;
+}
+
 export interface CondaForgeInfo {
   available: boolean;
   version?: string;
@@ -186,6 +190,7 @@ export interface CondaForgeInfo {
 export interface ExtrasResponse {
   package: string;
   type_support: TypeSupport;
+  project_status?: ProjectStatus | null;
   conda_forge: CondaForgeInfo | null;
   repo_info?: RepoInfo | null;
 }
