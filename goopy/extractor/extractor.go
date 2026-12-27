@@ -174,11 +174,30 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 			e.extractStmts(s.Body, m, exports)
 
 		case *ast.If:
-			// Recurse into both branches (handles if TYPE_CHECKING, etc.).
+			// Recurse into both branches. A TYPE_CHECKING body runs only under a
+			// type checker, so its imports bind no name at runtime.
+			first := len(m.ImportFroms)
 			e.extractStmts(s.Body, m, exports)
+			if isTypeCheckingTest(s.Test) {
+				for _, imp := range m.ImportFroms[first:] {
+					imp.NotExported = true
+				}
+			}
 			e.extractStmts(s.Orelse, m, exports)
 		}
 	}
+}
+
+// isTypeCheckingTest reports whether test is TYPE_CHECKING or an attribute of
+// that name, such as typing.TYPE_CHECKING or t.TYPE_CHECKING.
+func isTypeCheckingTest(test ast.Expr) bool {
+	switch t := test.(type) {
+	case *ast.Name:
+		return t.Name == "TYPE_CHECKING"
+	case *ast.Attribute:
+		return t.Attr == "TYPE_CHECKING"
+	}
+	return false
 }
 
 // extractFunction converts an AST FunctionDef into a model Function.

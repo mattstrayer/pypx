@@ -1168,7 +1168,8 @@ if TYPE_CHECKING:
 		{Level: 1, Name: "t"},
 		{Module: "u", Level: 1, Name: "*"},
 		{Module: "abs.mod", Name: "v"},
-		{Module: "_w", Level: 1, Name: "W"},
+		// An import under TYPE_CHECKING is recorded but binds no name at runtime.
+		{Module: "_w", Level: 1, Name: "W", NotExported: true},
 	}
 	if len(m.ImportFroms) != len(want) {
 		t.Fatalf("ImportFroms len = %d, want %d", len(m.ImportFroms), len(want))

@@ -93,8 +93,9 @@ type Import struct {
 	Level  int
 	Name   string
 	Alias  string
-	// NotExported is true for a .pyi import that does not re-export its name.
-	// __all__ can still publish the name.
+	// NotExported is true for an import that does not re-export its name: a .pyi
+	// import without "as", or an import under "if TYPE_CHECKING". __all__ can
+	// still publish the name.
 	NotExported bool
 }
 
