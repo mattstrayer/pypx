@@ -149,3 +149,21 @@ Args:
 		}
 	}
 }
+
+// Source: rich 13.9.4 rich.progress.track, which writes "total: (float,
+// optional): ..." with the type in parentheses after a colon.
+func TestParseGoogleTypeInParenthesesAfterColon(t *testing.T) {
+	doc := Parse("Track progress.\n\nArgs:\n    total: (float, optional): Total number of steps.\n    style: (Union[str, Style]): The style to use.\n")
+	want := []struct{ name, typ, desc string }{
+		{"total", "float, optional", "Total number of steps."},
+		{"style", "Union[str, Style]", "The style to use."},
+	}
+	if len(doc.Params) != len(want) {
+		t.Fatalf("Params = %+v", doc.Params)
+	}
+	for i, w := range want {
+		if got := doc.Params[i]; got.Name != w.name || got.Type != w.typ || got.Description != w.desc {
+			t.Errorf("Params[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+}

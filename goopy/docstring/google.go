@@ -135,11 +135,12 @@ func parseGoogleParams(lines []string) []*model.DocParam {
 func parseGoogleParamLine(s string) *model.DocParam {
 	param := &model.DocParam{}
 
-	// Check for optional type annotation: "name (type): desc"
+	// Check for optional type annotation: "name (type): desc". rich also writes
+	// "name: (type): desc".
 	if parenStart := strings.Index(s, " ("); parenStart != -1 {
 		parenEnd := strings.Index(s, "):")
 		if parenEnd != -1 && parenEnd > parenStart {
-			param.Name = strings.TrimSpace(s[:parenStart])
+			param.Name = strings.TrimSuffix(strings.TrimSpace(s[:parenStart]), ":")
 			param.Type = strings.TrimSpace(s[parenStart+2 : parenEnd])
 			param.Description = strings.TrimSpace(s[parenEnd+2:])
 			return param

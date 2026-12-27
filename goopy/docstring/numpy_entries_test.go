@@ -134,3 +134,29 @@ func TestParseNumPyParamsWithoutDescriptions(t *testing.T) {
 		t.Errorf("Params = %+v", doc.Params)
 	}
 }
+
+// Source: joblib 1.5.3 joblib.numpy_pickle.dump and joblib.memory.expires_after,
+// which write "name: type" with no space before the colon. Griffe reads these.
+func TestParseNumPyHeaderWithoutSpaceBeforeColon(t *testing.T) {
+	doc := parseNumPy(`Persist an arbitrary Python object into one file.
+
+Parameters
+----------
+value: any Python object
+    The object to store to disk.
+days, seconds, weeks: numbers
+    argument passed to a timedelta.
+`)
+	want := []*model.DocParam{
+		{Name: "value", Type: "any Python object", Description: "The object to store to disk."},
+		{Name: "days", Type: "numbers", Description: "argument passed to a timedelta."},
+		{Name: "seconds", Type: "numbers", Description: "argument passed to a timedelta."},
+		{Name: "weeks", Type: "numbers", Description: "argument passed to a timedelta."},
+	}
+	if !reflect.DeepEqual(doc.Params, want) {
+		for _, p := range doc.Params {
+			t.Logf("param %+v", p)
+		}
+		t.Errorf("Params = %d entries, want %d", len(doc.Params), len(want))
+	}
+}

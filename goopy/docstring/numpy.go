@@ -2,6 +2,7 @@ package docstring
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/pypx/goopy/model"
 )
@@ -133,7 +134,7 @@ func splitNumpyEntries(lines []string) []numpyEntry {
 func parseNumpyParams(lines []string) []*model.DocParam {
 	var params []*model.DocParam
 	for _, entry := range splitNumpyEntries(lines) {
-		names, typ, _ := strings.Cut(entry.header, " : ")
+		names, typ := cutNumpyHeader(entry.header)
 		typ = stripNumpyOptional(typ)
 		for name := range strings.SplitSeq(names, ",") {
 			if name = strings.TrimSpace(name); name != "" {
@@ -142,6 +143,33 @@ func parseNumpyParams(lines []string) []*model.DocParam {
 		}
 	}
 	return params
+}
+
+// cutNumpyHeader splits "names : type". Many docstrings, joblib's among them,
+// write "names: type", so a colon with no space before it counts when what comes
+// before it is a plain name list.
+func cutNumpyHeader(header string) (names, typ string) {
+	if names, typ, ok := strings.Cut(header, " : "); ok {
+		return names, typ
+	}
+	if names, typ, ok := strings.Cut(header, ":"); ok && isNameList(names) {
+		return names, typ
+	}
+	return header, ""
+}
+
+// isNameList reports whether s is identifiers separated by commas, as in "x1, x2"
+// or "*args".
+func isNameList(s string) bool {
+	for name := range strings.SplitSeq(s, ",") {
+		name = strings.TrimLeft(strings.TrimSpace(name), "*")
+		if name == "" || strings.ContainsFunc(name, func(r rune) bool {
+			return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // stripNumpyOptional removes the ", optional" marker NumPy appends to a type:
