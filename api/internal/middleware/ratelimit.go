@@ -4,6 +4,7 @@ package middleware
 import (
 	"math"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,15 @@ import (
 )
 
 const staleAfter = 10 * time.Minute
+
+// VisitorIPHeader carries the visitor's address on a request the web server
+// makes to render a page. Every such request reaches the API from the web
+// server's own address, so without it one bucket would serve all visitors.
+const VisitorIPHeader = "X-Pypx-Visitor-IP"
+
+// defaultMaxVisitors bounds the visitor map, which a flood of distinct
+// addresses would otherwise grow without limit.
+const defaultMaxVisitors = 50_000
 
 // visitor holds the rate limiter and last-seen time for a single IP.
 type visitor struct {
@@ -27,17 +37,31 @@ type RateLimiter struct {
 	rate     rate.Limit // tokens per second
 	burst    int
 	stop     chan struct{}
+
+	maxVisitors int
+}
+
+// Option configures a RateLimiter.
+type Option func(*RateLimiter)
+
+// WithMaxVisitors sets how many addresses the limiter tracks at once.
+func WithMaxVisitors(n int) Option {
+	return func(rl *RateLimiter) { rl.maxVisitors = n }
 }
 
 // NewRateLimiter creates a RateLimiter where each IP gets a token bucket
 // with the given sustained rate (tokens/second) and burst size.
 // A background goroutine automatically purges stale entries every minute.
-func NewRateLimiter(r float64, burst int) *RateLimiter {
+func NewRateLimiter(r float64, burst int, opts ...Option) *RateLimiter {
 	rl := &RateLimiter{
-		visitors: make(map[string]*visitor),
-		rate:     rate.Limit(r),
-		burst:    burst,
-		stop:     make(chan struct{}),
+		visitors:    make(map[string]*visitor),
+		rate:        rate.Limit(r),
+		burst:       burst,
+		stop:        make(chan struct{}),
+		maxVisitors: defaultMaxVisitors,
+	}
+	for _, opt := range opts {
+		opt(rl)
 	}
 	go rl.cleanupLoop()
 	return rl
@@ -94,6 +118,16 @@ func (rl *RateLimiter) allow(ip string) (bool, *rate.Limiter) {
 	rl.mu.Lock()
 	v, ok := rl.visitors[ip]
 	if !ok {
+		if len(rl.visitors) >= rl.maxVisitors {
+			// Drop an arbitrary visitor to make room. That resets one bucket
+			// to full, which costs a flooder nothing it did not have (each
+			// forged address already starts full) and never locks out a real
+			// visitor, as refusing newcomers would.
+			for old := range rl.visitors {
+				delete(rl.visitors, old)
+				break
+			}
+		}
 		v = &visitor{limiter: rate.NewLimiter(rl.rate, rl.burst)}
 		rl.visitors[ip] = v
 	}
@@ -107,6 +141,7 @@ func (rl *RateLimiter) allow(ip string) (bool, *rate.Limiter) {
 // extractIP returns the client IP for rate-limit bucketing.
 //
 // Precedence (matches the Cloudflare → Caddy → API deploy topology):
+//  0. X-Pypx-Visitor-IP, from the web server only — see forwardedVisitor.
 //  1. CF-Connecting-IP — set authoritatively by Cloudflare; a client cannot
 //     spoof it through Cloudflare because Cloudflare overwrites it.
 //  2. Rightmost X-Forwarded-For entry — appended by Caddy (the nearest
@@ -116,6 +151,9 @@ func (rl *RateLimiter) allow(ip string) (bool, *rate.Limiter) {
 //     to, rather than replace, a client-supplied XFF chain.
 //  3. RemoteAddr (port stripped) — direct connections in local dev.
 func extractIP(r *http.Request) string {
+	if ip, ok := forwardedVisitor(r); ok {
+		return ip
+	}
 	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
 		return cf
 	}
@@ -132,6 +170,35 @@ func extractIP(r *http.Request) string {
 		return addr[:idx]
 	}
 	return addr
+}
+
+// forwardedVisitor returns the visitor address the web server named in
+// VisitorIPHeader, when the request can only have come from the web server.
+//
+// Caddy forwards any header a client sends, so the header alone proves
+// nothing. The web server calls the API directly over the private network;
+// every request through Caddy carries the X-Forwarded-For header that Caddy
+// always adds. A request therefore counts only when its peer is a loopback
+// or private address and it has no X-Forwarded-For. The value must be a
+// valid IP address, so a bad header cannot create buckets with arbitrary
+// names.
+func forwardedVisitor(r *http.Request) (string, bool) {
+	v := strings.TrimSpace(r.Header.Get(VisitorIPHeader))
+	if v == "" || r.Header.Get("X-Forwarded-For") != "" {
+		return "", false
+	}
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return "", false
+	}
+	if p := peer.Addr().Unmap(); !p.IsLoopback() && !p.IsPrivate() {
+		return "", false
+	}
+	visitor, err := netip.ParseAddr(v)
+	if err != nil {
+		return "", false
+	}
+	return visitor.Unmap().WithZone("").String(), true
 }
 
 // Close stops the cleanup goroutine started by NewRateLimiter.

@@ -88,7 +88,21 @@ All enrichment functions are pure — no I/O, no side effects. They live in `api
 
 ## Package Name Validation
 
-Package names are validated before any external call is made. Valid characters: alphanumeric, hyphen (`-`), underscore (`_`), dot (`.`). Invalid names return 400 immediately. This prevents cache poisoning and unnecessary upstream requests.
+Package names are validated before any external call is made. Valid characters: alphanumeric, hyphen (`-`), underscore (`_`), dot (`.`), up to 255 characters. PyPI sets no name limit of its own, and its edge answers 414 once a URL passes a few KB, so the cap keeps hostile names out of upstream requests and cache keys. Invalid names return 400 immediately. This prevents cache poisoning and unnecessary upstream requests.
+
+Valid names are then normalized per PEP 503 (lowercase, each run of `-`, `_` and `.` becomes one `-`) before any cache key or upstream request, so `Typing_Extensions` and `typing--extensions` share one entry and one PyPI fetch. A stats response still echoes the name as the caller typed it.
+
+`GET /api/packages/{name}/security` accepts an optional `?version=`. A version that is not well formed is a 400. A package PyPI does not know is a 404, and a version it never released is a 400, both before any OSV request or cache write.
+
+## Upstream Circuit Breakers
+
+The PyPI, GitHub and GitLab clients each guard their requests with a circuit breaker (`api/internal/circuitbreaker`): five consecutive failures open it for 30 seconds, then one probe request decides whether it closes. Only a failing upstream counts: transport errors, 5xx, 429 and 408. A 404 or any other ordinary refusal shows the upstream is up and closes the breaker. GitHub rate-limit answers (a 429, or a 403 with an exhausted quota or a `Retry-After`) also show it is up: the client's rate-limit gate, not the breaker, holds requests back until the quota resets, and a probe that gets one closes the breaker. A request the caller cancels, or whose own deadline expires, counts for nothing. A probe that never reports back is replaced after one cooldown.
+
+## Rate Limiting
+
+The API limits each client address to 30 requests per second with a burst of 60, and tracks at most 50,000 addresses at once. The address is `CF-Connecting-IP`, then the rightmost `X-Forwarded-For` entry, then the connection peer.
+
+Server-side page renders reach the API from the web container, not from the visitor. `useApi` therefore sends the visitor's address in `X-Pypx-Visitor-IP`. The API honors that header only on a request whose peer is a loopback or private address and that has no `X-Forwarded-For`: Caddy adds that header to every request it proxies and forwards any header a client sends, so a request through Caddy can never name its own bucket. Stripping `X-Forwarded-For` in the Caddyfile would break that guarantee. The web server's own `/api/*` proxy blanks the header on requests it relays for clients. Without the header, every render shares the web container's bucket.
 
 ## CORS
 

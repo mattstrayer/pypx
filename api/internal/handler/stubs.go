@@ -40,7 +40,7 @@ var stubRegistry = map[string]string{
 
 // lookupStubPackage returns the stub package name for a source package, if known.
 func lookupStubPackage(name string) (string, bool) {
-	stub, ok := stubRegistry[strings.ToLower(name)]
+	stub, ok := stubRegistry[pypi.NormalizeName(name)]
 	return stub, ok
 }
 

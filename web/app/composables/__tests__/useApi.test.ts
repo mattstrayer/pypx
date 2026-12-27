@@ -1,4 +1,10 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { mockNuxtImport } from "@nuxt/test-utils/runtime";
+
+// The headers of the page request being rendered. The browser has none, so the
+// real composable returns an empty object there; tests set what the server sees.
+const pageRequestHeaders = vi.hoisted(() => ({ current: {} as Record<string, string> }));
+mockNuxtImport("useRequestHeaders", () => () => pageRequestHeaders.current);
 
 // Nuxt 4.5's auto-import template resolves `$fetch` to a binding captured
 // from `globalThis.$fetch` once, at module load. Stubbing the global after
@@ -12,6 +18,7 @@ async function importUseApi() {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  pageRequestHeaders.current = {};
 });
 
 describe("useApi", () => {
@@ -131,6 +138,39 @@ describe("useApi", () => {
       // In the nuxt test environment, import.meta.server is false so it should
       // use config.public.apiBase ("/api"), not the server-only apiBase.
       expect(url).toMatch(/^\/api\//);
+    });
+  });
+
+  // Source: server-side renders reach the API from one container address, so
+  // the visitor's address must travel with each call or one crawler starves
+  // every page render.
+  describe("visitor address forwarding", () => {
+    it("names the visitor on every API call it makes while rendering a page", async () => {
+      pageRequestHeaders.current = { "cf-connecting-ip": "198.51.100.7" };
+      const mockFetch = vi.fn().mockResolvedValue({});
+      vi.stubGlobal("$fetch", mockFetch);
+
+      const useApi = await importUseApi();
+      const { fetchPackage, fetchStats } = useApi();
+      await fetchPackage("requests");
+      await fetchStats("requests", "4w");
+
+      for (const [, opts] of mockFetch.mock.calls as [string, { headers?: unknown }][]) {
+        expect(opts.headers).toEqual({ "x-pypx-visitor-ip": "198.51.100.7" });
+      }
+      const [, statsOpts] = mockFetch.mock.calls[1] as [string, { params: unknown }];
+      expect(statsOpts.params).toEqual({ period: "4w" });
+    });
+
+    it("sends no visitor header when the page request names none", async () => {
+      const mockFetch = vi.fn().mockResolvedValue({});
+      vi.stubGlobal("$fetch", mockFetch);
+
+      const useApi = await importUseApi();
+      await useApi().fetchPackage("requests");
+
+      const [, opts] = mockFetch.mock.calls[0] as [string, { headers?: unknown }];
+      expect(opts.headers).toBeUndefined();
     });
   });
 });

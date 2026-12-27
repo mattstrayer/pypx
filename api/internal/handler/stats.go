@@ -5,11 +5,11 @@ import (
 	"log"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
+	"github.com/pypx/api/internal/pypi"
 	"github.com/pypx/api/internal/stats"
 	"github.com/pypx/api/internal/textfmt"
 )
@@ -70,7 +70,7 @@ func NewStatsHandler(statsClient *stats.Client, c cache.Cacher) *StatsHandler {
 // ok is false if fetching failed.
 func (h *StatsHandler) resolveStats(r *http.Request, name string) (combined CombinedStats, encoded []byte, fresh, ok bool) {
 	period, cfg := parsePeriod(r.URL.Query().Get("period"))
-	cacheKey := "stats:" + strings.ToLower(name) + ":" + period
+	cacheKey := "stats:" + pypi.NormalizeName(name) + ":" + period
 
 	combined, entry, err := cache.LoadJSON(r.Context(), h.cache, cacheKey, statsTTL, func(ctx context.Context) (CombinedStats, bool, error) {
 		return h.fetchStats(ctx, name, period, cfg)
@@ -269,7 +269,7 @@ func aggregateByCategory(data []stats.DataPoint, topN int) []stats.DataPoint {
 // left would look final, and an empty one is the usual sign of an upstream
 // error.
 func (h *StatsHandler) fetchStats(ctx context.Context, name, period string, cfg periodConfig) (combined CombinedStats, partial bool, err error) {
-	lower := strings.ToLower(name)
+	lower := pypi.NormalizeName(name)
 	cutoff := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -cfg.days)
 
 	var rawOverall, rawPython, rawSystem []stats.DataPoint

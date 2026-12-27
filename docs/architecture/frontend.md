@@ -88,6 +88,8 @@ const config = useRuntimeConfig()
 // On client: config.public.apiBase = '/api'
 ```
 
+Server-side calls also send the visitor's address (`CF-Connecting-IP`, else the rightmost `X-Forwarded-For` entry of the page request) in an `X-Pypx-Visitor-IP` header, so the API's per-address rate limit counts each visitor on their own rather than counting every render against the web container. See [api.md](api.md#rate-limiting).
+
 **`composables/useSearchTypeahead.ts`**  
 Manages search input state: debounced API calls (150ms), keyboard navigation (arrow keys, Enter, Escape), dropdown open/close state, and loading indicators.
 

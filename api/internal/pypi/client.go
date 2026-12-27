@@ -23,12 +23,23 @@ var ErrNotFound = errors.New("pypi: package not found")
 // underscores, and dots, starting and ending with an alphanumeric character.
 var validPackageName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$`)
 
+// MaxNameLength caps a package name. PyPI sets no limit of its own: its
+// database only checks the name's characters, and its edge answers 414 once
+// the URL passes a few KB. The longest registered names are under 100
+// characters, so 255 leaves room for every real project while keeping a
+// hostile name out of cache keys and out of the upstream URL.
+const MaxNameLength = 255
+
 // ValidateName returns an error if name is not a valid PyPI package name.
-// It rejects empty strings, consecutive dots (path traversal), and any
-// characters outside the allowed set (alphanumeric, hyphen, underscore, dot).
+// It rejects empty strings, names longer than MaxNameLength, consecutive
+// dots (path traversal), and any characters outside the allowed set
+// (alphanumeric, hyphen, underscore, dot).
 func ValidateName(name string) error {
 	if name == "" {
 		return fmt.Errorf("pypi: package name must not be empty")
+	}
+	if len(name) > MaxNameLength {
+		return fmt.Errorf("pypi: package name too long")
 	}
 	// Block consecutive dots before regex to catch "foo..bar" style traversal.
 	if strings.Contains(name, "..") {
@@ -38,6 +49,35 @@ func ValidateName(name string) error {
 		return fmt.Errorf("pypi: invalid package name %q", name)
 	}
 	return nil
+}
+
+// NormalizeName returns the PEP 503 normalized form of a package name:
+// lowercase, with each run of "-", "_" and "." replaced by one "-". PyPI
+// answers every spelling of a project with the same data, so cache keys and
+// upstream requests use this form to give each project one entry.
+func NormalizeName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	sep := false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c == '-' || c == '_' || c == '.' {
+			sep = true
+			continue
+		}
+		if sep {
+			b.WriteByte('-')
+			sep = false
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	if sep {
+		b.WriteByte('-')
+	}
+	return b.String()
 }
 
 // validVersion is a permissive allowlist approximating PEP 440 (plus legacy
@@ -162,41 +202,9 @@ func (c *Client) FetchPackage(ctx context.Context, name string) (*PyPIResponse, 
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
-
-	if err := c.breaker.Allow(); err != nil {
-		return nil, fmt.Errorf("pypi: %w", err)
-	}
-
-	url := fmt.Sprintf("%s/pypi/%s/json", c.baseURL, name)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("pypi: build request: %w", err)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("pypi: request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotFound {
-		// 404 is a valid "not found" response — not a service failure.
-		return nil, fmt.Errorf("pypi: package %q: %w", name, ErrNotFound)
-	}
-	if resp.StatusCode != http.StatusOK {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("pypi: unexpected status %d for package %q", resp.StatusCode, name)
-	}
-
-	var result PyPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("pypi: failed to decode response: %w", err)
-	}
-
-	c.breaker.RecordSuccess()
-	return &result, nil
+	name = NormalizeName(name)
+	desc := fmt.Sprintf("package %q", name)
+	return c.fetch(ctx, fmt.Sprintf("%s/pypi/%s/json", c.baseURL, name), desc, ErrNotFound)
 }
 
 // FetchPackageAtVersion retrieves the PyPI JSON for a specific version. The
@@ -210,38 +218,53 @@ func (c *Client) FetchPackageAtVersion(ctx context.Context, name, version string
 	if err := ValidateVersion(version); err != nil {
 		return nil, err
 	}
-
-	if err := c.breaker.Allow(); err != nil {
-		return nil, fmt.Errorf("pypi: %w", err)
-	}
-
+	name = NormalizeName(name)
+	desc := fmt.Sprintf("%q@%s", name, version)
 	url := fmt.Sprintf("%s/pypi/%s/%s/json", c.baseURL, name, neturl.PathEscape(version))
+	return c.fetch(ctx, url, desc, ErrNotFound)
+}
 
+// fetch runs one breaker-guarded request for a PyPI JSON document. desc names
+// the target in error text.
+//
+// A 404 means PyPI is up and has no such project or version, so it closes the
+// breaker like a 200 does. Leaving it unrecorded would strand a half-open
+// probe that met a mistyped name, and every later request would be refused
+// until the process restarted.
+func (c *Client) fetch(ctx context.Context, url, desc string, notFound error) (*PyPIResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("pypi: build request: %w", err)
 	}
-	resp, err := c.httpClient.Do(req)
+
+	var result *PyPIResponse
+	err = c.breaker.Do(ctx, func() (bool, error) {
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return false, fmt.Errorf("pypi: request failed: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		switch {
+		case resp.StatusCode == http.StatusNotFound:
+			return true, fmt.Errorf("pypi: %s: %w", desc, notFound)
+		case resp.StatusCode != http.StatusOK:
+			return circuitbreaker.HealthyStatus(resp.StatusCode),
+				fmt.Errorf("pypi: unexpected status %d for %s", resp.StatusCode, desc)
+		}
+
+		var decoded PyPIResponse
+		if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+			return false, fmt.Errorf("pypi: failed to decode response: %w", err)
+		}
+		result = &decoded
+		return true, nil
+	})
+	if errors.Is(err, circuitbreaker.ErrOpen) {
+		return nil, fmt.Errorf("pypi: %w", err)
+	}
 	if err != nil {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("pypi: request failed: %w", err)
+		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("pypi: %q@%s: %w", name, version, ErrNotFound)
-	}
-	if resp.StatusCode != http.StatusOK {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("pypi: unexpected status %d for %q@%s", resp.StatusCode, name, version)
-	}
-
-	var result PyPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		c.breaker.RecordFailure()
-		return nil, fmt.Errorf("pypi: failed to decode response: %w", err)
-	}
-
-	c.breaker.RecordSuccess()
-	return &result, nil
+	return result, nil
 }

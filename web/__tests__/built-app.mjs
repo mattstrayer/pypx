@@ -18,6 +18,7 @@ const packageSix = fixture('package-six.json')
 // first sync.
 const apiRoutes = {
   '/api/packages/six': () => [200, 'application/json', packageSix],
+  '/api/packages/seven': () => [200, 'application/json', packageSix],
   '/api/packages/missing-package': () => [404, 'text/plain; charset=utf-8', 'package not found\n'],
   '/api/packages/down-package': () => [503, 'text/plain; charset=utf-8', 'upstream unavailable\n'],
   '/api/popular': () => [200, 'application/json', '[]'],
@@ -29,6 +30,7 @@ let stub
 let web
 let base
 const apiRequests = []
+const apiRequestHeaders = new Map()
 
 const freePort = () =>
   new Promise((resolve, reject) => {
@@ -44,6 +46,7 @@ before(async () => {
   stub = createHttpServer((req, res) => {
     const path = new URL(req.url, 'http://stub').pathname
     apiRequests.push(path)
+    apiRequestHeaders.set(path, req.headers)
     const route = apiRoutes[path]
     const [status, type, body] = route ? route() : [404, 'text/plain; charset=utf-8', `no stub for ${path}\n`]
     res.writeHead(status, { 'Content-Type': type })
@@ -174,5 +177,26 @@ describe('server routes', () => {
     assert.equal(response.status, 200)
     assert.match(response.headers.get('content-type'), /xml/)
     assert.match(body, /<loc>https:\/\/pypx\.app\/packages\/six<\/loc>/)
+  })
+})
+
+// The API's per-visitor rate limit needs the visitor's address, but every call the web server
+// makes leaves from its own address. A page render names the visitor in X-Pypx-Visitor-IP,
+// and the API honors that header only from the web server, so a client must not set it.
+describe('visitor address', () => {
+  it('names the visitor to the API when it renders a package page', async () => {
+    const response = await fetch(`${base}/packages/seven`, {
+      headers: { accept: 'text/html', 'cf-connecting-ip': '203.0.113.7' },
+    })
+    assert.equal(response.status, 200)
+    assert.equal(apiRequestHeaders.get('/api/packages/seven')['x-pypx-visitor-ip'], '203.0.113.7')
+  })
+
+  it('does not pass a visitor header a client sent through the /api proxy', async () => {
+    const response = await fetch(`${base}/api/packages/six`, {
+      headers: { accept: 'application/json', 'x-pypx-visitor-ip': '198.51.100.9' },
+    })
+    assert.equal(response.status, 200)
+    assert.ok(!apiRequestHeaders.get('/api/packages/six')['x-pypx-visitor-ip'])
   })
 })

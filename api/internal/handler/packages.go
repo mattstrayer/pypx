@@ -18,11 +18,17 @@ import (
 	"github.com/pypx/api/internal/markdown"
 	"github.com/pypx/api/internal/rst"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/textfmt"
 	"golang.org/x/sync/singleflight"
 )
 
-const packageTTL = time.Hour
+const (
+	packageTTL = time.Hour
+	// packageWorkTimeout bounds one shared package fetch. It exceeds the PyPI
+	// client's own 15 s timeout so that timeout is the one that fires.
+	packageWorkTimeout = 20 * time.Second
+)
 
 // FileInfo is a flattened representation of a single release file.
 type FileInfo struct {
@@ -65,11 +71,13 @@ type PackageHandler struct {
 	pypiClient *pypi.Client
 	cache      cache.Cacher
 	sf         singleflight.Group
+	// workTimeout bounds one shared fetch. Tests shorten it.
+	workTimeout time.Duration
 }
 
 // NewPackageHandler creates a new PackageHandler.
 func NewPackageHandler(pypiClient *pypi.Client, c cache.Cacher) *PackageHandler {
-	return &PackageHandler{pypiClient: pypiClient, cache: c}
+	return &PackageHandler{pypiClient: pypiClient, cache: c, workTimeout: packageWorkTimeout}
 }
 
 // VersionInfo is a summary of a single release version.
@@ -90,7 +98,7 @@ func (h *PackageHandler) fetchPackage(ctx context.Context, name string) (*pypi.P
 
 // loadPackage reads the raw PyPI response through the cache.
 func (h *PackageHandler) loadPackage(ctx context.Context, name string, opts ...cache.LoadOption) (*pypi.PyPIResponse, error) {
-	resp, _, err := cache.LoadJSON(ctx, h.cache, "raw:"+strings.ToLower(name), packageTTL, func(ctx context.Context) (*pypi.PyPIResponse, bool, error) {
+	resp, _, err := cache.LoadJSON(ctx, h.cache, "raw:"+pypi.NormalizeName(name), packageTTL, func(ctx context.Context) (*pypi.PyPIResponse, bool, error) {
 		resp, err := h.pypiClient.FetchPackage(ctx, name)
 		return resp, false, err
 	}, opts...)
@@ -116,7 +124,7 @@ func (h *PackageHandler) fetchPackageForce(ctx context.Context, name string) (*p
 		return nil, err
 	}
 
-	cacheKey := "raw:" + strings.ToLower(name)
+	cacheKey := "raw:" + pypi.NormalizeName(name)
 	if encoded, err := json.Marshal(resp); err == nil {
 		h.cache.Set(cacheKey, encoded, packageTTL) //nolint:errcheck
 	}
@@ -124,8 +132,21 @@ func (h *PackageHandler) fetchPackageForce(ctx context.Context, name string) (*p
 	return resp, nil
 }
 
+// packageName reads the {name} route parameter and returns its PEP 503
+// normalized form, so every spelling of a project shares one cache entry and
+// one upstream fetch. An invalid name gets a 400 and ok false; the caller
+// returns at once.
+func packageName(w http.ResponseWriter, r *http.Request) (name string, ok bool) {
+	raw := chi.URLParam(r, "name")
+	if !validateName(w, raw) {
+		return "", false
+	}
+	return pypi.NormalizeName(raw), true
+}
+
 // validateName rejects invalid package names with a 400 response and returns
-// false so the caller can return immediately.
+// false so the caller can return immediately. It leaves the name as typed,
+// for a response that echoes it; keys and upstream calls normalize it.
 func validateName(w http.ResponseWriter, name string) bool {
 	if err := pypi.ValidateName(name); err != nil {
 		http.Error(w, "invalid package name", http.StatusBadRequest)
@@ -136,11 +157,11 @@ func validateName(w http.ResponseWriter, name string) bool {
 
 // Get handles GET /api/packages/{name}.
 func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
-	cacheKey := "pkg:" + strings.ToLower(name)
+	cacheKey := "pkg:" + pypi.NormalizeName(name)
 
 	// Check cache.
 	if data, fresh, err := h.cache.Get(cacheKey, packageTTL); err == nil && data != nil {
@@ -164,12 +185,26 @@ func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Cache miss — fetch, enrich, and cache. singleflight collapses concurrent
-	// misses for the same package into one upstream call.
-	v, err, _ := h.sf.Do(cacheKey, func() (any, error) {
+	// misses for the same package into one upstream call. The shared call runs
+	// on its own context, because the first caller's request context ends when
+	// that visitor leaves, which would fail every visitor waiting on the same
+	// call. Each caller stops waiting when its own request ends.
+	ctx := r.Context()
+	ch := h.sf.DoChan(cacheKey, func() (v any, err error) {
+		// singleflight runs this on its own goroutine, which chi's Recoverer
+		// does not cover, and ends the process on a panic that escapes it.
+		defer func() {
+			if p := recover(); p != nil {
+				safego.Recovered("PackageHandler.Get", p)
+				err = safego.ErrPanicked
+			}
+		}()
+		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.workTimeout)
+		defer cancel()
 		// The page being built is stamped fresh for packageTTL, so it must come
 		// from a raw response that is fresh too, not a stale one served while a
 		// refresh runs.
-		resp, err := h.loadPackage(r.Context(), name, cache.RefetchStale())
+		resp, err := h.loadPackage(workCtx, name, cache.RefetchStale())
 		if err != nil {
 			return nil, err
 		}
@@ -181,8 +216,15 @@ func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
 		h.cache.Set(cacheKey, b, packageTTL) //nolint:errcheck
 		return b, nil
 	})
-	if err != nil {
-		if errors.Is(err, pypi.ErrNotFound) {
+	var res singleflight.Result
+	select {
+	case res = <-ch:
+	case <-ctx.Done():
+		// This caller is gone, or the route's timeout middleware has answered.
+		return
+	}
+	if res.Err != nil {
+		if errors.Is(res.Err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
 			return
 		}
@@ -190,7 +232,7 @@ func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	encoded, ok := v.([]byte)
+	encoded, ok := res.Val.([]byte)
 	if !ok || encoded == nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -203,8 +245,8 @@ func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // GetDependencies handles GET /api/packages/{name}/dependencies.
 func (h *PackageHandler) GetDependencies(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
@@ -233,8 +275,8 @@ func (h *PackageHandler) GetDependencies(w http.ResponseWriter, r *http.Request)
 
 // GetVersions handles GET /api/packages/{name}/versions.
 func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
@@ -482,8 +524,8 @@ func looksLikeRST(desc string) bool {
 // GetText handles GET /api/packages/{name}.txt — same data as Get but rendered
 // as agent-friendly plain text via textfmt.
 func (h *PackageHandler) GetText(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 

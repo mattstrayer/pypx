@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -206,5 +207,141 @@ func TestSecurityHandlerUnknownPackageIs404(t *testing.T) {
 				t.Errorf("OSV was queried %d times for a package that does not exist", queries.calls)
 			}
 		})
+	}
+}
+
+// pypiProjectJSON is a PyPI project document with the given name and versions.
+func pypiProjectJSON(name string, versions ...string) string {
+	releases := make([]string, len(versions))
+	for i, v := range versions {
+		releases[i] = fmt.Sprintf(`%q: [{"filename": "%s-%s-py3-none-any.whl", "size": 1000, "packagetype": "bdist_wheel", "python_version": "py3", "upload_time_iso_8601": "2024-01-0%dT00:00:00Z"}]`, v, name, v, i+1)
+	}
+	return fmt.Sprintf(`{"info": {"name": %q, "version": %q}, "releases": {%s}, "urls": []}`,
+		name, versions[len(versions)-1], strings.Join(releases, ","))
+}
+
+// securityPackages returns a real PackageHandler over a fake PyPI that knows
+// requests (2.30.0, 2.31.0) and httpx (0.27.0); every other project is a 404.
+// It adds one to hits for each request the fake PyPI receives.
+func securityPackages(t *testing.T, c cache.Cacher, hits *atomic.Int64) *handler.PackageHandler {
+	t.Helper()
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/pypi/requests/json":
+			fmt.Fprint(w, pypiProjectJSON("requests", "2.30.0", "2.31.0"))
+		case "/pypi/httpx/json":
+			fmt.Fprint(w, pypiProjectJSON("httpx", "0.27.0"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(pypiSrv.Close)
+	return handler.NewPackageHandler(pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL)), c)
+}
+
+// securityServer runs SecurityHandler over a fake OSV and a fake PyPI that
+// each count their requests.
+func securityServer(t *testing.T) (router *chi.Mux, osvQ *osvQueries, pypiHits *atomic.Int64, store cache.Cacher) {
+	t.Helper()
+	osvClient, osvQ := newOSVQueries(t, osvOneAdvisory)
+	pypiHits = &atomic.Int64{}
+
+	sqlite, err := cache.New(":memory:")
+	if err != nil {
+		t.Fatalf("failed to create cache: %v", err)
+	}
+	t.Cleanup(func() { sqlite.Close() })
+	store = cache.NewMemoryCache(sqlite, 100)
+
+	h := handler.NewSecurityHandler(osvClient, store, securityPackages(t, store, pypiHits))
+	router = chi.NewRouter()
+	router.Get("/api/packages/{name}/security", h.Get)
+	router.Get("/api/packages/{name}/security.txt", h.GetText)
+	return router, osvQ, pypiHits, store
+}
+
+// osvCalls is how many requests the fake OSV has received.
+func osvCalls(q *osvQueries) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.calls
+}
+
+func getStatus(router http.Handler, target string) int {
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+	return w.Code
+}
+
+// Source: audit finding apisec-unbounded-cache-keys. Each distinct ?version=
+// used to cost an OSV request and a cache row that nothing removes.
+func TestSecurityHandlerRefusesBadVersionsWithoutOSVOrCacheRow(t *testing.T) {
+	router, osvQ, _, store := securityServer(t)
+
+	cases := []struct {
+		name   string
+		target string
+		want   int
+	}{
+		{"version with path characters", "/api/packages/requests/security?version=../../etc", http.StatusBadRequest},
+		{"version with whitespace", "/api/packages/requests/security?version=not%20a%20version", http.StatusBadRequest},
+		{"oversized version", "/api/packages/requests/security?version=" + strings.Repeat("9", 8000), http.StatusBadRequest},
+		{"well-formed version the package never released", "/api/packages/requests/security?version=9.9.9", http.StatusBadRequest},
+		{"unknown package", "/api/packages/no-such-package-zz/security", http.StatusNotFound},
+		{"unknown package with a version", "/api/packages/no-such-package-zz/security?version=1.0.0", http.StatusNotFound},
+		{"unknown package, text form", "/api/packages/no-such-package-zz/security.txt", http.StatusNotFound},
+		{"oversized package name", "/api/packages/" + strings.Repeat("a", 9000) + "/security", http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		if got := getStatus(router, tc.target); got != tc.want {
+			t.Errorf("%s: status = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	if got := osvCalls(osvQ); got != 0 {
+		t.Errorf("OSV requests = %d, want 0", got)
+	}
+	for _, key := range []string{"security:requests:9.9.9", "security:no-such-package-zz", "security:no-such-package-zz:1.0.0"} {
+		if data, _, _ := store.Get(key, 0); data != nil {
+			t.Errorf("cache row %q was written", key)
+		}
+	}
+}
+
+// Source: the brief's rule that ?version= is checked with pypi.ValidateVersion.
+// A malformed version is refused on its shape alone, before PyPI is asked
+// anything, so it costs the API no upstream request.
+func TestSecurityHandlerRefusesMalformedVersionBeforeAskingPyPI(t *testing.T) {
+	router, _, pypiHits, _ := securityServer(t)
+
+	for _, target := range []string{
+		"/api/packages/requests/security?version=../../etc",
+		"/api/packages/requests/security?version=not%20a%20version",
+		"/api/packages/requests/security.txt?version=" + strings.Repeat("9", 8000),
+	} {
+		if got := getStatus(router, target); got != http.StatusBadRequest {
+			t.Errorf("GET %.60s = %d, want 400", target, got)
+		}
+	}
+	if got := pypiHits.Load(); got != 0 {
+		t.Errorf("PyPI requests for malformed versions = %d, want 0", got)
+	}
+}
+
+func TestSecurityHandlerServesKnownVersionOnceThenFromCache(t *testing.T) {
+	router, osvQ, _, _ := securityServer(t)
+
+	for _, target := range []string{
+		"/api/packages/requests/security?version=2.31.0",
+		"/api/packages/Requests/security?version=2.31.0",
+		"/api/packages/requests/security.txt?version=2.31.0",
+	} {
+		if got := getStatus(router, target); got != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", target, got)
+		}
+	}
+	if got := osvCalls(osvQ); got != 1 {
+		t.Errorf("OSV requests for 3 spellings of one request = %d, want 1", got)
 	}
 }

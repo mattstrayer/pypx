@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/conda"
 	gh "github.com/pypx/api/internal/github"
@@ -48,7 +46,7 @@ func NewExtrasHandler(pypiClient *pypi.Client, condaClient *conda.Client, ghClie
 // the 24-hour answer. Returns the decoded response, its encoded JSON, and
 // whether the answer is fresh.
 func (h *ExtrasHandler) fetchExtras(ctx context.Context, name string) (*ExtrasResponse, []byte, bool, error) {
-	cacheKey := "extras:" + strings.ToLower(name)
+	cacheKey := "extras:" + pypi.NormalizeName(name)
 
 	resp, entry, err := cache.LoadJSON(ctx, h.cache, cacheKey, extrasTTL, func(ctx context.Context) (ExtrasResponse, bool, error) {
 		return h.buildExtras(ctx, name)
@@ -116,7 +114,7 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 
 	// If not already typed via stubs, check for py.typed marker in the wheel.
 	if typeSupport.Status != "typed" && pypiResp != nil {
-		typedKey := "typed:" + strings.ToLower(name) + ":" + pypiResp.Info.Version
+		typedKey := "typed:" + pypi.NormalizeName(name) + ":" + pypiResp.Info.Version
 		if data, _, err := h.cache.Get(typedKey, 0); err == nil && data != nil {
 			if string(data) == "1" {
 				typeSupport.Status = "typed"
@@ -159,8 +157,8 @@ func extrasCacheControl(fresh bool) string {
 
 // Get handles GET /api/packages/{name}/extras.
 func (h *ExtrasHandler) Get(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
@@ -177,8 +175,8 @@ func (h *ExtrasHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // GetText handles GET /api/packages/{name}/extras.txt.
 func (h *ExtrasHandler) GetText(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if !validateName(w, name) {
+	name, ok := packageName(w, r)
+	if !ok {
 		return
 	}
 
