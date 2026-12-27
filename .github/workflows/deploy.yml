@@ -138,8 +138,8 @@ jobs:
 
           # Sync production configs and the release script. release.sh deploys the
           # images, checks the public site through Caddy and rolls back on
-          # failure, so a non-zero exit here means production is on the old
-          # release.
+          # failure. A non-zero exit means the release did not pass; its log says
+          # whether the previous release is running again.
           $SCP deploy/docker-compose.prod.yml root@$HOST:/opt/pypx/docker-compose.yml
           $SCP deploy/release.sh root@$HOST:/opt/pypx/release.sh
           $SCP Caddyfile root@$HOST:/opt/pypx/Caddyfile

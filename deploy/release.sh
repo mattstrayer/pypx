@@ -8,8 +8,9 @@
 #
 # The two references are kept in /opt/pypx/.env, which docker-compose.yml reads,
 # so a later `docker compose up` keeps the release that passed. The script exits
-# 0 only when the new release serves traffic through Caddy. Any other exit leaves
-# the previous images, compose file and Caddyfile running.
+# 0 only when the new release serves traffic through Caddy. Any other exit means
+# the release did not pass; the script has then put the previous images, compose
+# file and Caddyfile back, and says "Rollback failed" when that did not work.
 set -euo pipefail
 
 release=${1:?release name required}
@@ -117,9 +118,23 @@ remove_failed() {
   [ "$new_web" = "$previous_web" ] || docker image rm "$new_web" >/dev/null 2>&1 || true
 }
 
+# running_image prints the reference a service's container was created from, or
+# nothing when it has no container.
+running_image() {
+  local id
+  id=$(compose ps -q "$1" 2>/dev/null | head -n 1) || return 0
+  [ -z "$id" ] || docker inspect --format '{{.Config.Image}}' "$id" 2>/dev/null || true
+}
+
+# The release to roll back to is the one in .env. The first run after the
+# workflow stopped deploying inline has none there, and the running containers
+# know what they were started from; the local :latest tag does not, because it
+# stays on an older release once releases are pulled by digest.
 previous_api=$(env_value PYPX_API_IMAGE)
+previous_api=${previous_api:-$(running_image api)}
 previous_api=${previous_api:-$image_prefix/api:latest}
 previous_web=$(env_value PYPX_WEB_IMAGE)
+previous_web=${previous_web:-$(running_image web)}
 previous_web=${previous_web:-$image_prefix/web:latest}
 
 # restore_config puts back the compose file and Caddyfile of the last good
@@ -143,7 +158,8 @@ set_images "$new_api" "$new_web"
 if apply && probe_settled; then
   mkdir -p "$applied"
   cp docker-compose.yml Caddyfile "$applied/"
-  prune_images
+  # The release already serves traffic, so a failed cleanup must not fail it.
+  prune_images || echo "Could not remove old images; remove them by hand" >&2
   echo "Deployed ${release}: api ${new_api}, web ${new_web}"
   exit 0
 fi

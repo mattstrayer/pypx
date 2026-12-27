@@ -4,6 +4,8 @@
 # images served from a local registry, and checks the deploy and rollback
 # behaviour:
 #
+#   - a failing first release over a stack the old workflow started, which has
+#     no image references in .env, returns the release that was running
 #   - a good release replaces api and web and leaves Caddy running untouched
 #   - an api that never turns healthy is rolled back to the previous release
 #   - an api that is healthy but fails the public probe is rolled back
@@ -144,7 +146,7 @@ publish_release() {
 missing=sha256:0000000000000000000000000000000000000000000000000000000000000000
 echo "$prefix/api@$missing" > "$work/refs/v99.api"
 echo "$prefix/web@$missing" > "$work/refs/v99.web"
-for release in v1 v2 v3 v4 v5 v6 v7; do publish_release "$release"; done
+for release in v0 v1 v2 v3 v4 v5 v6 v7; do publish_release "$release"; done
 
 # ---- the production compose file, Caddyfile and script under test ----
 cp "$repo/deploy/docker-compose.prod.yml" "$stack/docker-compose.yml"
@@ -200,9 +202,29 @@ check_release() { # release: what .env and the containers say about the running 
   expect "web image in .env" "$(env_ref PYPX_WEB_IMAGE)" "$(ref "$1" web)"
   expect "api runs" "$(running_ref api)" "$(ref "$1" api)"
   expect "web runs" "$(running_ref web)" "$(ref "$1" web)"
+  expect "api temp dir" "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(cid api)" | grep '^SQLITE_TMPDIR=' || true)" "SQLITE_TMPDIR=/data"
 }
 
-echo "--- 1. first deploy of v1"
+echo "--- 0. a failing first release.sh deploy returns the release the old workflow left running"
+# The workflow used to start releases with their image references in its own
+# environment and none in .env, which is how the first run of release.sh finds
+# the stack. The rollback target is then the running release, not :latest.
+expect "image references in .env" "$(env_ref PYPX_API_IMAGE)$(env_ref PYPX_WEB_IMAGE)" ""
+echo "=== compose up v0 (as the old workflow did)" >> "$log"
+if PYPX_API_IMAGE=$(ref v0 api) PYPX_WEB_IMAGE=$(ref v0 web) compose up -d --wait --wait-timeout 180 >> "$log" 2>&1; then
+  pass "v0 started without references in .env"
+else
+  fail "v0 did not start"; echo "stack did not start; see $log" >&2; cat "$log" >&2; exit 1
+fi
+caddy_0=$(cid caddy)
+if deploy v3; then fail "release.sh v3 exited 0"; else pass "release.sh v3 exits non-zero"; fi
+check_release v0
+expect "api health" "$(docker inspect -f '{{.State.Health.Status}}' "$(cid api)")" healthy
+expect "caddy container unchanged" "$(cid caddy)" "$caddy_0"
+expect "api digests on disk" "$(digests_on_disk api)" "$(digests_of api v0)"
+curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/health" >/dev/null && pass "public /api/health serves after rollback" || fail "public /api/health down after rollback"
+
+echo "--- 1. first good deploy of v1"
 if deploy v1; then pass "release.sh v1 exits 0"; else fail "release.sh v1 failed"; echo "first deploy failed; see $log" >&2; cat "$log" >&2; exit 1; fi
 check_release v1
 read -r caddy_1 api_1 web_1 <<< "$(state)"
