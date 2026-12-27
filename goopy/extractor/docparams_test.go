@@ -32,3 +32,39 @@ func TestVariadicAndSphinxParameterDocs(t *testing.T) {
 		}
 	}
 }
+
+// joblib 1.5.3 joblib.func_inspect.filter_args documents "*args" and
+// "**kwargs" for the plain parameters args=() and kwargs=dict(); griffe
+// attaches those descriptions by name, and so must goopy.
+func TestStarredDocsAttachToPlainParameters(t *testing.T) {
+	src := `def filter_args(func, ignore_lst, args=(), kwargs=dict()):
+    """Filters the given args and kwargs.
+
+    Parameters
+    ----------
+    func: callable
+        Function giving the argument specification
+    *args: list
+        Positional arguments passed to the function.
+    **kwargs: dict
+        Keyword arguments passed to the function
+    """
+    pass
+`
+	fn := extract(src).Functions[0]
+	expected := map[string]string{
+		"func":   "Function giving the argument specification",
+		"args":   "Positional arguments passed to the function.",
+		"kwargs": "Keyword arguments passed to the function",
+	}
+	for _, p := range fn.Parameters {
+		want := expected[p.Name]
+		got := ""
+		if p.DocParam != nil {
+			got = p.DocParam.Description
+		}
+		if got != want {
+			t.Errorf("%s: description %q; want %q", p.Name, got, want)
+		}
+	}
+}

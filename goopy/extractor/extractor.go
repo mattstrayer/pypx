@@ -889,22 +889,22 @@ func extractParameters(args *ast.Arguments) []*model.Parameter {
 	return params
 }
 
-// attachDocParams matches parsed docstring params to function parameters.
+// attachDocParams matches parsed docstring params to function parameters by
+// name. Escapes and leading stars are dropped, because docstrings write
+// "*args" or "\*\*kwargs" for the parameter "args" or "kwargs", and some
+// write them for a plain parameter, as joblib does for args=() and
+// kwargs=dict(). Names are unique in a signature, so the name decides.
 func attachDocParams(params []*model.Parameter, docParams []*model.DocParam) {
 	if len(docParams) == 0 {
 		return
 	}
 	for _, dp := range docParams {
-		name := strings.ReplaceAll(dp.Name, `\`, "")
-		stars := len(name) - len(strings.TrimLeft(name, "*"))
-		name = strings.TrimLeft(name, "*")
+		name := strings.TrimLeft(strings.ReplaceAll(dp.Name, `\`, ""), "*")
 		for _, p := range params {
-			if p.Name != name || (stars == 1 && p.Kind != model.ParamVarPositional) ||
-				(stars >= 2 && p.Kind != model.ParamVarKeyword) {
-				continue
+			if p.Name == name {
+				p.DocParam = dp
+				break
 			}
-			p.DocParam = dp
-			break
 		}
 	}
 }
