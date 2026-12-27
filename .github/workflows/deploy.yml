@@ -25,7 +25,7 @@ jobs:
     environment: production
     permissions:
       contents: write # git push of the version tag, gh release create
-      packages: write # image push to GHCR
+      packages: write # retag the CI-built images with the release version
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,6 +63,8 @@ jobs:
           git tag "$VERSION"
           git push origin "$VERSION"
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -70,25 +72,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push API image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: api/Dockerfile
-          push: true
-          tags: |
-            ghcr.io/mattstrayer/pypx/api:latest
-            ghcr.io/mattstrayer/pypx/api:v${{ steps.version.outputs.version }}
+      # Deploy the images Docker already built, scanned and pushed for this commit
+      # (docker.yml tags them sha-<short>), not a rebuild that nothing has checked.
+      # They are pinned by digest, so the tag cannot move under the deploy. A commit
+      # whose Docker run has not finished, or failed its scan, has no image, and
+      # the deploy stops here with production untouched.
+      - name: Resolve CI-built images
+        id: images
+        run: |
+          SHORT=$(git rev-parse --short=7 HEAD)
+          digest() {
+            local d
+            d=$(docker buildx imagetools inspect "ghcr.io/mattstrayer/pypx/$1:sha-${SHORT}" --format '{{.Manifest.Digest}}') || {
+              echo "::error::No CI-built $1 image for commit ${SHORT}. Wait for the Docker workflow to pass on main for this commit, then deploy again."
+              exit 1
+            }
+            [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Unexpected $1 image digest: $d"; exit 1; }
+            echo "$d"
+          }
+          API=$(digest api)
+          WEB=$(digest web)
+          echo "api=ghcr.io/mattstrayer/pypx/api@${API}" >> "$GITHUB_OUTPUT"
+          echo "web=ghcr.io/mattstrayer/pypx/web@${WEB}" >> "$GITHUB_OUTPUT"
+          echo "Deploying api@${API} and web@${WEB} built from ${SHORT}"
 
-      - name: Build and push Web image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: web/Dockerfile
-          push: true
-          tags: |
-            ghcr.io/mattstrayer/pypx/web:latest
-            ghcr.io/mattstrayer/pypx/web:v${{ steps.version.outputs.version }}
+      - name: Tag CI-built images with the release version
+        run: |
+          VERSION="v${{ steps.version.outputs.version }}"
+          docker buildx imagetools create --tag "ghcr.io/mattstrayer/pypx/api:${VERSION}" "${{ steps.images.outputs.api }}"
+          docker buildx imagetools create --tag "ghcr.io/mattstrayer/pypx/web:${VERSION}" "${{ steps.images.outputs.web }}"
 
       - name: Set up SSH
         run: |
@@ -109,7 +121,7 @@ jobs:
           $SCP deploy/docker-compose.prod.yml root@$HOST:/opt/pypx/docker-compose.yml
           $SCP Caddyfile root@$HOST:/opt/pypx/Caddyfile
 
-          $SSH << 'DEPLOY'
+          $SSH "PYPX_API_IMAGE='${{ steps.images.outputs.api }}' PYPX_WEB_IMAGE='${{ steps.images.outputs.web }}' bash -s" << 'DEPLOY'
             set -euo pipefail
             cd /opt/pypx
 
@@ -132,6 +144,13 @@ jobs:
             docker compose logs --tail=20
             exit 1
           DEPLOY
+
+      # Moves latest only once the deploy has passed its health check, so latest
+      # names the last release that came up healthy.
+      - name: Tag the deployed images latest
+        run: |
+          docker buildx imagetools create --tag ghcr.io/mattstrayer/pypx/api:latest "${{ steps.images.outputs.api }}"
+          docker buildx imagetools create --tag ghcr.io/mattstrayer/pypx/web:latest "${{ steps.images.outputs.web }}"
 
       - name: Install git-cliff
         uses: kenji-miyake/setup-git-cliff@2778609c643a39a2576c4bae2e493b855eb4aee8 # v2.0.1

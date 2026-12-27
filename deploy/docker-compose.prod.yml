@@ -22,7 +22,7 @@ services:
           cpus: '0.5'
 
   api:
-    image: ghcr.io/mattstrayer/pypx/api:latest
+    image: ${PYPX_API_IMAGE:-ghcr.io/mattstrayer/pypx/api:latest}
     env_file: .env
     environment:
       - API_PORT=8080
@@ -50,7 +50,7 @@ services:
           cpus: '1.5'
 
   web:
-    image: ghcr.io/mattstrayer/pypx/web:latest
+    image: ${PYPX_WEB_IMAGE:-ghcr.io/mattstrayer/pypx/web:latest}
     environment:
       - NUXT_API_BASE=http://api:8080/api
       - NUXT_PUBLIC_API_BASE=/api
