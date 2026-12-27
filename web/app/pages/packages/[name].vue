@@ -19,24 +19,28 @@ const {
 const pageStatus = computed(() => pageStatusForApiError(error.value));
 usePageStatus(pageStatus);
 
-// Non-blocking parallel fetches (client-side, don't block SSR)
+// Non-blocking parallel fetches (client-side, don't block SSR). Child routes render inside
+// this page but never show these results, so they skip them. A path change remounts the
+// page (app.vue keys NuxtPage by path), which is when a child route's choice is re-read.
+const overviewFetch = { immediate: !isChildRoute.value };
+
 const { data: security } = useAsyncData(
   () => `security-${name.value}`,
   () => api.fetchSecurity(name.value, pkg.value?.version),
-  { server: false, default: () => null, watch: [name, () => pkg.value?.version] },
+  { server: false, default: () => null, watch: [name, () => pkg.value?.version], ...overviewFetch },
 );
 
 const { data: extras } = useAsyncData(
   () => `extras-${name.value}`,
   () => api.fetchExtras(name.value),
-  { server: false, default: () => null, watch: [name] },
+  { server: false, default: () => null, watch: [name], ...overviewFetch },
 );
 
 // Docs: non-blocking fetch to determine if the Docs tab should be shown.
 const { data: docsData } = useAsyncData(
   () => `docs-status-${name.value}`,
   () => api.fetchDocsStatus(name.value).catch(() => null),
-  { server: false, default: () => null, watch: [name] },
+  { server: false, default: () => null, watch: [name], ...overviewFetch },
 );
 
 const repoInfo = computed(() => extras.value?.repo_info ?? null);

@@ -49,7 +49,14 @@ const {
     if (!committedQuery.value) return null;
     return api.fetchDiff(name.value, committedQuery.value.from, committedQuery.value.to);
   },
-  { watch: [committedQuery] },
+  // The diff can take as long as a goopy extraction, so it loads after hydration.
+  { server: false, watch: [committedQuery] },
+);
+
+// With server: false the status is idle until the browser starts the request, so a shared
+// link renders the skeleton rather than the "select two versions" prompt.
+const loading = computed(
+  () => status.value === "pending" || (status.value === "idle" && !!committedQuery.value),
 );
 
 const pageTitle = computed(() => {
@@ -126,10 +133,7 @@ useSeoMeta({
     </div>
 
     <!-- Loading skeleton -->
-    <div
-      v-if="status === 'pending'"
-      class="overflow-hidden rounded-[14px] border border-subtle bg-surface"
-    >
+    <div v-if="loading" class="overflow-hidden rounded-[14px] border border-subtle bg-surface">
       <div
         v-for="i in 6"
         :key="i"

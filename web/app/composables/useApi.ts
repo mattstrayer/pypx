@@ -22,7 +22,9 @@ export function useApi() {
 
   async function request<T>(path: string, params?: Record<string, unknown>): Promise<T> {
     try {
-      return await $fetch<T>(`${baseURL}${path}`, params ? { params } : {});
+      // ofetch retries a GET once by default. That doubles a slow or rate-limited call, and a
+      // retried 60s docs or diff request outlasts the proxy's write timeout.
+      return await $fetch<T>(`${baseURL}${path}`, { retry: 0, ...(params ? { params } : {}) });
     } catch (err) {
       if (!import.meta.server) throw err;
       // The full error, with its URL, stays in the server log.
