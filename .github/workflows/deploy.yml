@@ -23,8 +23,10 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     environment: production
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     permissions:
-      contents: write # git push of the version tag, gh release create
+      contents: write # git push of the version tag
       packages: write # retag the CI-built images with the release version
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,31 +104,51 @@ jobs:
           docker buildx imagetools create --tag "ghcr.io/mattstrayer/pypx/api:${VERSION}" "${{ steps.images.outputs.api }}"
           docker buildx imagetools create --tag "ghcr.io/mattstrayer/pypx/web:${VERSION}" "${{ steps.images.outputs.web }}"
 
+      # The host key comes from the DROPLET_HOST_KEY repository variable, never
+      # from ssh-keyscan at run time: a scan trusts whatever answers on the
+      # network path to the droplet. The variable holds the public key only
+      # (`ssh-keyscan -t ed25519 <droplet host>` without its first column).
       - name: Set up SSH
+        env:
+          HOST: ${{ secrets.DROPLET_HOST }}
+          HOST_KEY: ${{ vars.DROPLET_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.DROPLET_SSH_KEY }}
         run: |
+          KEYS=$(printf '%s\n' "$HOST_KEY" | sed '/^[[:space:]]*$/d')
+          if [ -z "$KEYS" ] || printf '%s\n' "$KEYS" | grep -Evq '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]+$'; then
+            echo "::error::Repository variable DROPLET_HOST_KEY is empty or not a list of '<key type> <base64 key>' lines."
+            exit 1
+          fi
           mkdir -p ~/.ssh
           install -m 600 /dev/null ~/.ssh/deploy_key
-          echo "${{ secrets.DROPLET_SSH_KEY }}" >> ~/.ssh/deploy_key
-          ssh-keyscan -H "${{ secrets.DROPLET_HOST }}" >> ~/.ssh/known_hosts
-          test -s ~/.ssh/known_hosts
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$KEYS" | awk '{ print ENVIRON["HOST"], $0 }' > ~/.ssh/known_hosts
 
       - name: Deploy to droplet
         env:
           HOST: ${{ secrets.DROPLET_HOST }}
         run: |
-          SSH="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new root@$HOST"
-          SCP="scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new"
+          SSH="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes root@$HOST"
+          SCP="scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes"
 
           # Sync production configs
           $SCP deploy/docker-compose.prod.yml root@$HOST:/opt/pypx/docker-compose.yml
           $SCP Caddyfile root@$HOST:/opt/pypx/Caddyfile
+          $SCP deploy/own-api-data.sh root@$HOST:/opt/pypx/own-api-data.sh
 
           $SSH "PYPX_API_IMAGE='${{ steps.images.outputs.api }}' PYPX_WEB_IMAGE='${{ steps.images.outputs.web }}' bash -s" << 'DEPLOY'
             set -euo pipefail
             cd /opt/pypx
 
-            # Pull latest images and recreate all services (including Caddy)
             docker compose pull
+
+            # One-time: the API now runs as uid 10001, so the existing api_data
+            # volume must change owner before it starts. A marker in the volume
+            # makes this a no-op on later deploys. Delete this call and
+            # deploy/own-api-data.sh once production has run it.
+            sh ./own-api-data.sh
+
+            # Recreate all services (including Caddy)
             docker compose up -d --remove-orphans --force-recreate
 
             # Wait for services to become healthy
@@ -134,8 +156,6 @@ jobs:
             for i in $(seq 1 30); do
               if docker compose exec -T api wget -q --spider http://localhost:8080/api/health 2>/dev/null; then
                 echo "Deploy successful"
-
-
                 exit 0
               fi
               sleep 2
@@ -145,6 +165,12 @@ jobs:
             exit 1
           DEPLOY
 
+      # Nothing after the deploy needs the root key, so it does not stay on disk
+      # for the steps that remain, even when the deploy failed.
+      - name: Remove deploy key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
+
       # Moves latest only once the deploy has passed its health check, so latest
       # names the last release that came up healthy.
       - name: Tag the deployed images latest
@@ -152,18 +178,48 @@ jobs:
           docker buildx imagetools create --tag ghcr.io/mattstrayer/pypx/api:latest "${{ steps.images.outputs.api }}"
           docker buildx imagetools create --tag ghcr.io/mattstrayer/pypx/web:latest "${{ steps.images.outputs.web }}"
 
+  # Release notes run in their own job: this runner never has the SSH key, and
+  # the only token it holds can write releases. Everything it executes is pinned
+  # and checksummed.
+  release:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release create
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      # To move to a newer git-cliff, change both values: take the digest from
+      # the release asset on GitHub and compare it with the .sha512 file the
+      # release publishes next to it.
       - name: Install git-cliff
-        uses: kenji-miyake/setup-git-cliff@2778609c643a39a2576c4bae2e493b855eb4aee8 # v2.0.1
+        env:
+          GIT_CLIFF_VERSION: 2.14.2
+          GIT_CLIFF_SHA256: fa21e2fc70046fcfd0e43e5e4613873ab799aff3d9dc8559c00d31b270e417d0
+        run: |
+          ASSET="git-cliff-${GIT_CLIFF_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/$ASSET" \
+            "https://github.com/orhun/git-cliff/releases/download/v${GIT_CLIFF_VERSION}/$ASSET"
+          echo "$GIT_CLIFF_SHA256  $RUNNER_TEMP/$ASSET" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/git-cliff"
+          tar -xzf "$RUNNER_TEMP/$ASSET" -C "$RUNNER_TEMP/git-cliff" --strip-components=1 "git-cliff-${GIT_CLIFF_VERSION}/git-cliff"
+          echo "$RUNNER_TEMP/git-cliff" >> "$GITHUB_PATH"
+
+      # git-cliff runs without the token: the notes come from local history.
+      - name: Render release notes
+        run: git-cliff --latest --strip header --output "$RUNNER_TEMP/notes.md"
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: v${{ needs.deploy.outputs.version }}
         run: |
-          VERSION="v${{ steps.version.outputs.version }}"
-
-          NOTES=$(git-cliff --latest --strip header)
-
           gh release create "$VERSION" \
             --verify-tag \
             --title "$VERSION" \
-            --notes "$NOTES"
+            --notes-file "$RUNNER_TEMP/notes.md"

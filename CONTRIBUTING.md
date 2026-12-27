@@ -31,6 +31,8 @@ All targets are defined in the root Makefile — run `make help` for the full li
 
 > On first boot the background worker syncs the full PyPI index (~780K packages). Search populates within a few minutes.
 
+> The API container runs as a non-root user. If `docker compose up` fails to open the database in a volume from an earlier checkout, run `docker compose down -v` once to recreate it.
+
 ## Running tests
 
 ```bash

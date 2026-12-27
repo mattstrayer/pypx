@@ -156,6 +156,12 @@ jobs:
         if: always()
         run: docker compose --profile prod down -v
 
+      # The stack above is docker-compose.yml. This starts deploy/docker-compose.prod.yml,
+      # the file the droplet runs, so a path that stopped being writable under
+      # read_only or cap_drop fails here instead of in production.
+      - name: Production compose hardening
+        run: scripts/prod-compose-smoke.sh
+
   trivy:
     name: trivy (${{ matrix.service }})
     needs: build

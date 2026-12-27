@@ -20,13 +20,25 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
+      # The host key comes from the DROPLET_HOST_KEY repository variable, never
+      # from ssh-keyscan at run time: a scan trusts whatever answers on the
+      # network path to the droplet. The variable holds the public key only
+      # (`ssh-keyscan -t ed25519 <droplet host>` without its first column).
       - name: Set up SSH
+        env:
+          HOST: ${{ secrets.DROPLET_HOST }}
+          HOST_KEY: ${{ vars.DROPLET_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.DROPLET_SSH_KEY }}
         run: |
+          KEYS=$(printf '%s\n' "$HOST_KEY" | sed '/^[[:space:]]*$/d')
+          if [ -z "$KEYS" ] || printf '%s\n' "$KEYS" | grep -Evq '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]+$'; then
+            echo "::error::Repository variable DROPLET_HOST_KEY is empty or not a list of '<key type> <base64 key>' lines."
+            exit 1
+          fi
           mkdir -p ~/.ssh
           install -m 600 /dev/null ~/.ssh/deploy_key
-          echo "${{ secrets.DROPLET_SSH_KEY }}" >> ~/.ssh/deploy_key
-          ssh-keyscan -H "${{ secrets.DROPLET_HOST }}" >> ~/.ssh/known_hosts
-          test -s ~/.ssh/known_hosts
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$KEYS" | awk '{ print ENVIRON["HOST"], $0 }' > ~/.ssh/known_hosts
 
       - name: Validate prefix input
         env:
@@ -44,7 +56,7 @@ jobs:
           HOST: ${{ secrets.DROPLET_HOST }}
           PREFIX: ${{ inputs.prefix }}
         run: |
-          SSH="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new root@$HOST"
+          SSH="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes root@$HOST"
 
           # Write a self-contained purge script to avoid quoting hell across
           # GitHub Actions → SSH → docker → sh layers.
@@ -62,7 +74,7 @@ jobs:
 
           # Copy script to droplet and run inside a temporary container. The image
           # is the one the API image is built on, pinned by digest.
-          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new /tmp/purge.sh root@$HOST:/tmp/purge.sh
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes /tmp/purge.sh root@$HOST:/tmp/purge.sh
           $SSH "docker run --rm -v pypx_api_data:/data -v /tmp/purge.sh:/purge.sh alpine:3.25@sha256:5cae533270ab7301a6d13ec3c452b0c9e5b5072dd042cd66a03b3d870b7ee0f1 sh /purge.sh '$PREFIX'"
 
           # The API answers from a memory tier that sits in front of this database,
