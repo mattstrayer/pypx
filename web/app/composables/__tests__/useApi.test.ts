@@ -59,11 +59,9 @@ describe("useApi", () => {
       await fetchDocs("httpx", { timeout: 2000 });
       await fetchDocs("httpx");
 
-      const [[, withTimeout], [, withoutTimeout]] = mockFetch.mock.calls as Array<
-        [string, { timeout?: number }]
-      >;
-      expect(withTimeout.timeout).toBe(2000);
-      expect(withoutTimeout.timeout).toBeUndefined();
+      const calls = mockFetch.mock.calls as Array<[string, { timeout?: number }]>;
+      expect(calls[0]![1].timeout).toBe(2000);
+      expect(calls[1]![1].timeout).toBeUndefined();
     });
   });
 

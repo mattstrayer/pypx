@@ -37,7 +37,7 @@ const {
 // to the browser. The extraction still finishes in the API, which does not cancel it with
 // the request. The client returns null: the browser loads the full docs below.
 const SSR_DOCS_TIMEOUT_MS = 2000;
-const { data: docsSummary } = useAsyncData(
+const { data: docsSummary } = await useAsyncData(
   () => `docs-summary-${name.value}`,
   async () => {
     if (!import.meta.server) return null;
@@ -50,8 +50,9 @@ const { data: docsSummary } = useAsyncData(
   { default: () => null },
 );
 
-// A page whose server HTML holds no docs is thin content. Keep it out of search until it does.
-useRobotsRule(computed(() => !!docsSummary.value));
+// A page whose server HTML holds no docs is thin content, so keep it out of search. The rule is
+// read once, which is why the summary is awaited above.
+if (!docsSummary.value) useRobotsRule(false);
 
 const unavailableDetail = computed(() => {
   switch (docs.value?.reason) {

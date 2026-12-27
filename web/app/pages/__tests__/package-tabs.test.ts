@@ -3,6 +3,7 @@
 // the Back button restores it.
 import { describe, it, expect, vi } from "vitest";
 import { mountSuspended, mockNuxtImport } from "@nuxt/test-utils/runtime";
+import type { DOMWrapper, VueWrapper } from "@vue/test-utils";
 import PackagePage from "../packages/[name].vue";
 import { packageFixture } from "./packageFixture";
 
@@ -27,10 +28,10 @@ mockNuxtImport("useApi", () => () => ({
 vi.stubGlobal("defineOgImage", () => undefined);
 vi.stubGlobal("useSchemaOrg", () => undefined);
 
-type Mounted = Awaited<ReturnType<typeof mountSuspended>>;
-
-function tabNamed(wrapper: Mounted, label: string) {
-  return wrapper.findAll('[role="tab"]').find((t) => t.text().startsWith(label));
+function tabNamed(wrapper: VueWrapper, label: string) {
+  return wrapper
+    .findAll('[role="tab"]')
+    .find((t: DOMWrapper<Element>) => t.text().startsWith(label));
 }
 
 async function mountAt(route: string) {
