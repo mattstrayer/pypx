@@ -13,6 +13,7 @@ import (
 
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/search"
 	"golang.org/x/time/rate"
 )
@@ -447,12 +448,23 @@ func (w *Worker) sweepLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			if err := w.SweepCache(ctx); err != nil {
-				log.Printf("%v", err)
-			}
+			w.sweepOnce(ctx)
 			timer.Reset(w.config.SweepEvery)
 		}
 	}
+}
+
+// sweepOnce runs one sweep through safego so that a panic in it ends only that
+// sweep: the loop survives for the next day's, and the API process is not lost.
+func (w *Worker) sweepOnce(ctx context.Context) {
+	done := make(chan struct{})
+	safego.Go("worker.cache-sweep", func() {
+		defer close(done)
+		if err := w.SweepCache(ctx); err != nil {
+			log.Printf("%v", err)
+		}
+	})
+	<-done
 }
 
 // Start runs a sync round at once, then another every IndexSyncEvery, in a

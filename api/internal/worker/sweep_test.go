@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/search"
 )
 
@@ -71,5 +73,47 @@ func TestStartSweepsTheCache(t *testing.T) {
 	}
 	if data, _, err := c.Get("pkg:requests", time.Hour); err != nil || data == nil {
 		t.Errorf("fresh package row after sweep = %q, %v; want kept", data, err)
+	}
+}
+
+// panickingSweeper panics on its first sweep and succeeds afterwards.
+type panickingSweeper struct{ calls atomic.Int32 }
+
+func (p *panickingSweeper) Sweep(context.Context, time.Time) (cache.SweepResult, error) {
+	if p.calls.Add(1) == 1 {
+		panic("sweep exploded")
+	}
+	return cache.SweepResult{}, nil
+}
+
+// TestSweepLoopSurvivesAPanic follows the AGENTS.md rule that goroutines start
+// with safego.Go: a panic in one sweep must be recovered and counted, and the
+// next scheduled sweep must still run, not take the API process down.
+func TestSweepLoopSurvivesAPanic(t *testing.T) {
+	sweeper := &panickingSweeper{}
+	w := New(pypi.NewClient(), nil, nil, Config{
+		CacheSweeper:    sweeper,
+		SweepEvery:      5 * time.Millisecond,
+		SweepFirstAfter: time.Millisecond,
+	})
+	before := safego.Panics()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.sweepLoop(ctx)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for sweeper.calls.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("sweeps run = %d after a panic in the first; want a second sweep within 10s", sweeper.calls.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if got := safego.Panics() - before; got != 1 {
+		t.Errorf("recovered panics = %d; want 1", got)
 	}
 }
