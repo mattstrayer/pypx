@@ -348,27 +348,48 @@ func TestEncodeDocs_MatchesMarshal(t *testing.T) {
 			Aliases:    []DocAlias{{Name: "g", Target: "pkg.f"}},
 		}
 	}
+	// Encoding releases the modules it was given, so each use builds its own.
 	for _, tc := range []struct {
 		name string
-		mods []DocModule
+		mods func() []DocModule
 		stub string
 	}{
-		{"none", []DocModule{}, ""},
-		{"one", []DocModule{module("a")}, ""},
-		{"many with stubs", []DocModule{module("a"), module("b"), module("c")}, "pkg-stubs"},
+		{"none", func() []DocModule { return []DocModule{} }, ""},
+		{"one", func() []DocModule { return []DocModule{module("a")} }, ""},
+		{"many with stubs", func() []DocModule { return []DocModule{module("a"), module("b"), module("c")} }, "pkg-stubs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp := DocsResponse{Package: "p<&>", Version: "1", Available: len(tc.mods) > 0, StubPackage: tc.stub, Modules: tc.mods}
-			want, err := json.Marshal(resp)
+			resp := func() DocsResponse {
+				mods := tc.mods()
+				return DocsResponse{Package: "p<&>", Version: "1", Available: len(mods) > 0, StubPackage: tc.stub, Modules: mods}
+			}
+			want, err := json.Marshal(resp())
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := encodeDocs(resp)
+			got, err := encodeDocs(resp())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(got, want) {
 				t.Errorf("encodeDocs:\n%s\njson.Marshal:\n%s", got, want)
+			}
+
+			// A worker writes the same bytes piece by piece, and announces their
+			// length first, so the length must be exact.
+			enc, err := newEncodedDocs(resp(), maxEncodedDocs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if enc.length != len(want) {
+				t.Errorf("announced length = %d, the bytes are %d", enc.length, len(want))
+			}
+			var streamed bytes.Buffer
+			if err := enc.writeTo(&streamed); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(streamed.Bytes(), want) {
+				t.Errorf("writeTo:\n%s\njson.Marshal:\n%s", streamed.Bytes(), want)
 			}
 		})
 	}

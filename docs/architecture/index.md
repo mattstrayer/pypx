@@ -29,5 +29,5 @@ User visits /packages/requests →
     changelog (GitHub Releases / CHANGELOG.md / GitLab)
     security (OSV CVEs)
     extras (type stubs, conda-forge)
-    docs (goopy in-process wheel extraction, cached indefinitely per version)
+    docs (goopy wheel extraction in a child process, cached indefinitely per version)
 ```

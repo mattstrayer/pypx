@@ -55,6 +55,12 @@ func clearMemoryOnSIGHUP(c *cache.MemoryCache) (stop func()) {
 }
 
 func main() {
+	// The server starts itself with this argument to extract one release in a child
+	// process. The child serves nothing and opens no database.
+	if len(os.Args) > 1 && os.Args[1] == handler.DocsWorkerCommand {
+		os.Exit(handler.RunDocsWorker(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
 	port := os.Getenv("API_PORT")
 	if port == "" {
 		port = "8080"
@@ -112,7 +118,11 @@ func main() {
 	condaClient := conda.NewClient()
 	extrasHandler := handler.NewExtrasHandler(pypiClient, condaClient, ghClient, pkgHandler, c)
 
-	docsHandler := handler.NewDocsHandler(pypiClient, c)
+	exe, err := os.Executable()
+	if err != nil {
+		log.Fatalf("find the server binary to start docs workers from: %v", err)
+	}
+	docsHandler := handler.NewDocsHandler(pypiClient, c, handler.WithExtractionWorker(exe))
 
 	searchIdx, err := search.NewIndex(sqlitePath + "-search")
 	if err != nil {
