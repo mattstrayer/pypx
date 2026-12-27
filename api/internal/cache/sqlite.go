@@ -24,12 +24,27 @@ type Cacher interface {
 // Cache is a SQLite-backed key/value cache with TTL-based freshness.
 type Cache struct {
 	db *sql.DB
+	// path is the database file, or empty for an in-memory database.
+	path string
+}
+
+// fileDSN is sqlitedsn.File with incremental auto-vacuum ahead of its pragmas.
+// The mode is fixed when a file's first table is created, and the journal_mode
+// pragma writes an empty file's header first, after which the mode no longer
+// takes; the driver runs the pragmas in the order given. A file: URI is returned
+// as it came, and its database is converted once by Sweep.
+func fileDSN(path string) string {
+	dsn := sqlitedsn.File(path)
+	if dsn == path {
+		return path
+	}
+	return strings.Replace(dsn, "?", "?_pragma=auto_vacuum(INCREMENTAL)&", 1)
 }
 
 // New opens (or creates) a SQLite database at dsn and initialises the cache
 // table. Use ":memory:" for an ephemeral in-process cache.
 func New(dsn string) (*Cache, error) {
-	db, err := sql.Open("sqlite", sqlitedsn.File(dsn))
+	db, err := sql.Open("sqlite", fileDSN(dsn))
 	if err != nil {
 		return nil, err
 	}
@@ -56,13 +71,39 @@ func New(dsn string) (*Cache, error) {
 		return nil, err
 	}
 
+	// created_at serves Sweep's age cut-off. accessed_at is set only for key
+	// families whose retention counts from the last read (see retention).
+	if err = migrate(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	// readiness holds the one row that CheckReady writes.
 	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS readiness (id INTEGER PRIMARY KEY, ticks INTEGER NOT NULL)`); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 
-	return &Cache{db: db}, nil
+	c := &Cache{db: db}
+	if dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
+		c.path = dsn
+	}
+	return c, nil
+}
+
+// migrate adds what newer code needs to a cache database made by older code.
+func migrate(db *sql.DB) error {
+	var hasAccessed int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('cache') WHERE name = 'accessed_at'`).Scan(&hasAccessed); err != nil {
+		return err
+	}
+	if hasAccessed == 0 {
+		if _, err := db.Exec(`ALTER TABLE cache ADD COLUMN accessed_at INTEGER`); err != nil {
+			return err
+		}
+	}
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_cache_created_at ON cache(created_at)`)
+	return err
 }
 
 // Set stores value under key with the current timestamp. Any existing entry for the same key is replaced.
@@ -136,6 +177,9 @@ func (c *Cache) getWithTime(key string, ttl time.Duration) (data []byte, fresh b
 		// A miss, so the caller builds the value again and replaces the row.
 		log.Printf("cache: ignoring unreadable row %s: %v", key, err)
 		return nil, false, time.Time{}, nil
+	}
+	if readTracked(key) {
+		c.touch(key)
 	}
 	t := time.Unix(tsUnix, 0)
 	age := time.Since(t)

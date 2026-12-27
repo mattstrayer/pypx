@@ -37,6 +37,18 @@ type Config struct {
 	// RetryAttempts is how many times a sync step runs in one round, the first
 	// run included.
 	RetryAttempts int
+	// CacheSweeper trims expired cache rows daily. Nil disables the sweep.
+	CacheSweeper CacheSweeper
+	// SweepEvery defaults to 24h and SweepFirstAfter to 10 minutes, which keeps
+	// the first sweep, and the one-time vacuum it may run, off the start-up
+	// path while the index and cache warm.
+	SweepEvery      time.Duration
+	SweepFirstAfter time.Duration
+}
+
+// CacheSweeper removes cache rows past their retention. *cache.Cache implements it.
+type CacheSweeper interface {
+	Sweep(ctx context.Context, now time.Time) (cache.SweepResult, error)
 }
 
 // Worker periodically syncs the PyPI Simple API index into the search index.
@@ -79,6 +91,12 @@ func New(pypiClient *pypi.Client, c cache.Cacher, idx *search.Index, cfg Config)
 	}
 	if cfg.RetryAttempts == 0 {
 		cfg.RetryAttempts = 5
+	}
+	if cfg.SweepEvery == 0 {
+		cfg.SweepEvery = 24 * time.Hour
+	}
+	if cfg.SweepFirstAfter == 0 {
+		cfg.SweepFirstAfter = 10 * time.Minute
 	}
 	return &Worker{
 		pypi:       pypiClient,
@@ -407,12 +425,48 @@ func (w *Worker) SyncTopSummaries(ctx context.Context, topN int) error {
 	return nil
 }
 
+// SweepCache runs one cache sweep and logs what it removed.
+func (w *Worker) SweepCache(ctx context.Context) error {
+	if w.config.CacheSweeper == nil {
+		return nil
+	}
+	res, err := w.config.CacheSweeper.Sweep(ctx, time.Now())
+	if err != nil {
+		return fmt.Errorf("worker: cache sweep: %w", err)
+	}
+	log.Printf("worker: cache sweep %s", res)
+	return nil
+}
+
+// sweepLoop sweeps once SweepFirstAfter has passed, then every SweepEvery.
+func (w *Worker) sweepLoop(ctx context.Context) {
+	timer := time.NewTimer(w.config.SweepFirstAfter)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			if err := w.SweepCache(ctx); err != nil {
+				log.Printf("%v", err)
+			}
+			timer.Reset(w.config.SweepEvery)
+		}
+	}
+}
+
 // Start runs a sync round at once, then another every IndexSyncEvery, in a
-// single goroutine so rounds never overlap. It returns immediately; use the
-// context to stop. Call Wait after cancelling the context to ensure all
-// in-flight DB writes complete.
+// single goroutine so rounds never overlap, and starts the daily cache sweep
+// in another. It returns immediately; use the context to stop. Call Wait after
+// cancelling the context to ensure all in-flight DB writes complete.
 func (w *Worker) Start(ctx context.Context) {
-	w.wg.Add(1)
+	w.wg.Add(2)
+
+	go func() {
+		defer w.wg.Done()
+		w.sweepLoop(ctx)
+	}()
+
 	go func() {
 		defer w.wg.Done()
 		w.runRound(ctx, "initial")

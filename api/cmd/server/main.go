@@ -133,7 +133,7 @@ func main() {
 	compareHandler := handler.NewCompareHandler(pkgHandler, pypiClient, osvClient, searchIdx)
 	diffHandler := handler.NewDiffHandler(pypiClient, c, docsHandler, changelogHandler, pkgHandler)
 
-	bgWorker := worker.New(pypiClient, c, searchIdx, worker.Config{})
+	bgWorker := worker.New(pypiClient, c, searchIdx, worker.Config{CacheSweeper: sqliteCache})
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	bgWorker.Start(workerCtx)
 
