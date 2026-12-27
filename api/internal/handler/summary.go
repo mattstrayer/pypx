@@ -44,7 +44,7 @@ func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	// Best-effort security: ignore errors, omit section if it fails.
 	var secInput *textfmt.SecurityInput
-	if vulns, err := h.osv.FetchVulns(r.Context(), name, ""); err == nil {
+	if vulns, err := h.osv.FetchVulns(r.Context(), name, pkg.Version); err == nil {
 		secInput = &textfmt.SecurityInput{Package: name, Vulns: vulns}
 	}
 

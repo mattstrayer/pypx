@@ -30,7 +30,7 @@ type ComparePackageInput struct {
 	ReleasesLast12Mo int
 	DepCount         int
 	Downloads30d     int64
-	VulnCount        int
+	VulnCount        *int
 	Typed            string // "yes" | "stubs" | "no"
 	RepoURL          string
 	DocURL           string
@@ -92,7 +92,11 @@ func FormatCompare(in *CompareInput) string {
 		if p.Downloads30d > 0 {
 			rows[9].values[i] = humanCount(p.Downloads30d)
 		}
-		rows[10].values[i] = fmt.Sprintf("%d", p.VulnCount)
+		if p.VulnCount != nil {
+			rows[10].values[i] = fmt.Sprintf("%d", *p.VulnCount)
+		} else {
+			rows[10].values[i] = "?"
+		}
 		rows[11].values[i] = p.Typed
 		rows[12].values[i] = p.RepoURL
 		rows[13].values[i] = p.DocURL

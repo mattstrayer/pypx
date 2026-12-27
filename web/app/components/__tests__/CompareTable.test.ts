@@ -60,4 +60,19 @@ describe("CompareTable", () => {
     // The docs row should render with a dash
     expect(wrapper.html()).toContain("Docs");
   });
+
+  // Regression: compare counted advisories for every release ever
+  // published, and showed 0 whenever the lookup failed.
+  it("labels the advisory row by version and shows the count", async () => {
+    const packages = [makePackage({ VulnCount: 2 })];
+    const wrapper = await mountSuspended(CompareTable, { props: { packages } });
+    expect(wrapper.text()).toContain("Advisories affecting version");
+    expect(wrapper.text()).toMatch(/Advisories affecting version\s*2/);
+  });
+
+  it("shows — rather than 0 when the advisory count is unknown", async () => {
+    const packages = [makePackage({ VulnCount: null })];
+    const wrapper = await mountSuspended(CompareTable, { props: { packages } });
+    expect(wrapper.text()).toMatch(/Advisories affecting version\s*—/);
+  });
 });

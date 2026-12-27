@@ -82,7 +82,7 @@ const condaUrl = computed(() => props.extras?.conda_forge?.url ?? null);
       rel="noopener noreferrer"
       class="inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-xs ring-1 transition-colors bg-red-50 text-red-700 ring-red-200 hover:bg-red-100 dark:bg-red-950 dark:text-red-300 dark:ring-red-800 dark:hover:bg-red-900"
     >
-      {{ vulnCount }} {{ vulnCount === 1 ? "CVE" : "CVEs" }}
+      {{ vulnCount }} {{ vulnCount === 1 ? "advisory" : "advisories" }} affecting v{{ pkg.version }}
     </a>
 
     <!-- Maintenance status badge -->

@@ -6,6 +6,7 @@ require (
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-chi/cors v1.2.2
+	github.com/pandatix/go-cvss v0.6.4
 	github.com/pypx/goopy v0.0.0
 	github.com/yuin/goldmark-highlighting/v3 v3.1.2
 	github.com/yuin/goldmark/v2 v2.2.0

@@ -91,7 +91,7 @@ func contains(s, sub string) bool {
 	return false
 }
 
-func TestMaxSeverityFromCVSS(t *testing.T) {
+func TestMaxSeverityLabels(t *testing.T) {
 	cases := []struct {
 		name    string
 		severity string
@@ -99,10 +99,8 @@ func TestMaxSeverityFromCVSS(t *testing.T) {
 	}{
 		{"plain HIGH", "HIGH", "HIGH"},
 		{"plain critical lower", "critical", "CRITICAL"},
-		{"cvss with C:H", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "HIGH"},
-		{"cvss with I:L only", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N", "MEDIUM"},
-		{"cvss with all N", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N", "LOW"},
 		{"unknown", "ZZZ", "UNKNOWN"},
+		{"unconverted vector is not guessed at", "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:P/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N", "UNKNOWN"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

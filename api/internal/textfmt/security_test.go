@@ -14,7 +14,7 @@ func TestFormatSecurity(t *testing.T) {
 		Package:   "httpx",
 		CheckedAt: "2026-05-06T12:00:00Z",
 		Vulns: []osv.VulnInfo{
-			{ID: "GHSA-aaaa-bbbb-cccc", Severity: "HIGH", AffectedRange: "<0.27.0", FixedIn: "0.27.0", Summary: "Cookie leak via Location header", URL: "https://github.com/advisories/GHSA-aaaa-bbbb-cccc"},
+			{ID: "GHSA-aaaa-bbbb-cccc", Severity: "HIGH", AffectedRange: "<0.27.0", FixedIn: []string{"0.27.0"}, Summary: "Cookie leak via Location header", URL: "https://github.com/advisories/GHSA-aaaa-bbbb-cccc"},
 			{ID: "PYSEC-2023-1234", Severity: "MEDIUM", AffectedRange: "<0.26.0", Summary: "ReDoS in URL parsing", URL: "https://osv.dev/PYSEC-2023-1234"},
 		},
 	}

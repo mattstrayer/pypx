@@ -221,7 +221,10 @@
             "type": "string"
           },
           "VulnCount": {
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1122,6 +1125,9 @@
           "package": {
             "type": "string"
           },
+          "version": {
+            "type": "string"
+          },
           "vulns": {
             "items": {
               "$ref": "#/components/schemas/VulnInfo"
@@ -1131,6 +1137,7 @@
         },
         "required": [
           "package",
+          "version",
           "vulns",
           "checked_at"
         ],
@@ -1206,10 +1213,19 @@
             "type": "string"
           },
           "fixed_in": {
-            "type": "string"
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "id": {
             "type": "string"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "severity": {
             "type": "string"
@@ -1223,6 +1239,7 @@
         },
         "required": [
           "id",
+          "ids",
           "summary",
           "severity",
           "affected_range",
@@ -2871,7 +2888,7 @@
     },
     "/api/packages/{name}/security": {
       "get": {
-        "description": "OSV advisories affecting the package. Sending `Accept: text/plain` returns the plain-text representation served at `/api/packages/{name}/security.txt` instead of JSON. Server-side timeout: 30s.",
+        "description": "OSV advisories affecting one version of the package. Records that describe the same issue under different ids are merged into one entry listing every id. Sending `Accept: text/plain` returns the plain-text representation served at `/api/packages/{name}/security.txt` instead of JSON. Server-side timeout: 30s.",
         "operationId": "getApiPackagesByNameSecurity",
         "parameters": [
           {
@@ -2884,7 +2901,7 @@
             }
           },
           {
-            "description": "Restrict advisories to this version. Defaults to the latest release.",
+            "description": "Version to check. Defaults to the latest release, including when the value is empty.",
             "in": "query",
             "name": "version",
             "required": false,
@@ -2970,7 +2987,7 @@
     },
     "/api/packages/{name}/security.txt": {
       "get": {
-        "description": "OSV advisories affecting the package. Plain-text representation of GET /api/packages/{name}/security. Requesting the JSON path with `Accept: text/plain` returns this same body. Server-side timeout: 30s.",
+        "description": "OSV advisories affecting one version of the package. Records that describe the same issue under different ids are merged into one entry listing every id. Plain-text representation of GET /api/packages/{name}/security. Requesting the JSON path with `Accept: text/plain` returns this same body. Server-side timeout: 30s.",
         "operationId": "getApiPackagesByNameSecurityTxt",
         "parameters": [
           {
@@ -2983,7 +3000,7 @@
             }
           },
           {
-            "description": "Restrict advisories to this version. Defaults to the latest release.",
+            "description": "Version to check. Defaults to the latest release, including when the value is empty.",
             "in": "query",
             "name": "version",
             "required": false,

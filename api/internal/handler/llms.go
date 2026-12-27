@@ -62,7 +62,7 @@ Each link below is a live example of the route named in the link text.
 
 - [/api/packages/{name}.txt](` + siteBase + `/api/packages/httpx.txt): Package metadata (key:value plus dependency list).
 - [/api/packages/{name}/changelog.txt](` + siteBase + `/api/packages/httpx/changelog.txt): Markdown changelog (one ## heading per version).
-- [/api/packages/{name}/security.txt](` + siteBase + `/api/packages/httpx/security.txt): Vulnerabilities; ?version=; vuln_count: 0 if clean.
+- [/api/packages/{name}/security.txt](` + siteBase + `/api/packages/httpx/security.txt): Advisories affecting one version; ?version= (default: latest release); vuln_count: 0 if clean.
 - [/api/packages/{name}/extras.txt](` + siteBase + `/api/packages/httpx/extras.txt): Type support, conda-forge availability, repo info.
 - [/api/packages/{name}/summary.txt](` + siteBase + `/api/packages/httpx/summary.txt): One-screen agent briefing (≤2KB).
 - [/api/search.txt?q=](` + siteBase + `/api/search.txt?q=http+client): TSV: name<TAB>downloads<TAB>summary; ?limit= (default 20, max 100).

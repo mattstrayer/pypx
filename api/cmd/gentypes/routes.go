@@ -142,12 +142,12 @@ var routes = []routeDef{
 	{
 		Path:        "/api/packages/{name}/security",
 		Summary:     "Known vulnerabilities",
-		Description: "OSV advisories affecting the package.",
+		Description: "OSV advisories affecting one version of the package. Records that describe the same issue under different ids are merged into one entry listing every id.",
 		Params: []paramDef{
 			nameParam,
 			{
 				Name: "version", In: "query", Type: "string",
-				Description: "Restrict advisories to this version. Defaults to the latest release.",
+				Description: "Version to check. Defaults to the latest release, including when the value is empty.",
 			},
 		},
 		ResponseRef: "SecurityResponse",

@@ -154,15 +154,17 @@ export interface ChangelogResponse {
 
 export interface VulnInfo {
   id: string;
+  ids: string[];
   summary: string;
   severity: string;
   affected_range: string;
-  fixed_in?: string;
+  fixed_in?: string[];
   url: string;
 }
 
 export interface SecurityResponse {
   package: string;
+  version: string;
   vulns: VulnInfo[];
   checked_at: string;
 }
@@ -282,7 +284,7 @@ export interface ComparePackageInput {
   ReleasesLast12Mo: number;
   DepCount: number;
   Downloads30d: number;
-  VulnCount: number;
+  VulnCount: number | null;
   Typed: string;
   RepoURL: string;
   DocURL: string;

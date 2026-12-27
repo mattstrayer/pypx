@@ -179,8 +179,9 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 	sg.Add(3)
 	safego.Go("compare.vulns", func() {
 		defer sg.Done()
-		if vulns, verr := h.osv.FetchVulns(ctx2, name, ""); verr == nil {
-			row.VulnCount = len(vulns)
+		if vulns, verr := h.osv.FetchVulns(ctx2, name, pkg.Version); verr == nil {
+			count := len(vulns)
+			row.VulnCount = &count
 		}
 	})
 	safego.Go("compare.downloads", func() {
