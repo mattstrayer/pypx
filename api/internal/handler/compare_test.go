@@ -382,9 +382,9 @@ func TestCompareHandler_CountsAdvisoriesForShownVersion(t *testing.T) {
 	}
 	var resp struct {
 		Packages []struct {
-			Name      string
-			VulnCount *int
-		}
+			Name      string `json:"name"`
+			VulnCount *int   `json:"vuln_count"`
+		} `json:"packages"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
