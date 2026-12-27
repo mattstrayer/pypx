@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/pypx/api/internal/changelog"
 	"github.com/pypx/api/internal/circuitbreaker"
 	"github.com/pypx/api/internal/gitlab"
 )
@@ -111,6 +113,39 @@ func TestGitLabClient_FetchRawFile(t *testing.T) {
 		t.Errorf("filename = %q, want CHANGELOG.md", filename)
 	}
 	_ = content
+}
+
+// Any package can name a GitLab project holding a huge changelog. A file over
+// the cap is refused, not truncated, and the client does not go on to fetch the
+// next candidate name.
+func TestGitLabClient_FetchRawFile_OversizedFileIsRefused(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		rawPath := r.URL.RawPath
+		if rawPath == "" {
+			rawPath = r.URL.Path
+		}
+		if rawPath == "/api/v4/projects/user%2Frepo/repository/files/CHANGELOG.md/raw" {
+			fmt.Fprint(w, strings.Repeat("x", changelog.MaxFileBytes+1))
+			return
+		}
+		fmt.Fprint(w, "## 1.0.0\nsmall")
+	}))
+	defer srv.Close()
+
+	c := gitlab.NewClient(gitlab.WithBaseURL(srv.URL))
+	content, filename, err := c.FetchRawFile(context.Background(), "user/repo", []string{"CHANGELOG.md", "CHANGES.md"})
+
+	if !errors.Is(err, changelog.ErrFileTooLarge) {
+		t.Fatalf("err = %v, want ErrFileTooLarge", err)
+	}
+	if content != "" || filename != "" {
+		t.Errorf("got content of %d bytes and filename %q, want none", len(content), filename)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("client made %d requests, want 1 (no fallback to CHANGES.md)", n)
+	}
 }
 
 func TestGitLabClient_FetchTags(t *testing.T) {

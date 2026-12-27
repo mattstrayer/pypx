@@ -11,6 +11,7 @@ The root `Makefile` is the source of truth for dev, test, lint and gentypes comm
 ## Rules not visible in the code
 
 - After changing a Go response struct, run `cd api && go run ./cmd/gentypes -out ../web/app/types/api.gen.ts` and commit the result. `web/app/types/api.gen.ts` is generated; never edit it by hand.
+- Start every goroutine in handler, cache and changelog code with `safego.Go`, never a bare `go func()`. chi's Recoverer protects only the request goroutine, so a panic anywhere else ends the whole API process; `safego.Go` recovers, logs and counts it.
 - Brand fonts must ship self-hosted (Geist), never from a third-party host. `make check-fonts` enforces this after a web build, and CI runs it in `web-build`.
 
 ## Patterns to Follow

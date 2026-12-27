@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"unicode"
 
 	"github.com/pypx/api/internal/safeurl"
 )
@@ -41,23 +42,29 @@ func headingLevel(ch byte) int {
 	}
 }
 
-// isUnderline returns true when underline is all the same non-space character
-// and at least as long as the text line above it.
-func isUnderline(underline, above string) bool {
-	u := strings.TrimRight(underline, "\n")
-	if len(u) < len(above) || len(u) == 0 {
-		return false
+// isAdornment reports whether ch may form a section underline. docutils accepts
+// any printable 7-bit ASCII character that is not alphanumeric.
+func isAdornment(ch byte) bool {
+	return ch > ' ' && ch < 0x7f &&
+		!(ch >= '0' && ch <= '9') && !(ch >= 'A' && ch <= 'Z') && !(ch >= 'a' && ch <= 'z')
+}
+
+// underlineChar returns the adornment character when underline is a run of one
+// adornment character at least as long as the text line above it. Trailing
+// whitespace is ignored, as docutils does; leading whitespace disqualifies the
+// line because an underline must start in column 0.
+func underlineChar(underline, above string) (byte, bool) {
+	u := strings.TrimRightFunc(underline, unicode.IsSpace)
+	if u == "" || len(u) < len(above) || !isAdornment(u[0]) {
+		return 0, false
 	}
 	ch := u[0]
-	if ch == ' ' || ch == '\t' {
-		return false
-	}
-	for _, c := range []byte(u) {
-		if c != ch {
-			return false
+	for i := 1; i < len(u); i++ {
+		if u[i] != ch {
+			return 0, false
 		}
 	}
-	return true
+	return ch, true
 }
 
 // applyInline processes inline RST markup and returns escaped HTML.
@@ -194,8 +201,9 @@ func collectIndentedBody(lines []string, start int) ([]string, int) {
 	for i < len(lines) {
 		line := lines[i]
 		if strings.TrimSpace(line) == "" {
-			// Peek ahead past blank lines to find the next non-blank line.
-			// If it's still indented, keep the blank line(s) in the body.
+			// Find the end of this run of blank lines once. If the next non-blank
+			// line is still indented, the whole run stays in the body. Rescanning
+			// the run from every blank line made this quadratic.
 			j := i + 1
 			for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
 				j++
@@ -203,8 +211,9 @@ func collectIndentedBody(lines []string, start int) ([]string, int) {
 			if j < len(lines) {
 				nextIndent := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
 				if nextIndent >= indent {
-					body = append(body, "")
-					i++
+					for ; i < j; i++ {
+						body = append(body, "")
+					}
 					continue
 				}
 			}
@@ -359,11 +368,13 @@ func renderDoc(src string) string {
 		}
 
 		// Heading: current line followed by underline.
-		if i+1 < len(lines) && isUnderline(lines[i+1], trimmed) {
-			level := headingLevel(strings.TrimSpace(lines[i+1])[0])
-			fmt.Fprintf(&out, "<h%d>%s</h%d>\n", level, inline(trimmed), level)
-			i += 2
-			continue
+		if i+1 < len(lines) {
+			if ch, ok := underlineChar(lines[i+1], trimmed); ok {
+				level := headingLevel(ch)
+				fmt.Fprintf(&out, "<h%d>%s</h%d>\n", level, inline(trimmed), level)
+				i += 2
+				continue
+			}
 		}
 
 		// Bullet list.
@@ -413,8 +424,10 @@ func renderDoc(src string) string {
 			if strings.HasPrefix(t, ".. ") {
 				break
 			}
-			if i+1 < len(lines) && isUnderline(lines[i+1], t) {
-				break
+			if i+1 < len(lines) {
+				if _, ok := underlineChar(lines[i+1], t); ok {
+					break
+				}
 			}
 			if strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ") {
 				break

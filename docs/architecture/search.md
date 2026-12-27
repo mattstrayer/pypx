@@ -49,6 +49,10 @@ FTS5 has special operators (`OR`, `AND`, `NOT`, `NEAR`, `"phrase"`) that can cau
 - Removes quote characters
 - Appends `*` for prefix matching (so "req" matches "requests")
 
+### Query limits
+
+The handler rejects a query over 100 bytes or 8 words with `400`. FTS5 runs every word of the query over the whole index, so a 7 KB query of one common word kept SQLite busy for seconds. The query runs with the request's context, so a client that disconnects, or the 30-second route timeout, stops SQLite instead of leaving the query running.
+
 ### Ranking
 
 Results are ranked by two criteria in priority order:

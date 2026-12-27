@@ -1,4 +1,4 @@
-name: goopy fuzz
+name: fuzz
 
 on:
   schedule:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: goopy-fuzz
+  group: fuzz
   cancel-in-progress: true
 
 permissions:
@@ -21,10 +21,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pkg: ./lexer
+          - module: goopy
+            pkg: ./lexer
             target: FuzzLex
-          - pkg: ./parser
+          - module: goopy
+            pkg: ./parser
             target: FuzzParse
+          # The API renders and parses text that any PyPI package author controls.
+          - module: api
+            pkg: ./internal/rst
+            target: FuzzRender
+          - module: api
+            pkg: ./internal/markdown
+            target: FuzzRenderSafe
+          - module: api
+            pkg: ./internal/changelog
+            target: FuzzParse
+          - module: api
+            pkg: ./internal/enrichment
+            target: FuzzParseDependencies
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,11 +47,11 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: goopy/go.mod
-          cache-dependency-path: goopy/go.sum
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
 
-      - name: Fuzz ${{ matrix.target }} (5m)
-        working-directory: goopy
+      - name: Fuzz ${{ matrix.module }} ${{ matrix.target }} (5m)
+        working-directory: ${{ matrix.module }}
         run: go test ${{ matrix.pkg }} -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime 5m
 
       # go test -fuzz writes crashers to <pkg>/testdata/fuzz/<FuzzName>/ in the
@@ -47,6 +62,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-crashers-${{ matrix.target }}
-          path: goopy/*/testdata/fuzz/**
+          name: fuzz-crashers-${{ matrix.module }}-${{ matrix.target }}
+          path: ${{ matrix.module }}/**/testdata/fuzz/**
           if-no-files-found: ignore

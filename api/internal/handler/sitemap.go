@@ -30,7 +30,7 @@ type sitemapResponse struct {
 // Popular handles GET /api/sitemap/popular — returns the top N packages by
 // download count (up to sitemapPopularLimit).
 func (h *SitemapHandler) Popular(w http.ResponseWriter, r *http.Request) {
-	entries, err := h.index.TopByDownloads(sitemapPopularLimit)
+	entries, err := h.index.TopByDownloads(r.Context(), sitemapPopularLimit)
 	if err != nil {
 		log.Printf("sitemap: TopByDownloads error: %v", err)
 		http.Error(w, "failed to fetch popular packages", http.StatusInternalServerError)

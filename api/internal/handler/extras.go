@@ -13,6 +13,7 @@ import (
 	"github.com/pypx/api/internal/conda"
 	gh "github.com/pypx/api/internal/github"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/textfmt"
 )
 
@@ -59,24 +60,27 @@ func (h *ExtrasHandler) fetchExtras(ctx context.Context, name string) (*ExtrasRe
 	}
 
 	// Fetch type support, conda info, and GitHub repo info in parallel.
+	//
+	// Each result starts as its own failure value, so a goroutine that panics
+	// reads as "no data" rather than as an empty success.
 	var (
-		typeSupport pypi.TypeSupport
+		typeSupport = pypi.TypeSupport{Status: "untyped"}
 		condaInfo   conda.CondaForgeInfo
-		condaErr    error
+		condaErr    = safego.ErrPanicked
 		repoInfo    *gh.RepoInfo
 		wg          sync.WaitGroup
 	)
 
 	wg.Add(3)
-	go func() {
+	safego.Go("extras.typeSupport", func() {
 		defer wg.Done()
 		typeSupport = pypi.CheckTypeSupport(ctx, h.pypi, name)
-	}()
-	go func() {
+	})
+	safego.Go("extras.conda", func() {
 		defer wg.Done()
 		condaInfo, condaErr = h.conda.FetchCondaInfo(ctx, name)
-	}()
-	go func() {
+	})
+	safego.Go("extras.repoInfo", func() {
 		defer wg.Done()
 		if pypiResp == nil || h.github == nil {
 			return
@@ -89,7 +93,7 @@ func (h *ExtrasHandler) fetchExtras(ctx context.Context, name string) (*ExtrasRe
 		if err == nil {
 			repoInfo = info
 		}
-	}()
+	})
 	wg.Wait()
 
 	// If not already typed via stubs, check for py.typed marker in the wheel.

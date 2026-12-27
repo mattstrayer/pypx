@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pypx/api/internal/cache"
+	"github.com/pypx/api/internal/safego"
 )
 
 // fakeCache is a minimal in-memory Cacher stub for unit testing.
@@ -131,5 +132,33 @@ func TestRefreshInBackground_FailedFetchDoesNotWrite(t *testing.T) {
 
 	if got := fc.sets.Load(); got != 0 {
 		t.Errorf("expected cache.Set to not be called on fetch error, got %d calls", got)
+	}
+}
+
+// A fetch that panics must not end the process: RefreshInBackground runs it in
+// a goroutine outside the request's Recoverer. The key must also be free
+// afterwards, so a later refresh for the same package still runs.
+func TestRefreshInBackground_RecoversFromFetchPanic(t *testing.T) {
+	const key = "pkg:panicky"
+	fc := newFakeCache()
+
+	cache.RefreshInBackground(fc, key, time.Hour, func() ([]byte, error) {
+		var s []string
+		return []byte(s[3]), nil // index out of range
+	})
+	safego.Wait()
+
+	if got := fc.sets.Load(); got != 0 {
+		t.Fatalf("a panicking fetch stored %d entries, want 0", got)
+	}
+
+	cache.RefreshInBackground(fc, key, time.Hour, func() ([]byte, error) {
+		return []byte(`{"ok":true}`), nil
+	})
+	safego.Wait()
+
+	got, _, _ := fc.Get(key, time.Hour)
+	if string(got) != `{"ok":true}` {
+		t.Errorf("refresh after a panic stored %q, want {\"ok\":true}", got)
 	}
 }

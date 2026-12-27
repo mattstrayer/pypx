@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
@@ -249,8 +250,51 @@ func (h *ChangelogHandler) FetchChangelogSliceForTest(ctx context.Context, name,
 	return h.fetchChangelogSlice(ctx, name, from, to)
 }
 
-// renderHTML renders Body markdown to BodyHTML for each entry in-place.
+// Limits on what one changelog response carries. Any package can name a
+// repository whose releases or changelog hold megabytes of text, and the
+// response is rendered to HTML, JSON-encoded and cached whole.
+const (
+	// maxChangelogEntries keeps the newest entries; sources return newest first.
+	maxChangelogEntries = 200
+	// maxEntryBodyBytes cuts one entry's body.
+	maxEntryBodyBytes = 32 << 10
+	// maxChangelogBodyBytes bounds the bodies of all entries together, so 200
+	// maximal entries cannot add up to 6 MiB of markdown to render.
+	maxChangelogBodyBytes = 2 << 20
+	// entryBodyTruncated ends a body that was cut at maxEntryBodyBytes.
+	entryBodyTruncated = "\n\n[truncated]"
+)
+
+// limitEntries applies the changelog limits: at most maxChangelogEntries
+// entries, each body cut to maxEntryBodyBytes, and entries dropped once their
+// bodies together pass maxChangelogBodyBytes.
+func limitEntries(entries []changelog.Entry) []changelog.Entry {
+	if len(entries) > maxChangelogEntries {
+		entries = entries[:maxChangelogEntries]
+	}
+	total := 0
+	for i := range entries {
+		body := entries[i].Body
+		if len(body) > maxEntryBodyBytes {
+			cut := maxEntryBodyBytes
+			for cut > 0 && !utf8.RuneStart(body[cut]) {
+				cut--
+			}
+			body = body[:cut] + entryBodyTruncated
+			entries[i].Body = body
+		}
+		total += len(body)
+		if total > maxChangelogBodyBytes {
+			return entries[:i]
+		}
+	}
+	return entries
+}
+
+// renderHTML limits the entries, then renders Body markdown to BodyHTML for
+// each in-place. Callers use the returned slice.
 func renderHTML(entries []changelog.Entry) []changelog.Entry {
+	entries = limitEntries(entries)
 	for i := range entries {
 		if entries[i].Body != "" {
 			html, err := markdown.RenderSafe(entries[i].Body)
