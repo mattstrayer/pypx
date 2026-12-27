@@ -146,6 +146,8 @@ The workflow copies `docker-compose.yml`, the Caddyfile and `release.sh` to `/op
 4. On success, saves the compose file and Caddyfile as `.applied/` and removes the api and web images of every release but the new and the previous one; a removal that fails only prints a warning.
 5. On any failure, restores the previous images (those in `.env`, or those the running containers were started from when `.env` has none), compose file and Caddyfile, waits for health, repeats the probe and exits non-zero. The workflow stops there, so `latest` and the GitHub release do not move. The log says `Rollback failed` when the previous release does not come back either.
 
+A release whose api converts data before it listens gets about two and a half minutes: the api health check ignores failures for its first 90 seconds, three more mark it unhealthy, and `release.sh` waits up to 180 seconds. With these settings a stand-in api that listened after 130 seconds deployed and one that listened after 170 seconds failed and was rolled back. A release that needs longer must raise `start_period` for the api in `deploy/docker-compose.prod.yml`, and `WAIT_TIMEOUT` with it. The cost is that an api that never listens is declared unhealthy about a minute later than it would be with a 10 second start period, so a failed deploy keeps the site down that much longer before the rollback starts.
+
 To roll back by hand, run `release.sh` in `/opt/pypx` with the images of an earlier release, whose `v<version>` tags stay in GHCR:
 
 ```bash
