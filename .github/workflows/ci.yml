@@ -172,9 +172,11 @@ jobs:
       - name: Format check
         working-directory: web
         run: pnpm run fmt:check
-      - name: Test
+      - name: Test with coverage
         working-directory: web
-        run: pnpm run test
+        # Reports coverage over every page, component and server route, tested or
+        # not. It sets no threshold: the number is a baseline to raise, not a gate.
+        run: pnpm run test:coverage
 
   web-build:
     name: Web build
@@ -201,6 +203,9 @@ jobs:
         run: pnpm run build
       - name: Verify brand fonts are bundled
         run: node scripts/check-fonts-bundled.mjs
+      - name: Test built app routes and response headers
+        working-directory: web
+        run: pnpm run test:e2e
 
   caddyfile:
     name: Caddyfile

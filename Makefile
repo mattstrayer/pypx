@@ -2,7 +2,7 @@
 # Web targets run pnpm through mise; override with `make PNPM=pnpm <target>`.
 PNPM ?= mise exec -- pnpm
 
-.PHONY: help install dev dev-api dev-web test test-api test-web test-goopy lint typecheck gentypes fmt
+.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-goopy lint typecheck gentypes fmt
 
 help: ## List available targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
@@ -29,6 +29,9 @@ test-goopy: ## goopy tests (-short skips the scheduled ecosystem suite)
 
 test-web: ## Web unit tests (vitest)
 	cd web && $(PNPM) run test
+
+test-web-built: ## Build the web app, then check its pages, headers and server routes
+	cd web && $(PNPM) run build && $(PNPM) run test:e2e
 
 lint: ## go vet (api, goopy) + oxlint (web)
 	cd api && go vet ./...
