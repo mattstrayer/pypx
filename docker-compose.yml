@@ -32,6 +32,9 @@ services:
     environment:
       - API_PORT=8080
       - SQLITE_PATH=/data/pypx.db
+      # Keeps the one-time VACUUM's temporary copy on the data volume, where its
+      # free space is checked (see deploy/docker-compose.prod.yml).
+      - SQLITE_TMPDIR=/data
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
       - GITLAB_TOKEN=${GITLAB_TOKEN:-}
     volumes:

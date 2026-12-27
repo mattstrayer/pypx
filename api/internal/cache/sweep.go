@@ -111,9 +111,11 @@ func (c *Cache) touch(key string) {
 // SQLite, so a row served only from memory ages out and is built again once.
 //
 // A database created before incremental auto-vacuum existed is rewritten once
-// with VACUUM, which blocks cache writes while it runs and needs free space on
-// the data volume of about twice the file size. Sweep skips that conversion
-// and reports the reason when the space is missing.
+// with VACUUM, which blocks cache writes while it runs. VACUUM builds a copy in
+// SQLite's temporary directory and then writes it back through the write-ahead
+// log, so it needs about twice the file size free on the data volume only when
+// SQLITE_TMPDIR names that volume, as the compose files set it. Sweep skips the
+// conversion and reports the reason when the space is missing.
 func (c *Cache) Sweep(ctx context.Context, now time.Time) (SweepResult, error) {
 	res := SweepResult{Deleted: map[string]int64{}}
 	res.BytesBefore = c.fileSize()

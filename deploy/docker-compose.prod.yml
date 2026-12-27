@@ -48,6 +48,10 @@ services:
     environment:
       - API_PORT=8080
       - SQLITE_PATH=/data/pypx.db
+      # The one-time VACUUM of an old cache file builds a copy of it in SQLite's
+      # temporary directory. On the data volume its size is checked first; in the
+      # container's /var/tmp or a memory-backed /tmp it would not be.
+      - SQLITE_TMPDIR=/data
       # Soft heap limit below the 512M container limit, so the GC works harder
       # before the kernel kills the process. SQLite allocates outside the Go heap
       # and this limit does not see it: about 50 MiB at rest and over 130 MiB while
