@@ -70,13 +70,13 @@ sequenceDiagram
     participant Source as Live Source
 
     Client->>Handler: GET /api/packages/requests/security
-    Handler->>Cache: Get("security:requests", ttl=24h)
+    Handler->>Cache: Get("security:v2:requests:2.32.3", ttl=24h)
     Cache-->>Handler: Stale value (fresh=false)
     Handler-->>Client: Stale value (immediate response)
     Note over Handler: One build per key
     Handler->>Source: Fetch fresh data
     Source-->>Handler: Fresh data
-    Handler->>Cache: Set("security:requests", fresh data)
+    Handler->>Cache: Set("security:v2:requests:2.32.3", fresh data)
     Note over Handler: Next request gets fresh data
 ```
 

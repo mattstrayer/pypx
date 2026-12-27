@@ -66,8 +66,18 @@ func (g *gatedCache) Get(key string, ttl time.Duration) ([]byte, bool, error) {
 
 const osvVuln = `{"vulns":[{"id":"GHSA-xxxx-yyyy-zzzz","summary":"Header injection","severity":[{"type":"CVSS_V3","score":"HIGH"}],"references":[{"url":"https://example.com/advisory"}]}]}`
 
-func securityRouter(osvURL string, c cache.Cacher) http.Handler {
-	h := handler.NewSecurityHandler(osv.NewClient(osv.WithBaseURL(osvURL)), c)
+// securityKey is the row the security handler keeps for requests 2.32.3, the
+// latest release of the package securityRouter's PyPI stand-in serves.
+const securityKey = "security:v2:requests:2.32.3"
+
+func securityRouter(t *testing.T, osvURL string, c cache.Cacher) http.Handler {
+	t.Helper()
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"info":{"name":"requests","version":"2.32.3"},"urls":[],"releases":{}}`)
+	}))
+	t.Cleanup(pypiSrv.Close)
+	pkg := handler.NewPackageHandler(pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL)), c)
+	h := handler.NewSecurityHandler(osv.NewClient(osv.WithBaseURL(osvURL)), c, pkg)
 	r := chi.NewRouter()
 	r.Get("/api/packages/{name}/security", h.Get)
 	return r
@@ -85,9 +95,9 @@ func TestSecurityGet_StaleRowIsServedThenRefreshedFromOSV(t *testing.T) {
 
 	c := handler.NewTTLCache()
 	old := `{"package":"requests","vulns":[],"checked_at":"2026-12-01T00:00:00Z"}`
-	c.Put("security:requests", []byte(old), 48*time.Hour)
+	c.Put(securityKey, []byte(old), 48*time.Hour)
 
-	rec := serve(securityRouter(osvSrv.URL, c), "/api/packages/requests/security")
+	rec := serve(securityRouter(t, osvSrv.URL, c), "/api/packages/requests/security")
 
 	if rec.Code != http.StatusOK || rec.Body.String() != old {
 		t.Fatalf("response = %d %q, want the stale row %q", rec.Code, rec.Body.String(), old)
@@ -96,7 +106,7 @@ func TestSecurityGet_StaleRowIsServedThenRefreshedFromOSV(t *testing.T) {
 		t.Errorf("Cache-Control = %q, want public, max-age=60", got)
 	}
 	eventually(t, "the refreshed row", func() bool {
-		return strings.Contains(string(c.Row("security:requests")), "GHSA-xxxx-yyyy-zzzz")
+		return strings.Contains(string(c.Row(securityKey)), "GHSA-xxxx-yyyy-zzzz")
 	})
 	if osvCalls.Load() != 1 {
 		t.Errorf("OSV calls = %d, want 1", osvCalls.Load())
@@ -115,8 +125,8 @@ func TestSecurityGet_ColdMissStampedeAsksOSVOnce(t *testing.T) {
 	defer osvSrv.Close()
 
 	const visitors = 20
-	c := newGatedCache(handler.NewTTLCache(), "security:requests", visitors)
-	r := securityRouter(osvSrv.URL, c)
+	c := newGatedCache(handler.NewTTLCache(), securityKey, visitors)
+	r := securityRouter(t, osvSrv.URL, c)
 
 	var wg sync.WaitGroup
 	codes := make([]int, visitors)
@@ -156,12 +166,12 @@ func TestSecurityGet_OSVFailureIsNotCached(t *testing.T) {
 	defer osvSrv.Close()
 
 	c := handler.NewTTLCache()
-	r := securityRouter(osvSrv.URL, c)
+	r := securityRouter(t, osvSrv.URL, c)
 
 	if rec := serve(r, "/api/packages/requests/security"); rec.Code != http.StatusBadGateway {
 		t.Fatalf("during the outage: status = %d, want 502", rec.Code)
 	}
-	if c.Wrote("security:requests") {
+	if c.Wrote(securityKey) {
 		t.Fatal("the failure was stored")
 	}
 
