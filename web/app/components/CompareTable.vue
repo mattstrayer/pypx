@@ -37,8 +37,10 @@ const rows = computed<Row[]>(() => [
     values: props.packages.map((p) => (p.Downloads30d ? formatDownloads(p.Downloads30d) : "—")),
   },
   {
-    label: "Vulns",
-    values: props.packages.map((p) => String(p.VulnCount ?? 0)),
+    label: "Advisories affecting version",
+    values: props.packages.map((p) =>
+      typeof p.VulnCount === "number" ? String(p.VulnCount) : "—",
+    ),
   },
   { label: "Typed", values: props.packages.map((p) => p.Typed || "—") },
 ]);

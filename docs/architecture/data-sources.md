@@ -94,8 +94,8 @@ graph LR
 ### OSV (Open Source Vulnerabilities)
 **URL:** `https://api.osv.dev/v1/query`  
 **Used by:** Security handler  
-**Provides:** CVE advisories, severity levels, affected version ranges, references  
-**Request:** POST with `{ package: { name, ecosystem: "PyPI" } }`  
+**Provides:** Security advisories (GHSA, PYSEC, CVE ids merged per issue), severity levels, affected version ranges, references  
+**Request:** POST with `{ package: { name, ecosystem: "PyPI" }, version }`. Always sent with the version being shown; without it OSV answers for every release ever published.  
 **Response:** `{ vulns: [{ id, summary, details, severity[], affected[{ versions[] }], references[] }] }`  
 **Rate limit:** None documented. pypx caches per-package results for 24 hours.  
 **Auth:** None

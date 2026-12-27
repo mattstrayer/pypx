@@ -77,7 +77,7 @@ func main() {
 	statsHandler := handler.NewStatsHandler(statsClient, c)
 
 	osvClient := osv.NewClient()
-	securityHandler := handler.NewSecurityHandler(osvClient, c)
+	securityHandler := handler.NewSecurityHandler(osvClient, c, pkgHandler)
 	summaryHandler := handler.NewSummaryHandler(pkgHandler, osvClient)
 
 	condaClient := conda.NewClient()

@@ -162,3 +162,37 @@ func TestSummaryHandlerInvalidName(t *testing.T) {
 		t.Error("expected non-200 for invalid package name")
 	}
 }
+
+// Regression: summary.txt counted every advisory ever filed for the
+// package instead of those affecting the version it describes.
+func TestSummaryHandlerCountsAdvisoriesForShownVersion(t *testing.T) {
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, mockHTTPXResponse)
+	}))
+	defer pypiSrv.Close()
+	osvClient, queries := newOSVQueries(t, osvOneAdvisory)
+
+	c, err := cache.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	pkgHandler := handler.NewPackageHandler(pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL)), cache.NewMemoryCache(c, 100))
+	h := handler.NewSummaryHandler(pkgHandler, osvClient)
+
+	r := chi.NewRouter()
+	r.Get("/api/packages/{name}/summary.txt", h.Get)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/packages/httpx/summary.txt", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+
+	if got, _ := queries.versionFor("httpx"); got != "0.27.0" {
+		t.Errorf("OSV queried for version %q, want 0.27.0 (the version the summary describes)", got)
+	}
+	if !strings.Contains(w.Body.String(), "max_severity: HIGH") {
+		t.Errorf("summary missing max_severity: HIGH:\n%s", w.Body.String())
+	}
+}

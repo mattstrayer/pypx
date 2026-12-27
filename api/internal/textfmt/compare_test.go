@@ -24,7 +24,7 @@ func fixtureCompareThree() *textfmt.CompareInput {
 				ReleasesLast12Mo: 3,
 				DepCount:         4,
 				Downloads30d:     653_000_000,
-				VulnCount:        2,
+				VulnCount:        ptrCount(2),
 				Typed:            "yes",
 				RepoURL:          "https://github.com/encode/httpx",
 				DocURL:           "https://www.python-httpx.org/",
@@ -41,7 +41,7 @@ func fixtureCompareThree() *textfmt.CompareInput {
 				ReleasesLast12Mo: 2,
 				DepCount:         4,
 				Downloads30d:     712_000_000,
-				VulnCount:        0,
+				VulnCount:        new(int),
 				Typed:            "stubs",
 				RepoURL:          "https://github.com/psf/requests",
 				DocURL:           "https://requests.readthedocs.io/",
@@ -58,7 +58,7 @@ func fixtureCompareThree() *textfmt.CompareInput {
 				ReleasesLast12Mo: 5,
 				DepCount:         5,
 				Downloads30d:     142_000_000,
-				VulnCount:        0,
+				VulnCount:        new(int),
 				Typed:            "yes",
 				RepoURL:          "https://github.com/aio-libs/aiohttp",
 				DocURL:           "https://docs.aiohttp.org/",
@@ -132,3 +132,5 @@ func TestFormatCompareTruncation(t *testing.T) {
 		t.Errorf("expected ellipsis in truncated output, got:\n%s", got)
 	}
 }
+
+func ptrCount(n int) *int { return &n }

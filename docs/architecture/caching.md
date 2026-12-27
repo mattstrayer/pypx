@@ -89,7 +89,7 @@ Endpoints that do **not** use stale-while-revalidate: changelog (7-day TTL is lo
 | `pkg:{name}` | `pkg:requests` | 1 hour |
 | `stats:{name}:{period}` | `stats:requests:4w` | 24 hours |
 | `changelog:{name}` | `changelog:requests` | 7 days |
-| `security:{name}` | `security:requests` | 24 hours |
+| `security:v2:{name}:{version}` | `security:v2:requests:2.32.3` | 24 hours |
 | `extras:{name}` | `extras:requests` | 24 hours |
 | `docs:{name}:{version}` | `docs:requests:2.31.0` | Indefinite (0 = no expiry) |
 | `docs-err:{name}:{version}` | `docs-err:requests:2.31.0` | 5 minutes |

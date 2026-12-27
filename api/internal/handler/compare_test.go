@@ -337,3 +337,102 @@ func TestCompareHandler_Get_DedupesAndPreservesOrder(t *testing.T) {
 		t.Errorf("expected 1 httpx in header, got: %q", headerLine)
 	}
 }
+
+// Regression: compare asked OSV about every release ever published, so
+// Django 6.1.4 showed 341 vulnerabilities and Flask 3.1.3 showed 10.
+func TestCompareHandler_CountsAdvisoriesForShownVersion(t *testing.T) {
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/httpx/"):
+			fmt.Fprint(w, `{"info":{"name":"httpx","version":"0.28.1","summary":"x"},"urls":[],"releases":{}}`)
+		case strings.Contains(r.URL.Path, "/requests/"):
+			fmt.Fprint(w, `{"info":{"name":"requests","version":"2.32.3","summary":"x"},"urls":[],"releases":{}}`)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer pypiSrv.Close()
+
+	osvClient, queries := newOSVQueries(t, osvOneAdvisory)
+
+	c, _ := cache.New(":memory:")
+	defer c.Close()
+	memCache := cache.NewMemoryCache(c, 100)
+	idx, _ := search.NewIndex(":memory:")
+	defer idx.Close()
+
+	pypiClient := pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL))
+	pkgHandler := handler.NewPackageHandler(pypiClient, memCache)
+	h := handler.NewCompareHandler(pkgHandler, pypiClient, osvClient, idx)
+
+	r := chi.NewRouter()
+	r.Get("/api/compare", h.GetJSON)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/compare?pkgs=httpx,requests", nil))
+	if w.Code != 200 {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	for name, want := range map[string]string{"httpx": "0.28.1", "requests": "2.32.3"} {
+		if got, _ := queries.versionFor(name); got != want {
+			t.Errorf("OSV queried %s for version %q, want %q", name, got, want)
+		}
+	}
+	var resp struct {
+		Packages []struct {
+			Name      string
+			VulnCount *int
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for _, p := range resp.Packages {
+		if p.VulnCount == nil || *p.VulnCount != 1 {
+			t.Errorf("%s VulnCount = %v, want 1", p.Name, p.VulnCount)
+		}
+	}
+}
+
+// When OSV cannot answer, compare must say it does not know rather than 0.
+func TestCompareHandler_UnknownAdvisoryCountIsNotZero(t *testing.T) {
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"info":{"name":"httpx","version":"0.28.1","summary":"x"},"urls":[],"releases":{}}`)
+	}))
+	defer pypiSrv.Close()
+	osvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer osvSrv.Close()
+
+	c, _ := cache.New(":memory:")
+	defer c.Close()
+	memCache := cache.NewMemoryCache(c, 100)
+	idx, _ := search.NewIndex(":memory:")
+	defer idx.Close()
+
+	pypiClient := pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL))
+	pkgHandler := handler.NewPackageHandler(pypiClient, memCache)
+	h := handler.NewCompareHandler(pkgHandler, pypiClient, osv.NewClient(osv.WithBaseURL(osvSrv.URL)), idx)
+
+	r := chi.NewRouter()
+	r.Get("/api/compare.txt", h.Get)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/compare.txt?pkgs=httpx", nil))
+	if w.Code != 200 {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var row string
+	for _, line := range strings.Split(w.Body.String(), "\n") {
+		if strings.Contains(line, "vuln_count") {
+			row = line
+		}
+	}
+	if !strings.Contains(row, "?") || strings.Contains(row, "0") {
+		t.Errorf("vuln_count row = %q, want a ? and no 0", row)
+	}
+}
