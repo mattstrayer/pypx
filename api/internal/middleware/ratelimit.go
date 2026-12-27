@@ -3,6 +3,7 @@ package middleware
 
 import (
 	"math"
+	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -140,36 +141,31 @@ func (rl *RateLimiter) allow(ip string) (bool, *rate.Limiter) {
 
 // extractIP returns the client IP for rate-limit bucketing.
 //
-// Precedence (matches the Cloudflare → Caddy → API deploy topology):
-//  0. X-Pypx-Visitor-IP, from the web server only — see forwardedVisitor.
-//  1. CF-Connecting-IP — set authoritatively by Cloudflare; a client cannot
-//     spoof it through Cloudflare because Cloudflare overwrites it.
-//  2. Rightmost X-Forwarded-For entry — appended by Caddy (the nearest
-//     trusted proxy), so it is the immediate TCP peer, not client-supplied.
-//     The LEFTMOST entry is fully client-controlled and must never be used:
-//     Caddy trusts Cloudflare (Caddyfile trusted_proxies) and both append
-//     to, rather than replace, a client-supplied XFF chain.
-//  3. RemoteAddr (port stripped) — direct connections in local dev.
+// Precedence:
+//  1. X-Pypx-Visitor-IP, from the web server only — see forwardedVisitor.
+//  2. X-Real-IP. In production Caddy is the only peer that can reach the API
+//     besides the web server (docker-compose.prod.yml exposes 8080 to the
+//     compose network only) and sets X-Real-IP from {client_ip}, which equals
+//     CF-Connecting-IP only when the TCP peer is inside Cloudflare's ranges
+//     and the peer's own address otherwise, so a client cannot choose its
+//     bucket.
+//  3. RemoteAddr (port stripped), for requests that carry neither, such as
+//     local development.
+//
+// Never read CF-Connecting-IP or X-Forwarded-For here: a client that reaches
+// the origin directly controls both. Anything that publishes the API port to
+// clients must set X-Real-IP itself or drop it.
 func extractIP(r *http.Request) string {
 	if ip, ok := forwardedVisitor(r); ok {
 		return ip
 	}
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
+	if ip, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil && ip.Zone() == "" {
+		return ip.Unmap().String()
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// Rightmost entry — appended by the nearest trusted proxy.
-		if idx := strings.LastIndexByte(xff, ','); idx != -1 {
-			return strings.TrimSpace(xff[idx+1:])
-		}
-		return strings.TrimSpace(xff)
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
 	}
-	// RemoteAddr is host:port
-	addr := r.RemoteAddr
-	if idx := strings.LastIndexByte(addr, ':'); idx != -1 {
-		return addr[:idx]
-	}
-	return addr
+	return r.RemoteAddr
 }
 
 // forwardedVisitor returns the visitor address the web server named in

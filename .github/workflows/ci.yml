@@ -229,6 +229,10 @@ jobs:
           docker run --rm -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      # The API rate-limits on the X-Real-IP this Caddyfile sets. Valid syntax
+      # does not show that a client cannot forge it.
+      - name: Client IP handling
+        run: scripts/check-caddy-client-ip.sh
 
   web-typecheck:
     name: Web typecheck

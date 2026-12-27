@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -96,90 +97,87 @@ func TestRateLimiter_TokenRefillOverTime(t *testing.T) {
 	}
 }
 
-func TestRateLimiter_XForwardedForExtraction(t *testing.T) {
-	// burst=1, rate=0.001 — one request allowed then blocked per IP.
-	// Extraction now uses the RIGHTMOST XFF entry (set by the nearest
-	// trusted proxy), so two requests with the SAME rightmost entry but
-	// DIFFERENT (attacker-controlled) leftmost entries must still land in
-	// the same bucket.
+// serve sends one request through handler and returns the status code.
+func serve(handler http.Handler, remoteAddr string, headers map[string]string) int {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = remoteAddr
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	return rr.Code
+}
+
+// A client that reaches the origin directly can send any CF-Connecting-IP or
+// X-Forwarded-For. The audit measured 400 x 200 and 0 x 429 for 400 requests
+// with a new CF-Connecting-IP each; both headers must now be ignored.
+func TestRateLimiter_ForgedClientHeadersDoNotChooseBucket(t *testing.T) {
 	limiter := middleware.NewRateLimiter(0.001, 1)
 	handler := limiter.Limit(okHandler)
 
-	// First request — leftmost entry is attacker-controlled, rightmost is
-	// the trusted proxy's appended peer IP.
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("X-Forwarded-For", "203.0.113.5, 10.0.0.1")
-	req.RemoteAddr = "10.0.0.1:1234" // proxy IP
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("first XFF request should succeed, got %d", rr.Code)
+	if got := serve(handler, "10.0.0.1:1234", nil); got != http.StatusOK {
+		t.Fatalf("first request should succeed, got %d", got)
 	}
-
-	// Second request — leftmost entry rotated (simulating a spoofing
-	// attacker), but rightmost entry is unchanged — should still be limited.
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("X-Forwarded-For", "198.51.100.9, 10.0.0.1")
-	req.RemoteAddr = "10.0.0.1:1235"
-	rr = httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-	if rr.Code != http.StatusTooManyRequests {
-		t.Errorf("second XFF request (rotated leftmost) should be limited, got %d", rr.Code)
+	for i, h := range []map[string]string{
+		{"CF-Connecting-IP": "203.0.113.7"},
+		{"CF-Connecting-IP": "203.0.113.8", "X-Forwarded-For": "9.9.9.9"},
+		{"X-Forwarded-For": "198.51.100.9, 10.0.0.1"},
+		{"X-Forwarded-For": "198.51.100.10"},
+	} {
+		if got := serve(handler, "10.0.0.1:"+strconv.Itoa(2000+i), h); got != http.StatusTooManyRequests {
+			t.Errorf("request %d with forged %v should share the peer's bucket and be limited, got %d", i, h, got)
+		}
 	}
 }
 
-func TestRateLimiter_SpoofedXFFDoesNotBypassLimit(t *testing.T) {
-	// burst=1, rate=0.001. A client behind Cloudflare cannot spoof
-	// CF-Connecting-IP, so bucketing on it must not be bypassable by
-	// rotating the client-controlled leftmost XFF entry (or RemoteAddr port).
+// Caddy sets X-Real-IP from {client_ip}; every visitor arrives from Caddy's one
+// address, so X-Real-IP alone must separate their buckets.
+func TestRateLimiter_XRealIPSelectsBucket(t *testing.T) {
 	limiter := middleware.NewRateLimiter(0.001, 1)
 	handler := limiter.Limit(okHandler)
+	caddy := "172.18.0.5:40000"
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("CF-Connecting-IP", "203.0.113.7")
-	req.Header.Set("X-Forwarded-For", "1.2.3.4")
-	req.RemoteAddr = "10.0.0.1:1234"
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("first request should succeed, got %d", rr.Code)
+	for _, ip := range []string{"203.0.113.7", "203.0.113.8", "2001:db8::1"} {
+		if got := serve(handler, caddy, map[string]string{"X-Real-IP": ip}); got != http.StatusOK {
+			t.Errorf("first request for %s should succeed, got %d", ip, got)
+		}
 	}
-
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("CF-Connecting-IP", "203.0.113.7")
-	req.Header.Set("X-Forwarded-For", "9.9.9.9") // rotated, attacker-controlled
-	req.RemoteAddr = "10.0.0.1:9999"             // rotated port too
-	rr = httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-	if rr.Code != http.StatusTooManyRequests {
-		t.Errorf("second request with rotated XFF/port should still be limited, got %d", rr.Code)
+	for _, ip := range []string{"203.0.113.7", "2001:db8::1"} {
+		if got := serve(handler, caddy, map[string]string{"X-Real-IP": ip}); got != http.StatusTooManyRequests {
+			t.Errorf("second request for %s should be limited, got %d", ip, got)
+		}
 	}
 }
 
-func TestRateLimiter_CFConnectingIPPreferred(t *testing.T) {
-	// burst=1, rate=0.001. Different CF-Connecting-IP values must get
-	// independent buckets even when X-Forwarded-For is identical.
+// A value that is not an address must not become a map key: the visitor map has
+// no size cap and Go accepts header values up to 1 MiB.
+func TestRateLimiter_InvalidXRealIPFallsBackToRemoteAddr(t *testing.T) {
 	limiter := middleware.NewRateLimiter(0.001, 1)
 	handler := limiter.Limit(okHandler)
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("CF-Connecting-IP", "203.0.113.7")
-	req.Header.Set("X-Forwarded-For", "8.8.8.8")
-	req.RemoteAddr = "10.0.0.1:1111"
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Errorf("request from CF-Connecting-IP 203.0.113.7 should succeed, got %d", rr.Code)
+	if got := serve(handler, "172.18.0.5:1000", nil); got != http.StatusOK {
+		t.Fatalf("first request should succeed, got %d", got)
 	}
+	for _, bad := range []string{"not-an-ip", "203.0.113.7:80", "fe80::1%eth0", strings.Repeat("a", 4096)} {
+		if got := serve(handler, "172.18.0.5:2000", map[string]string{"X-Real-IP": bad}); got != http.StatusTooManyRequests {
+			t.Errorf("X-Real-IP %.20q should fall back to RemoteAddr and be limited, got %d", bad, got)
+		}
+	}
+	if n := limiter.VisitorCount(); n != 1 {
+		t.Errorf("visitor count = %d, want 1: invalid X-Real-IP values must not create buckets", n)
+	}
+}
 
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("CF-Connecting-IP", "203.0.113.8")
-	req.Header.Set("X-Forwarded-For", "8.8.8.8")
-	req.RemoteAddr = "10.0.0.1:2222"
-	rr = httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Errorf("request from different CF-Connecting-IP 203.0.113.8 should succeed, got %d", rr.Code)
+func TestRateLimiter_IPv6RemoteAddrKeepsHostOnly(t *testing.T) {
+	limiter := middleware.NewRateLimiter(0.001, 1)
+	handler := limiter.Limit(okHandler)
+
+	if got := serve(handler, "[2001:db8::9]:1000", nil); got != http.StatusOK {
+		t.Fatalf("first request should succeed, got %d", got)
+	}
+	if got := serve(handler, "[2001:db8::9]:2000", nil); got != http.StatusTooManyRequests {
+		t.Errorf("same IPv6 host on another port should share a bucket, got %d", got)
 	}
 }
 
