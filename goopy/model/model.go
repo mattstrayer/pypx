@@ -41,8 +41,10 @@ type Stats struct {
 	// Modules is the number of modules extracted, including private ones.
 	Modules int
 	// FilesWithErrors is the number of files with at least one parse error.
+	// Package extraction does not parse a function body past its docstring, so
+	// errors inside one are not counted.
 	FilesWithErrors int
-	// Errors is the total number of parse errors.
+	// Errors is the total number of parse errors, counted as FilesWithErrors is.
 	Errors int
 	// PanickedModules is the number of extractions or merges that panicked. Each
 	// loses its module.

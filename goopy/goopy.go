@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -45,13 +46,18 @@ func ExtractModule(name string, src []byte) (*model.Module, []error) {
 // the parser stops where it is, so the module is partial and the errors say why. It
 // returns nil if ctx ended before the module got its turn to parse.
 func ExtractModuleContext(ctx context.Context, name string, src []byte) (*model.Module, []error) {
+	return extractModule(ctx, name, src, parser.Options{})
+}
+
+// extractModule is ExtractModuleContext with parser options.
+func extractModule(ctx context.Context, name string, src []byte, opts parser.Options) (*model.Module, []error) {
 	select {
 	case parseSlots <- struct{}{}:
 		defer func() { <-parseSlots }()
 	case <-ctx.Done():
 		return nil, []error{ctx.Err()}
 	}
-	p := parser.NewContext(ctx, src)
+	p := parser.NewContextWithOptions(ctx, src, opts)
 	mod := p.Parse()
 	e := extractor.New()
 	result := e.ExtractModule(name, mod)
@@ -233,20 +239,6 @@ func (w work) extract(ctx context.Context) (*model.Module, fileCounts) {
 	return merged, c
 }
 
-// sourcePath returns the path a file has in the import tree, as a .py file:
-// "foo-stubs/bar.pyi" is "foo/bar.py". Every rule for module names, test code and
-// private modules reads this form, so it holds for stubs too.
-func sourcePath(path string) string {
-	if !strings.HasSuffix(path, ".pyi") {
-		return path
-	}
-	path = strings.TrimSuffix(path, "i")
-	if first, rest, ok := strings.Cut(path, "/"); ok {
-		return strings.TrimSuffix(first, "-stubs") + "/" + rest
-	}
-	return path
-}
-
 // collectWork picks the files to extract, sorted by module name so output is stable
 // and a package root ("pkg") precedes its submodules ("pkg.sub"). Private modules
 // are collected so re-exports can reach them, but they are never published.
@@ -255,7 +247,7 @@ func collectWork(files map[string][]byte, topLevelPkgs []string) []work {
 		modName, path, raw string
 	}
 	var cands []candidate
-	testDirs := testFileDirs(files)
+	testDirs := wheel.TestDirs(maps.Keys(files))
 
 	// Files are grouped by package once. A wheel can name thousands of top-level
 	// packages, and a scan of every file for each would be that many passes.
@@ -264,7 +256,7 @@ func collectWork(files map[string][]byte, topLevelPkgs []string) []work {
 	atRoot := map[string][]entry{}   // by import path, for files outside any directory
 	rawDirs := map[string]struct{}{} // first directories of the paths as stored
 	for raw := range files {
-		path := sourcePath(raw)
+		path := wheel.SourcePath(raw)
 		if first, _, nested := strings.Cut(path, "/"); nested {
 			inDir[first] = append(inDir[first], entry{path, raw})
 		} else {
@@ -276,7 +268,7 @@ func collectWork(files map[string][]byte, topLevelPkgs []string) []work {
 	}
 	for _, pkgName := range topLevelPkgs {
 		for _, e := range inDir[pkgName] {
-			if !isTestModule(e.path, testDirs) {
+			if !wheel.IsTestModule(e.path, testDirs) {
 				cands = append(cands, candidate{pathToModuleName(e.path), e.path, e.raw})
 			}
 		}
@@ -1107,7 +1099,12 @@ func addCopy(m *model.Module, name string, d definition) {
 }
 
 // extractModuleFn is the extraction call used by extractSafely. Tests replace it.
-var extractModuleFn = ExtractModuleContext
+// A package's extraction reads a function body only for its docstring and, in
+// __init__, its "self.x" assignments, so it skips the rest. ExtractModule keeps
+// the whole body, which a caller may want for its parse errors.
+var extractModuleFn = func(ctx context.Context, name string, src []byte) (*model.Module, []error) {
+	return extractModule(ctx, name, src, parser.Options{SkipFunctionBodies: true})
+}
 
 // extractSafely extracts one module and returns nil if extraction panics. It also
 // returns the number of parse errors, which do not change the result, and whether
@@ -1134,7 +1131,7 @@ func safely(modName string, fn func() *model.Module) (mod *model.Module, panicke
 }
 
 func pathToModuleName(path string) string {
-	name := strings.TrimSuffix(sourcePath(path), ".py")
+	name := strings.TrimSuffix(wheel.SourcePath(path), ".py")
 	name = strings.TrimSuffix(name, "/__init__")
 	return strings.ReplaceAll(name, "/", ".")
 }
@@ -1185,56 +1182,6 @@ func extractWheel(ctx context.Context, fetcher wheel.Fetcher, name, version stri
 		pkg.Version = contents.Version
 	}
 	return pkg, nil
-}
-
-// testFileDirs returns the directories that directly contain a test_*.py or
-// *_test.py file, or a stub of that name.
-func testFileDirs(files map[string][]byte) map[string]bool {
-	dirs := map[string]bool{}
-	for path := range files {
-		path = sourcePath(path)
-		i := strings.LastIndex(path, "/")
-		if i < 0 {
-			continue
-		}
-		base := path[i+1:]
-		if strings.HasSuffix(base, ".py") && (strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "_test.py")) {
-			dirs[path[:i]] = true
-		}
-	}
-	return dirs
-}
-
-// isTestModule returns true for test code: a "tests" directory, a "test"
-// directory that holds test files (testDirs), or a file named test_*.py,
-// *_test.py, conftest.py, or tests.py. The first segment (the top-level
-// package) is exempt. "test.py" and "testing" stay public because they are
-// documented API (werkzeug.test, numpy.testing).
-func isTestModule(path string, testDirs map[string]bool) bool {
-	parts := strings.Split(path, "/")
-	for i, part := range parts {
-		if i == 0 {
-			continue
-		}
-		if i < len(parts)-1 {
-			if part == "tests" {
-				return true
-			}
-			// "test" is public API in some packages (django.test), so it
-			// counts as test code only when it directly holds test files.
-			if part == "test" && testDirs[strings.Join(parts[:i+1], "/")] {
-				return true
-			}
-			continue
-		}
-		switch {
-		case part == "tests.py", part == "conftest.py",
-			strings.HasPrefix(part, "test_") && strings.HasSuffix(part, ".py"),
-			strings.HasSuffix(part, "_test.py"):
-			return true
-		}
-	}
-	return false
 }
 
 // privateTopLevels returns the top-level packages whose code is private as a
