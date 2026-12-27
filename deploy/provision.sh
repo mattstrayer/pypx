@@ -32,8 +32,16 @@ echo \
 apt-get update
 apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 
+install -d -m 0755 /etc/docker
+if [ -e /etc/docker/daemon.json ]; then
+  echo "Configure log rotation in existing /etc/docker/daemon.json before continuing" >&2
+  exit 1
+fi
+cat > /etc/docker/daemon.json <<'JSON'
+{"log-driver":"json-file","log-opts":{"max-size":"50m","max-file":"3"}}
+JSON
 systemctl enable docker
-systemctl start docker
+systemctl restart docker
 
 # --- Firewall ---
 # Only Cloudflare may reach 80/443, so the WAF, the rate-limit rule and the edge
