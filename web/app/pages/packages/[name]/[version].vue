@@ -100,6 +100,12 @@ if (matchedVersion.value) {
         <p v-if="pkg?.summary" class="mt-2 text-muted">{{ pkg.summary }}</p>
       </div>
 
+      <YankedNotice
+        v-if="matchedVersion.yanked"
+        :reason="matchedVersion.yanked_reason"
+        class="mb-6"
+      />
+
       <!-- Install command -->
       <div class="mb-6">
         <InstallCommand :package-name="`${name}==${version}`" />

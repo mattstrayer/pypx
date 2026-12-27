@@ -155,6 +155,28 @@ type ReleaseFile struct {
 	Digests     struct {
 		SHA256 string `json:"sha256"`
 	} `json:"digests"`
+	// Yanked and YankedReason are PEP 592 fields. PyPI sends yanked_reason as
+	// null for a file that is not yanked.
+	Yanked       bool   `json:"yanked"`
+	YankedReason string `json:"yanked_reason"`
+}
+
+// YankStatus reports whether a release is yanked and why. PEP 592 yanks files,
+// not releases, so a release counts as yanked only when every one of its files
+// is; the reason comes from the first yanked file that gives one.
+func YankStatus(files []ReleaseFile) (yanked bool, reason string) {
+	if len(files) == 0 {
+		return false, ""
+	}
+	for _, f := range files {
+		if !f.Yanked {
+			return false, ""
+		}
+		if reason == "" {
+			reason = strings.TrimSpace(f.YankedReason)
+		}
+	}
+	return true, reason
 }
 
 // PyPIResponse is the top-level response from the PyPI JSON API.

@@ -91,6 +91,8 @@ export interface VersionInfo {
   module_format: string;
   upload_time: string;
   files: FileInfo[];
+  yanked?: boolean;
+  yanked_reason?: string;
 }
 
 export interface DateRange {

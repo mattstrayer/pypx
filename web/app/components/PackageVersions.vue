@@ -156,6 +156,13 @@ function toggleVersion(version: string) {
                 >
                   {{ v.version }}
                 </NuxtLink>
+                <span
+                  v-if="v.yanked"
+                  data-testid="yanked-tag"
+                  :title="v.yanked_reason || 'Yanked from PyPI'"
+                  class="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950 dark:text-amber-400 dark:ring-amber-800"
+                  >yanked</span
+                >
               </div>
             </td>
             <td class="py-3 pr-6 text-muted">{{ formatDate(v.upload_time) }}</td>

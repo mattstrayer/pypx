@@ -1202,6 +1202,12 @@
           },
           "version": {
             "type": "string"
+          },
+          "yanked": {
+            "type": "boolean"
+          },
+          "yanked_reason": {
+            "type": "string"
           }
         },
         "required": [

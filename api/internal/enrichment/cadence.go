@@ -24,11 +24,16 @@ type QuarterCount struct {
 }
 
 // ComputeReleaseCadence derives release frequency from all version files.
-// Versions with no parseable upload_time are silently skipped.
+// Versions with no parseable upload_time are silently skipped, and so are
+// yanked releases: a release PyPI withdrew is not a release people can use,
+// and its upload date must not be reported as the last release.
 func ComputeReleaseCadence(releases map[string][]pypi.ReleaseFile) ReleaseCadence {
 	// Collect one timestamp per version (first parseable file wins).
 	var times []time.Time
 	for _, files := range releases {
+		if yanked, _ := pypi.YankStatus(files); yanked {
+			continue
+		}
 		for _, f := range files {
 			if f.UploadTime == "" {
 				continue

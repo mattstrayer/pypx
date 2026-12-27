@@ -45,8 +45,8 @@ graph TD
 |---|---|---|---|
 | `GET /api/health` | `handler.Health` | — | Always 200 OK |
 | `GET /api/packages/{name}` | `PackageHandler.Get` | 1 hour | Core enriched metadata |
-| `GET /api/packages/{name}/versions` | `PackageHandler.GetVersions` | 1 hour | All releases with file lists |
-| `GET /api/packages/{name}/dependencies` | `PackageHandler.GetDependencies` | 1 hour | Parsed PEP 508 requires_dist |
+| `GET /api/packages/{name}/versions` | `PackageHandler.GetVersions` | 1 hour | All releases with file lists; a release whose files are all yanked carries `yanked` and `yanked_reason` |
+| `GET /api/packages/{name}/dependencies` | `PackageHandler.GetDependencies` | 1 hour | Parsed PEP 508 requires_dist; each entry keeps its environment marker, and extras are grouped by their PEP 685 normalized name |
 | `GET /api/packages/{name}/stats` | `StatsHandler.Get` | 24 hours | Aggregated download trends |
 | `GET /api/packages/{name}/changelog` | `ChangelogHandler.Get` | 7 days | Rendered markdown/HTML |
 | `GET /api/packages/{name}/security` | `SecurityHandler.Get` | 24 hours | OSV vulnerability advisories |

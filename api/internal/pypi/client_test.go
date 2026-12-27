@@ -302,3 +302,24 @@ func TestPackageInfo_KeepsSafeHomePageAndOtherFields(t *testing.T) {
 		t.Errorf("ProjectURLs = %v, want nil", got.ProjectURLs)
 	}
 }
+
+// PEP 592 yanks files; a release is yanked only when all of its files are.
+func TestYankStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		files      []ReleaseFile
+		wantYanked bool
+		wantReason string
+	}{
+		{"no files", nil, false, ""},
+		{"live", []ReleaseFile{{}, {}}, false, ""},
+		{"all yanked, reason trimmed", []ReleaseFile{{Yanked: true, YankedReason: "Yanked due to conflicts with CVE-2024-35195 mitigation "}, {Yanked: true}}, true, "Yanked due to conflicts with CVE-2024-35195 mitigation"},
+		{"reason from a later file", []ReleaseFile{{Yanked: true}, {Yanked: true, YankedReason: "bad build"}}, true, "bad build"},
+		{"one live file", []ReleaseFile{{Yanked: true, YankedReason: "bad build"}, {}}, false, ""},
+	} {
+		yanked, reason := YankStatus(tc.files)
+		if yanked != tc.wantYanked || reason != tc.wantReason {
+			t.Errorf("%s: YankStatus = (%v, %q), want (%v, %q)", tc.name, yanked, reason, tc.wantYanked, tc.wantReason)
+		}
+	}
+}

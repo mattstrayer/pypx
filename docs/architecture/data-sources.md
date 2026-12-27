@@ -25,7 +25,7 @@ graph LR
 **Used by:** Package handler, changelog handler, extras handler, docs handler  
 **Provides:**
 - `info` — name, version, summary, description, license, classifiers, requires_python, requires_dist, homepage, project URLs
-- `releases` — all published versions with file lists (filename, size, upload_time, digests)
+- `releases` — all published versions with file lists (filename, size, upload_time, digests, yanked, yanked_reason)
 - `urls` — latest version's distribution files
 
 **Rate limit:** None documented. pypx caches responses for 1 hour to be a good citizen.  
