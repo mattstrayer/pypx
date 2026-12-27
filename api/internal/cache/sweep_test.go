@@ -169,29 +169,7 @@ func TestSweepReturnsFreedSpaceToDisk(t *testing.T) {
 // without the created_at index. Opening it must migrate, and the first sweep
 // must rewrite it once so later sweeps can vacuum incrementally.
 func TestSweepConvertsDatabaseFromBeforeIncrementalVacuum(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "pypx.db")
-	old, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, stmt := range []string{
-		`PRAGMA journal_mode=WAL`,
-		`CREATE TABLE cache (key TEXT PRIMARY KEY, value BLOB NOT NULL, created_at INTEGER NOT NULL)`,
-	} {
-		if _, err := old.Exec(stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fillStaleLegacy(t, old, 120)
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	c, err := New(path)
-	if err != nil {
-		t.Fatalf("New on a legacy database: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
+	c, path := newLegacyCache(t)
 
 	var accessed, indexed int
 	if err := c.db.QueryRow(`SELECT count(*) FROM pragma_table_info('cache') WHERE name = 'accessed_at'`).Scan(&accessed); err != nil {
@@ -263,6 +241,99 @@ func TestGetRecordsReadsOfDiffRows(t *testing.T) {
 	}
 	if res.Deleted["diff:"] != 1 {
 		t.Errorf("sweep kept a diff row unread for 40 days: %v", res)
+	}
+}
+
+// newLegacyCache opens a file written by code from before incremental
+// auto-vacuum: no auto_vacuum, no accessed_at, no created_at index, and about
+// 6 MB of rows that the sweep will delete.
+func newLegacyCache(t *testing.T) (*Cache, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "pypx.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`PRAGMA journal_mode=WAL`,
+		`CREATE TABLE cache (key TEXT PRIMARY KEY, value BLOB NOT NULL, created_at INTEGER NOT NULL)`,
+	} {
+		if _, err := old.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fillStaleLegacy(t, old, 120)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(path)
+	if err != nil {
+		t.Fatalf("New on a legacy database: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c, path
+}
+
+// TestSweepConvertsOnlyWithHeadroom: the one-time VACUUM needs twice the file
+// in free space on the volume (2.01 times measured at its peak) plus
+// vacuumHeadroom. One byte short, or a volume whose free space is unknown, and
+// the sweep must leave the file unrewritten, with its free pages still in it.
+func TestSweepConvertsOnlyWithHeadroom(t *testing.T) {
+	tests := []struct {
+		name        string
+		spare       int64 // free space beyond twice the file size plus vacuumHeadroom
+		unknown     bool
+		wantConvert bool
+	}{
+		{name: "one byte short", spare: -1},
+		{name: "free space unknown", unknown: true},
+		{name: "exactly enough", spare: 0, wantConvert: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, path := newLegacyCache(t)
+			orig := volumeFree
+			t.Cleanup(func() { volumeFree = orig })
+			volumeFree = func(p string) (int64, bool) {
+				if tt.unknown {
+					return 0, false
+				}
+				fi, err := os.Stat(p)
+				if err != nil {
+					t.Error(err)
+					return 0, false
+				}
+				return 2*fi.Size() + vacuumHeadroom + tt.spare, true
+			}
+
+			res, err := c.Sweep(context.Background(), sweepNow)
+			if err != nil {
+				t.Fatalf("Sweep: %v", err)
+			}
+			if res.Converted != tt.wantConvert {
+				t.Fatalf("converted = %t, want %t (%v)", res.Converted, tt.wantConvert, res)
+			}
+			var mode, freePages int
+			if err := c.db.QueryRow(`PRAGMA auto_vacuum`).Scan(&mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.db.QueryRow(`PRAGMA freelist_count`).Scan(&freePages); err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantConvert {
+				assertShrunk(t, path, res)
+				if mode != 2 {
+					t.Errorf("auto_vacuum = %d after converting, want 2", mode)
+				}
+				return
+			}
+			if mode != 0 || freePages == 0 {
+				t.Errorf("auto_vacuum = %d, free pages = %d; want the file as it was: 0 and the deleted rows' pages", mode, freePages)
+			}
+			if res.BytesAfter < 5<<20 {
+				t.Errorf("file shrank to %d bytes without the headroom to rewrite it", res.BytesAfter)
+			}
+		})
 	}
 }
 

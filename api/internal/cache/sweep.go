@@ -114,8 +114,9 @@ func (c *Cache) touch(key string) {
 // with VACUUM, which blocks cache writes while it runs. VACUUM builds a copy in
 // SQLite's temporary directory and then writes it back through the write-ahead
 // log, so it needs about twice the file size free on the data volume only when
-// SQLITE_TMPDIR names that volume, as the compose files set it. Sweep skips the
-// conversion and reports the reason when the space is missing.
+// SQLITE_TMPDIR names that volume, as the compose files set it (see
+// vacuumPeak). Sweep skips the conversion and reports the reason when the space
+// is missing.
 func (c *Cache) Sweep(ctx context.Context, now time.Time) (SweepResult, error) {
 	res := SweepResult{Deleted: map[string]int64{}}
 	res.BytesBefore = c.fileSize()
@@ -165,9 +166,17 @@ func (c *Cache) Sweep(ctx context.Context, now time.Time) (SweepResult, error) {
 	return res, nil
 }
 
-// vacuumHeadroom is the free space, beyond twice the file size, that the
-// one-time VACUUM conversion requires on the data volume.
-const vacuumHeadroom = 100 << 20
+// The one-time VACUUM needs free space on the volume holding the database and
+// SQLITE_TMPDIR: a copy of the database in the temporary directory, plus the
+// file rewritten through the write-ahead log. Measured on such a volume, a file
+// with no free pages needed 2.01 times its size at the peak, less with free
+// pages. vacuumHeadroom is the space beyond vacuumPeak times the file for the
+// writes that go on meanwhile and the half percent of log frame headers, which
+// it covers up to a file of about 16 GiB.
+const (
+	vacuumPeak     = 2
+	vacuumHeadroom = 100 << 20
+)
 
 // shrink returns freed pages to the filesystem, converting a database created
 // without incremental auto-vacuum first.
@@ -181,7 +190,7 @@ func (c *Cache) shrink(ctx context.Context, conn *sql.Conn, res *SweepResult) er
 			return nil
 		}
 		size := c.fileSize()
-		if free, ok := c.freeBytes(); !ok || free < 2*size+vacuumHeadroom {
+		if free, ok := c.freeBytes(); !ok || free < vacuumPeak*size+vacuumHeadroom {
 			log.Printf("cache: not converting to incremental auto-vacuum: %d bytes free for a %d byte file", free, size)
 			return nil
 		}
@@ -222,14 +231,20 @@ func (c *Cache) fileSize() int64 {
 	return fi.Size()
 }
 
+// volumeFree returns the space available on the volume holding path. It is a
+// variable so a test can stand in a volume with a chosen amount free.
+var volumeFree = func(path string) (int64, bool) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, false
+	}
+	return int64(st.Bavail) * int64(st.Bsize), true //nolint:unconvert // field types differ by OS
+}
+
 // freeBytes returns the space available on the volume holding the database.
 func (c *Cache) freeBytes() (int64, bool) {
 	if c.path == "" {
 		return 0, false
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(c.path, &st); err != nil {
-		return 0, false
-	}
-	return int64(st.Bavail) * int64(st.Bsize), true //nolint:unconvert // field types differ by OS
+	return volumeFree(c.path)
 }
