@@ -380,6 +380,47 @@ func TestDocsIsolation_BudgetIsHeldWhileTheWorkerRuns(t *testing.T) {
 	}
 }
 
+// Source: the audit's finding that extraction in the API process outlived its work
+// timeout: a hostile release held the whole budget for 13 s past a 2 s timeout, and
+// unrelated packages failed meanwhile. A worker is killed at the timeout, so the
+// budget it held is free at once.
+func TestDocsIsolation_HostileReleaseDoesNotHoldTheBudgetPastTheTimeout(t *testing.T) {
+	h, _, _ := isolatedHandler(t)
+	const timeout = 2 * time.Second
+	h.workTimeout = timeout
+	h.weigh = func(_ context.Context, name, _ string) (int64, error) {
+		if name == "hang" {
+			return extractionBudget, nil
+		}
+		return minExtractionCost, nil
+	}
+
+	hostile := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, _, err := h.docsAtVersion(t.Context(), "hang", t.TempDir()+"/pid", true)
+		hostile <- err
+	}()
+	for h.budget.TryAcquire(minExtractionCost) {
+		h.budget.Release(minExtractionCost)
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("the hostile release never took the budget")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// The unrelated request arrives while the hostile one holds the budget, and
+	// has its own timeout: it can only succeed if the hostile worker is gone
+	// before that ends.
+	time.Sleep(timeout / 2)
+	if _, _, err := h.docsAtVersion(t.Context(), "fine", "1.0", true); err != nil {
+		t.Fatalf("an unrelated release failed behind the hostile one: %v", err)
+	}
+	if err := <-hostile; !errors.Is(err, ErrDocsExtractionFailed) {
+		t.Errorf("hostile release: err = %v, want ErrDocsExtractionFailed", err)
+	}
+}
+
 func TestWorkerEnv_KeepsOnlyWhatReachesPyPI(t *testing.T) {
 	environ := []string{
 		"PATH=/usr/local/bin:/usr/bin",
