@@ -17,7 +17,7 @@ import (
 	"github.com/pypx/api/internal/pypi"
 )
 
-// PYPX-18 audit, P12: PEP 792 project status is only in the Simple API. The
+// Regression: PEP 792 project status is only in the Simple API. The
 // indexes served here are recorded: typed-ast is archived, livetech-utils is
 // quarantined and its JSON API page is 404, requests is active.
 func TestExtrasHandler_ReportsPEP792ProjectStatus(t *testing.T) {

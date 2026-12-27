@@ -2,7 +2,7 @@ package enrichment
 
 import "testing"
 
-// The audit requires PEP 440 version ordering, including prereleases and epochs.
+// Versions order by PEP 440, including prereleases, post-releases and epochs.
 func TestComparePEP440(t *testing.T) {
 	ordered := []string{"1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0b1", "1.0rc1", "1.0", "1.0+abc", "1.0+1", "1.0.post1.dev1", "1.0.post1", "1!1.0"}
 	for i := range ordered {

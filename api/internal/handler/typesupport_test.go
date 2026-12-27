@@ -14,7 +14,7 @@ import (
 	"github.com/pypx/api/internal/pypi"
 )
 
-// PYPX-18 audit, P12: compare gives the wheel lookup a short deadline, and a
+// Regression: compare gives the wheel lookup a short deadline, and a
 // lookup cut short by it is not evidence the wheel lacks py.typed. Flask 3.0.3
 // ships flask/py.typed; a "no marker" verdict cached for it would stick for
 // that release forever.

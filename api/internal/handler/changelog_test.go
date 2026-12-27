@@ -466,8 +466,8 @@ func TestChangelogHandler_fetchChangelogSlice(t *testing.T) {
 }
 
 // A diff from a release candidate must include the final release's notes and
-// stop before the next candidate (PYPX-18 audit, P12: the old comparator
-// treated 2.0.0rc1, 2.0.0 and 2.0.0rc2 as equal).
+// stop before the next candidate; the old comparator treated 2.0.0rc1, 2.0.0
+// and 2.0.0rc2 as equal.
 func TestChangelogHandler_fetchChangelogSlice_PreReleaseBounds(t *testing.T) {
 	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

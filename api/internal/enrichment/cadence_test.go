@@ -54,7 +54,7 @@ func TestComputeReleaseCadenceSingleRelease(t *testing.T) {
 	}
 }
 
-// PYPX-18 audit, P12: requests 2.32.0 and 2.32.1 were yanked, and their upload
+// Regression: requests 2.32.0 and 2.32.1 were yanked, and their upload
 // dates still counted as releases and as the last release.
 func TestComputeReleaseCadenceSkipsYankedReleases(t *testing.T) {
 	yanked := func(at string) []pypi.ReleaseFile {

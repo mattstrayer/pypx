@@ -212,7 +212,7 @@ func depNames(deps []Dependency) []string {
 	return out
 }
 
-// PYPX-18 audit, P12: requests 2.31.0 writes its extras with single quotes,
+// Regression: requests 2.31.0 writes its extras with single quotes,
 // which the old double-quote regex missed, so PySocks and chardet showed as
 // required.
 func TestParseDependencies_SingleQuotedExtrasAndPEP685Names(t *testing.T) {
@@ -239,7 +239,7 @@ func TestParseDependencies_SingleQuotedExtrasAndPEP685Names(t *testing.T) {
 	}
 }
 
-// PYPX-18 audit, P12: pandas listed numpy and tzdata twice and tqdm showed
+// Regression: pandas listed numpy and tzdata twice and tqdm showed
 // colorama as required everywhere, with no hint that each is conditional.
 func TestParseDependencies_KeepsEnvironmentMarkers(t *testing.T) {
 	pandas := ParseDependencies(loadRequiresDist(t, "pandas"))
@@ -271,7 +271,7 @@ func TestParseDependencies_KeepsEnvironmentMarkers(t *testing.T) {
 	}
 }
 
-// PYPX-18 audit, P12: setuptools-built metadata writes several extras as one
+// Regression: setuptools-built metadata writes several extras as one
 // or-joined marker and may combine an extra with an environment marker.
 func TestParseDependencies_ExtraMarkerForms(t *testing.T) {
 	cases := []struct {

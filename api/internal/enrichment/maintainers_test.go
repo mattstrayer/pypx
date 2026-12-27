@@ -105,7 +105,7 @@ func TestParseMaintainers(t *testing.T) {
 	}
 }
 
-// PYPX-18 audit, P12: ParseMaintainers returned as soon as an author matched,
+// Regression: ParseMaintainers returned as soon as an author matched,
 // so requests listed Kenneth Reitz only and never its current maintainers.
 func TestParseMaintainers_ReadsMaintainerFieldsBesideAuthors(t *testing.T) {
 	tests := []struct {

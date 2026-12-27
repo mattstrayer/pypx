@@ -37,7 +37,7 @@ func serveSimple(t *testing.T) (*Client, *string, *string) {
 	return NewClient(WithBaseURL(srv.URL)), &accept, &path
 }
 
-// PYPX-18 audit, P12: PEP 792 status is only in the Simple API. Recorded
+// Regression: PEP 792 status is only in the Simple API. Recorded
 // indexes: typed-ast is archived, livetech-utils is quarantined (its JSON API
 // page is 404) and requests is active.
 func TestFetchProjectStatus(t *testing.T) {

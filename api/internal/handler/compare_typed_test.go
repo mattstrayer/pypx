@@ -37,7 +37,7 @@ func wheelFixture(t *testing.T, files ...string) []byte {
 	return buf.Bytes()
 }
 
-// PYPX-18 audit, P12: compare reported "stubs" for packages that ship py.typed
+// Regression: compare reported "stubs" for packages that ship py.typed
 // because it only looked for a types-{name} package. Flask 3.0.3 ships
 // flask/py.typed and types-flask also exists on PyPI; requests 2.32.3 ships no
 // marker and types-requests exists; bottle 0.13.5 has neither.

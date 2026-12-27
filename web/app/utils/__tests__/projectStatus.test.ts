@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { describeProjectStatus } from "../projectStatus";
 
-// PYPX-18 audit, P12: PyPI's Simple API reports typed-ast as archived and
+// Regression: PyPI's Simple API reports typed-ast as archived and
 // livetech-utils as quarantined; requests is active.
 describe("describeProjectStatus", () => {
   it("names the statuses that need a notice", () => {

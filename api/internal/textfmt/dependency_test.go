@@ -8,7 +8,7 @@ import (
 	"github.com/pypx/api/internal/textfmt"
 )
 
-// PYPX-18 audit, P12: package.txt and summary.txt must show the marker that
+// Regression: package.txt and summary.txt must show the marker that
 // gates a requirement, or pandas looks like it needs two numpy and two tzdata.
 func TestFormatDependencyAndTextOutputsKeepMarkers(t *testing.T) {
 	tzdata := enrichment.Dependency{Name: "tzdata", Marker: `sys_platform == "win32"`}

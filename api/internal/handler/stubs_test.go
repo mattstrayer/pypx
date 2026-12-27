@@ -50,7 +50,7 @@ func TestResolveStubVersion_EmptyReleases(t *testing.T) {
 }
 
 // resolveStubVersion must pick the PEP 440 maximum, not whichever of 2.0.0rc1,
-// 2.0.0 and 2.0.0.post1 Go's map order yields first (PYPX-18 audit, P12).
+// 2.0.0 and 2.0.0.post1 Go's map order yields first.
 func TestResolveStubVersion_PrefersPostOverFinalOverPrerelease(t *testing.T) {
 	releases := map[string][]pypi.ReleaseFile{
 		"2.0.0rc1":     {{}},

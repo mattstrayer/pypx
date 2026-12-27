@@ -48,7 +48,7 @@ func serveRequestsFixture(t *testing.T, drop ...string) *handler.PackageHandler 
 	return handler.NewPackageHandler(pypi.NewClient(pypi.WithBaseURL(srv.URL)), c)
 }
 
-// PYPX-18 audit, P12: requests 2.32.0 and 2.32.1 are yanked on PyPI, but the
+// Regression: requests 2.32.0 and 2.32.1 are yanked on PyPI, but the
 // versions list showed them like any other release.
 func TestGetVersions_MarksYankedReleases(t *testing.T) {
 	h := serveRequestsFixture(t)
@@ -85,7 +85,7 @@ func TestGetVersions_MarksYankedReleases(t *testing.T) {
 	}
 }
 
-// PYPX-18 audit, P12: yanked uploads counted as releases, so the last release
+// Regression: yanked uploads counted as releases, so the last release
 // date could be a release PyPI had withdrawn.
 func TestGetPackage_CadenceIgnoresYankedReleases(t *testing.T) {
 	// Without 2.32.2 and 2.32.3 the newest upload is yanked 2.32.1.
@@ -109,7 +109,7 @@ func TestGetPackage_CadenceIgnoresYankedReleases(t *testing.T) {
 	}
 }
 
-// PYPX-18 audit, P12: the Maintainers panel listed only Kenneth Reitz for
+// Regression: the Maintainers panel listed only Kenneth Reitz for
 // requests; PyPI's maintainer_email names Ian Stapleton Cordasco and Nate
 // Prewitt, who look after it now.
 func TestGetPackage_MaintainersIncludeMaintainerFields(t *testing.T) {

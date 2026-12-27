@@ -63,7 +63,7 @@ func serveStats(r http.Handler, path string) *httptest.ResponseRecorder {
 	return rr
 }
 
-// PYPX-18 audit, P12: the Stats tab ended on the unfinished week of Dec 21
+// Regression: the Stats tab ended on the unfinished week of Dec 21
 // (296M against about 350M for a full week) and labelled the weeks three days
 // after their Mondays ("Dec 24" for the week starting Monday Dec 21). The
 // expected totals are the sums of the saved daily rows per Monday-to-Sunday
@@ -110,7 +110,7 @@ func TestStats_ChartsCompleteWeeksLabelledByMonday(t *testing.T) {
 	}
 }
 
-// PYPX-18 audit, P12: when pypistats.org rate-limited or failed, the handler
+// Regression: when pypistats.org rate-limited or failed, the handler
 // answered 200 with empty charts and told browsers to keep them for a day.
 func TestStats_UpstreamFailureIsUnavailableAndNotKept(t *testing.T) {
 	var calls atomic.Int32

@@ -431,7 +431,7 @@ func TestDiffHandler_GetJSON_BadInputs(t *testing.T) {
 	}
 }
 
-// PYPX-18 audit, P12: diffing requests 2.31.0 against 2.32.3 reported
+// Regression: diffing requests 2.31.0 against 2.32.3 reported
 // "removed: chardet" and "removed: pysocks" although both are extras in both
 // versions, and could not tell apart two entries for one project that differ
 // by marker. The requires_dist lists are real PyPI metadata, served here under

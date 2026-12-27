@@ -2,7 +2,7 @@ package handler
 
 import "testing"
 
-// The data-correctness audit requires diff ranges to follow PEP 440 ordering.
+// Diff ranges follow PEP 440 ordering.
 func TestDiffPEP440Ordering(t *testing.T) {
 	for _, tc := range []struct{ from, to string }{
 		{"2.0.0rc1", "2.0.0"},
