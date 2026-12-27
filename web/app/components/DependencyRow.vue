@@ -6,7 +6,7 @@ defineProps<{ dep: Dependency }>();
 
 <template>
   <div
-    class="flex items-start justify-between gap-4 rounded border border-subtle bg-surface px-4 py-2"
+    class="flex items-center justify-between gap-4 rounded border border-subtle bg-surface px-4 py-2"
   >
     <NuxtLink
       :to="`/packages/${dep.name}`"
@@ -14,13 +14,9 @@ defineProps<{ dep: Dependency }>();
     >
       {{ dep.name }}
     </NuxtLink>
-    <div class="min-w-0 text-right">
-      <span v-if="dep.constraint" class="font-mono text-xs text-muted">{{ dep.constraint }}</span>
-      <p
-        v-if="dep.marker"
-        data-testid="dependency-marker"
-        class="break-words font-mono text-[11px] text-muted"
-      >
+    <div class="min-w-0 text-right font-mono text-xs text-muted">
+      <span v-if="dep.constraint">{{ dep.constraint }}</span>
+      <p v-if="dep.marker" data-testid="dependency-marker" class="break-words text-[11px]">
         if {{ dep.marker }}
       </p>
     </div>
