@@ -223,6 +223,30 @@ def d(
 ):
     """D."""
 `,
+	// The parser slices the source by token offsets, so a skipping parser must
+	// decode a coding declaration the way the plain one does.
+	"latin-1 source": "# -*- coding: latin-1 -*-\ndef f():\n    \"\"\"Caf\xe9.\"\"\"\n    x = \"\xe9\"\n    return x\n\ndef g():\n    \"\"\"G\xe9.\"\"\"\n",
+	"attribute docstrings": `
+LIMIT = 10
+"""The limit."""
+
+class Conn:
+    retries: int = 3
+    """How often to retry."""
+
+    def __init__(self, host):
+        """Connect."""
+        self.host = host
+        """The host."""
+        self.port = 80
+        """The port."""
+        self.plain = 1
+
+    def reset(self):
+        """Reset."""
+        self.state = 0
+        """Not a documented attribute."""
+`,
 	"unterminated body": "def f():\n    \"\"\"Doc.\"\"\"\n    x = (1,\n",
 	"stray indent":      "def f():\n    \"\"\"Doc.\"\"\"\n    x = 1\n        y = 2\n    z = 3\n\ndef g():\n    \"\"\"G.\"\"\"\n",
 }
@@ -261,6 +285,20 @@ func TestSkipFunctionBodiesKeepsOutput(t *testing.T) {
 				t.Errorf("skipping bodies reported more parse errors: %d, full parse %d", len(skipErrs), len(fullErrs))
 			}
 		})
+	}
+}
+
+// TestSkipFunctionBodiesDecodesCodingDeclaration holds the skipping parser to the
+// extractor's rule that a file declaring latin-1 reads as latin-1. Comparing with
+// the full parse cannot show it, since both parses would decode wrongly together.
+func TestSkipFunctionBodiesDecodesCodingDeclaration(t *testing.T) {
+	src := []byte("# -*- coding: latin-1 -*-\ndef f():\n    \"\"\"Caf\xe9.\"\"\"\n    return 1\n")
+	mod, errs := extractModule(context.Background(), "m", src, parser.Options{SkipFunctionBodies: true})
+	if len(errs) != 0 || len(mod.Functions) != 1 {
+		t.Fatalf("errors %v, functions %d, want none and 1", errs, len(mod.Functions))
+	}
+	if got, want := mod.Functions[0].Docstring.Text, "Café."; got != want {
+		t.Errorf("docstring = %q, want %q", got, want)
 	}
 }
 
