@@ -91,7 +91,7 @@ Endpoints that do **not** use stale-while-revalidate: docs (indefinite TTL — k
 
 ## Invalidating the cache
 
-The **Invalidate Cache** workflow deletes rows by key prefix from `pypx.db` and then sends `SIGHUP` to the `api` container, which clears the memory tier (`docker compose kill -s HUP api`). Rows are rebuilt on the next request.
+The **Invalidate Cache** workflow deletes rows by key prefix from `pypx.db` and then sends `SIGHUP` to the `api` container, which clears the memory tier (`docker compose kill -s HUP api`). Rows are rebuilt on the next request. The workflow does not touch Cloudflare: an answer already held at the edge by the cache rules in `docs/cloudflare-setup.md` keeps being served until its edge time runs out, so purge it from the Cloudflare dashboard as well (Caching → Configuration → Purge Cache).
 
 ## Cache Key Naming
 

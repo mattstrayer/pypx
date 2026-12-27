@@ -65,6 +65,7 @@ Create these rules to control what gets cached at the edge. Cloudflare applies e
 - Search needs no rule: nothing marks `/api/search` eligible, so Cloudflare never caches it. Do not widen Rule 1 to `/api/` without adding a bypass for `/api/search` after it.
 - `/_nuxt/*` needs no rule: Cloudflare caches those script and style files by default and Nuxt sends `public, max-age=31536000, immutable`.
 - The docs routes (`/docs`, `/docs/status`, `/docs.txt`, `/docs/{symbol}`, `/symbols.txt`) name no version, so the API answers them with `max-age=3600` and Rule 1 holds them for the same hour.
+- **The Invalidate Cache workflow does not purge Cloudflare.** It clears the API's own cache, so once Rule 1 exists a purged `/api/packages/` or `/api/popular` answer is still served from the edge until its edge time runs out. After invalidating, purge the edge too: **Caching → Configuration → Purge Cache → Custom Purge** with the URLs, or **Purge Everything**. Doing it from the workflow needs a Cloudflare API token, a new secret, and is not built.
 
 See "AI agent traffic" below for the `/llms.txt` cache rule.
 
