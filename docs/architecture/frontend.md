@@ -67,6 +67,14 @@ const { data: changelog } = await useAsyncData('changelog',
 )
 ```
 
+Three pages go beyond that split:
+
+- `/packages/[name]/docs` also asks the API for the documentation on the server, with a two-second budget (`SSR_DOCS_TIMEOUT_MS`), and renders a symbol index from the answer. When the budget runs out the page is served with `noindex` and without the index, because the full documentation only loads in the browser.
+- `/packages/[name]/diff` and `/compare` load their data in the browser only, so a slow diff never holds up the HTML.
+- Child routes of a package (`/docs`, `/diff`, a version) do not repeat the overview's security, extras and docs-status fetches.
+
+A failed client fetch shows an error with a Retry button instead of an empty state. `useApi` does not retry on its own (`retry: 0`), so each click is one request.
+
 ## Composables
 
 **`composables/useApi.ts`**  
