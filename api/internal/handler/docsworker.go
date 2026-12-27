@@ -103,8 +103,8 @@ func (w *extractionWorker) run(ctx context.Context, name, version string) ([]byt
 	}
 
 	stderr := strings.TrimSpace(string(res.Stderr))
-	switch {
-	case res.ExitCode == 0:
+	switch res.ExitCode {
+	case 0:
 		if _, ok := docsAvailable(res.Stdout); !ok || !res.Complete {
 			return nil, fmt.Errorf("goopy worker wrote no docs (%d bytes, complete=%v)", len(res.Stdout), res.Complete)
 		}
@@ -113,9 +113,9 @@ func (w *extractionWorker) run(ctx context.Context, name, version string) ([]byt
 			log.Print(stderr)
 		}
 		return res.Stdout, nil
-	case res.ExitCode == workerExitNotFound:
+	case workerExitNotFound:
 		return nil, wheel.ErrNotFound
-	case res.ExitCode == workerExitFailed:
+	case workerExitFailed:
 		return nil, errors.New(lastLine(stderr))
 	}
 
