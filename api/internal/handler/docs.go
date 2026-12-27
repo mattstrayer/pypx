@@ -387,8 +387,6 @@ func DiffTextKey(name, from, to string) string {
 	return fmt.Sprintf("diff:v%d:f%d:%s:%s:%s", goopy.ExtractorVersion, DiffFormatVersion, pypi.NormalizeName(name), from, to)
 }
 
-// DiffJSONKey versions the body shape as well as the extractor: "v2" marks the
-// snake_case diff JSON, so rows cached with PascalCase keys are never served.
 func DiffJSONKey(name, from, to string) string {
 	return fmt.Sprintf("diffjson:v%d:f%d:%s:%s:%s", goopy.ExtractorVersion, DiffFormatVersion, pypi.NormalizeName(name), from, to)
 }
