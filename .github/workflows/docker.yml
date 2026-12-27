@@ -91,6 +91,9 @@ jobs:
   compose-smoke:
     name: compose-smoke
     runs-on: ubuntu-latest
+    env:
+      # The developer override publishes fixed API and web ports; CI only needs Caddy.
+      COMPOSE_FILE: docker-compose.yml:.github/compose-smoke.yml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,8 +107,10 @@ jobs:
 
       - name: Build and start stack
         run: |
-          docker compose --profile prod build
-          docker compose --profile prod up -d
+          docker compose build
+          docker compose up -d
+          binding=$(docker compose port caddy 443)
+          echo "SMOKE_ORIGIN=https://localhost:${binding##*:}" >> "$GITHUB_ENV"
 
       - name: Wait for health
         run: |
@@ -120,20 +125,20 @@ jobs:
           # out because they depend on pypistats.org, a search index that is
           # still syncing, or rate-limited GitHub and OSV calls.
           for i in $(seq 1 30); do
-            if curl -fsSk https://localhost/api/health >/dev/null \
-               && curl -fsSk https://localhost/ >/dev/null \
-               && page=$(curl -fsSk https://localhost/packages/requests) \
+            if curl -fsSk "$SMOKE_ORIGIN/api/health" >/dev/null \
+               && curl -fsSk "$SMOKE_ORIGIN/" >/dev/null \
+               && page=$(curl -fsSk "$SMOKE_ORIGIN/packages/requests") \
                && grep -q '<h1[^>]*>requests</h1>' <<<"$page" \
-               && curl -fsSk https://localhost/api/packages/requests >/dev/null \
-               && curl -fsSk https://localhost/api/packages/requests.txt >/dev/null; then
+               && curl -fsSk "$SMOKE_ORIGIN/api/packages/requests" >/dev/null \
+               && curl -fsSk "$SMOKE_ORIGIN/api/packages/requests.txt" >/dev/null; then
               echo "Stack healthy after ${i}0s"
               exit 0
             fi
             sleep 10
           done
           echo "Stack failed to become healthy"
-          docker compose --profile prod ps
-          docker compose --profile prod logs --tail=200
+          docker compose ps
+          docker compose logs --tail=200
           exit 1
 
       # A broken OG renderer (missing secret, renderer or font regression)
@@ -141,12 +146,12 @@ jobs:
       - name: Render OG image
         run: |
           set -euo pipefail
-          og=$(curl -fsSk https://localhost/ | grep -oE '<meta property="og:image" content="[^"]+"' | head -1 | sed -E 's/.*content="([^"]+)"/\1/' || true)
+          og=$(curl -fsSk "$SMOKE_ORIGIN/" | grep -oE '<meta property="og:image" content="[^"]+"' | head -1 | sed -E 's/.*content="([^"]+)"/\1/' || true)
           test -n "$og" || { echo "no og:image on /"; exit 1; }
-          url="https://localhost/${og#https://*/}"
+          url="$SMOKE_ORIGIN/${og#https://*/}"
           type=$(curl -fsSk -o /dev/null -w '%{content_type}' "$url") || {
             echo "OG image request failed: $url"
-            docker compose --profile prod logs --tail=50 web
+            docker compose logs --tail=50 web
             exit 1
           }
           test "$type" = "image/png" || { echo "OG image returned $type"; exit 1; }
@@ -154,12 +159,14 @@ jobs:
 
       - name: Tear down
         if: always()
-        run: docker compose --profile prod down -v
+        run: docker compose down -v
 
       # The stack above is docker-compose.yml. This starts deploy/docker-compose.prod.yml,
       # the file the droplet runs, so a path that stopped being writable under
       # read_only or cap_drop fails here instead of in production.
       - name: Production compose hardening
+        env:
+          COMPOSE_FILE: ''
         run: scripts/prod-compose-smoke.sh
 
   trivy:
