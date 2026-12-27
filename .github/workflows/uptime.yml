@@ -14,8 +14,8 @@ permissions:
   contents: read
 
 jobs:
-  # A failed scheduled run emails the repository's maintainers (their
-  # notification settings decide who is told); it needs no other account.
+  # GitHub emails a failed scheduled run to the user who last changed this
+  # file's cron line, if that user's Actions notification settings allow it.
   check:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest

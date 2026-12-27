@@ -143,8 +143,8 @@ The workflow copies `docker-compose.yml`, the Caddyfile and `release.sh` to `/op
 1. Pulls the new images. One that is missing stops here, restores the last good compose file and Caddyfile, and leaves production running as it was.
 2. Writes the references to `/opt/pypx/.env` as `PYPX_API_IMAGE` and `PYPX_WEB_IMAGE` and runs `docker compose up -d --wait`. Compose recreates only services whose image or configuration changed. Caddy takes only `DOMAIN` from `.env`, so a new release leaves it running; the one release that first ships this setting recreates it once. `release.sh` reloads Caddy in place when the Caddyfile changed.
 3. Requests `/`, `/api/health` and `/api/search?q=requests` through Caddy on the droplet (`curl --resolve pypx.app:443:127.0.0.1`).
-4. On success, saves the compose file and Caddyfile as `.applied/` and removes the api and web images of every release but the new and the previous one.
-5. On any failure, restores the previous images, compose file and Caddyfile, waits for health, repeats the probe and exits non-zero. The workflow stops there, so `latest` and the GitHub release do not move.
+4. On success, saves the compose file and Caddyfile as `.applied/` and removes the api and web images of every release but the new and the previous one; a removal that fails only prints a warning.
+5. On any failure, restores the previous images (those in `.env`, or those the running containers were started from when `.env` has none), compose file and Caddyfile, waits for health, repeats the probe and exits non-zero. The workflow stops there, so `latest` and the GitHub release do not move. The log says `Rollback failed` when the previous release does not come back either.
 
 To roll back by hand, run `release.sh` in `/opt/pypx` with the images of an earlier release, whose `v<version>` tags stay in GHCR:
 
@@ -154,7 +154,7 @@ PYPX_API_IMAGE=ghcr.io/mattstrayer/pypx/api:v1.2.2 PYPX_WEB_IMAGE=ghcr.io/mattst
 
 `deploy/test-release.sh` runs `release.sh` against the production compose file and the Caddyfile with stand-in images from a local registry, covering a good deploy, both failure modes, a missing image and a Caddyfile change. It needs Docker and takes about ten minutes.
 
-A fresh volume has an empty search index, so `/api/health` answers 503 until the first index sync finishes (a few minutes). On a new droplet, run `docker compose up -d` again once the API reports healthy.
+A fresh volume has an empty search index, so `/api/health` answers 503 until the API's worker has stored the first packages of PyPI's index, which takes seconds when PyPI answers. If PyPI is unreachable, the API stays unready, the first deploy fails its check; run it again once PyPI is back.
 
 The workflow (`.github/workflows/deploy.yml`) runs two jobs:
 
@@ -203,7 +203,7 @@ All services have `restart: unless-stopped` — they automatically recover from 
 
 ## Monitoring
 
-The **Uptime** workflow runs `scripts/check-uptime.sh` every 15 minutes and fails when `/`, `/api/health` or `/packages/requests` on pypx.app does not answer 200. GitHub emails a failed scheduled run to the repository's maintainers, so no other account is needed. GitHub pauses scheduled workflows in a repository with no activity for 60 days; re-enable the workflow if that happens.
+The **Uptime** workflow runs `scripts/check-uptime.sh` every 15 minutes and fails when `/`, `/api/health` or `/packages/requests` on pypx.app does not answer 200. GitHub emails a failed scheduled run to the user who last changed the workflow's cron line, provided their Actions notification settings allow it, so check those settings after changing the schedule. GitHub pauses scheduled workflows in a repository with no activity for 60 days; re-enable the workflow if that happens.
 
 ## Logs
 
