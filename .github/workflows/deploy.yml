@@ -178,9 +178,9 @@ jobs:
           docker buildx imagetools create --tag ghcr.io/mattstrayer/pypx/api:latest "${{ steps.images.outputs.api }}"
           docker buildx imagetools create --tag ghcr.io/mattstrayer/pypx/web:latest "${{ steps.images.outputs.web }}"
 
-  # Release notes run in their own job: this runner never has the SSH key, and
-  # the only token it holds can write releases. Everything it executes is pinned
-  # and checksummed.
+  # Release notes run in their own job so the SSH key never reaches this runner
+  # and its token is limited to contents: write. The one program it downloads is
+  # checked against a recorded sha256 before it runs.
   release:
     needs: deploy
     runs-on: ubuntu-latest
