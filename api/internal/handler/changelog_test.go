@@ -464,3 +464,51 @@ func TestChangelogHandler_fetchChangelogSlice(t *testing.T) {
 		t.Errorf("expected newest-first 0.28.1, 0.27.0; got %v, %v", entries[0].Version, entries[1].Version)
 	}
 }
+
+// A diff from a release candidate must include the final release's notes and
+// stop before the next candidate (PYPX-18 audit, P12: the old comparator
+// treated 2.0.0rc1, 2.0.0 and 2.0.0rc2 as equal).
+func TestChangelogHandler_fetchChangelogSlice_PreReleaseBounds(t *testing.T) {
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"info":{"name":"pre","version":"2.0.0","project_urls":{"Source":"https://github.com/example/pre"}},"urls":[],"releases":{}}`)
+	}))
+	defer pypiSrv.Close()
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `[
+			{"tag_name":"2.0.0","published_at":"2024-05-01T00:00:00Z","body":"final"},
+			{"tag_name":"2.0.0rc2","published_at":"2024-04-01T00:00:00Z","body":"second candidate"},
+			{"tag_name":"2.0.0rc1","published_at":"2024-03-01T00:00:00Z","body":"first candidate"},
+			{"tag_name":"1.9.0","published_at":"2024-02-01T00:00:00Z","body":"previous"}
+		]`)
+	}))
+	defer ghSrv.Close()
+
+	c, err := cache.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	memCache := cache.NewMemoryCache(c, 100)
+	pkgHandler := handler.NewPackageHandler(pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL)), memCache)
+	h := handler.NewChangelogHandler(gh.NewClient(gh.WithBaseURL(ghSrv.URL)), gitlab.NewClient(), memCache, pkgHandler)
+
+	versions := func(from, to string) []string {
+		entries, reason := h.FetchChangelogSliceForTest(context.Background(), "pre", from, to)
+		if reason != "" {
+			t.Fatalf("%s..%s unavailable: %s", from, to, reason)
+		}
+		var out []string
+		for _, e := range entries {
+			out = append(out, e.Version)
+		}
+		return out
+	}
+	if got := strings.Join(versions("2.0.0rc1", "2.0.0"), ","); got != "2.0.0,2.0.0rc2" {
+		t.Errorf("2.0.0rc1..2.0.0 = %s, want 2.0.0,2.0.0rc2", got)
+	}
+	if got := strings.Join(versions("1.9.0", "2.0.0rc2"), ","); got != "2.0.0rc2,2.0.0rc1" {
+		t.Errorf("1.9.0..2.0.0rc2 = %s, want 2.0.0rc2,2.0.0rc1", got)
+	}
+}

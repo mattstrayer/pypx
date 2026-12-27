@@ -49,21 +49,21 @@ func TestResolveStubVersion_EmptyReleases(t *testing.T) {
 	}
 }
 
-func TestCompareVersions(t *testing.T) {
-	tests := []struct {
-		a, b string
-		want int
-	}{
-		{"5.2.0", "5.1.3", 1},
-		{"5.1.3", "5.2.0", -1},
-		{"5.2.0", "5.2.0", 0},
-		{"10.0.0", "9.9.9", 1},
-		{"1.0", "1.0.1", -1},
+// resolveStubVersion must pick the PEP 440 maximum, not whichever of 2.0.0rc1,
+// 2.0.0 and 2.0.0.post1 Go's map order yields first (PYPX-18 audit, P12).
+func TestResolveStubVersion_PrefersPostOverFinalOverPrerelease(t *testing.T) {
+	releases := map[string][]pypi.ReleaseFile{
+		"2.0.0rc1":     {{}},
+		"2.0.0":        {{}},
+		"2.0.0.post1":  {{}},
+		"1.9":          {{}},
+		"2.0.0.dev1":   {{}},
+		"2.0.0b1":      {{}},
+		"2.0.0a1.dev3": {{}},
 	}
-	for _, tt := range tests {
-		got := compareVersions(tt.a, tt.b)
-		if got != tt.want {
-			t.Errorf("compareVersions(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
+	for range 50 {
+		if got := resolveStubVersion(releases, "2"); got != "2.0.0.post1" {
+			t.Fatalf("resolveStubVersion = %q, want 2.0.0.post1", got)
 		}
 	}
 }

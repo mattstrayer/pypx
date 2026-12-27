@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pypx/api/internal/enrichment"
 	"github.com/pypx/api/internal/pypi"
 	"github.com/pypx/goopy"
 	"github.com/pypx/goopy/model"
@@ -61,45 +62,18 @@ func resolveStubVersion(releases map[string][]pypi.ReleaseFile, sourceMajor stri
 	return latestVersion(all)
 }
 
-// latestVersion returns the highest version from versions by numeric segment comparison.
+// latestVersion returns the highest version from versions in PEP 440 order.
 func latestVersion(versions []string) string {
 	if len(versions) == 0 {
 		return ""
 	}
 	best := versions[0]
 	for _, v := range versions[1:] {
-		if compareVersions(v, best) > 0 {
+		if enrichment.Compare(v, best) > 0 {
 			best = v
 		}
 	}
 	return best
-}
-
-// compareVersions compares two version strings numerically segment by segment.
-// Returns 1 if a > b, -1 if a < b, 0 if equal.
-func compareVersions(a, b string) int {
-	aParts := strings.Split(a, ".")
-	bParts := strings.Split(b, ".")
-	n := len(aParts)
-	if len(bParts) > n {
-		n = len(bParts)
-	}
-	for i := 0; i < n; i++ {
-		var av, bv int
-		if i < len(aParts) {
-			fmt.Sscanf(aParts[i], "%d", &av) //nolint:errcheck
-		}
-		if i < len(bParts) {
-			fmt.Sscanf(bParts[i], "%d", &bv) //nolint:errcheck
-		}
-		if av != bv {
-			if av > bv {
-				return 1
-			}
-			return -1
-		}
-	}
-	return 0
 }
 
 // normalizeStubFiles renames .pyi files to .py and maps stub top-level package

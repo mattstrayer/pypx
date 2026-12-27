@@ -34,7 +34,7 @@ func validateDiffParams(from, to string) string {
 	if err := pypi.ValidateVersion(to); err != nil {
 		return "invalid to version"
 	}
-	if compareVersions(from, to) >= 0 {
+	if enrichment.Compare(from, to) >= 0 {
 		return "from must be older than to"
 	}
 	return ""
