@@ -348,6 +348,9 @@
           "constraint": {
             "type": "string"
           },
+          "marker": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           }

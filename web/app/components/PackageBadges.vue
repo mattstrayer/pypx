@@ -10,6 +10,7 @@ const props = defineProps<{
   maintenanceStatus?: MaintenanceStatus;
 }>();
 
+const requiredCount = computed(() => requiredProjectCount(props.pkg.dependencies?.required));
 const vulnCount = computed(() => props.security?.vulns?.length ?? 0);
 const typeStatus = computed(() => props.extras?.type_support?.status);
 const condaAvailable = computed(() => props.extras?.conda_forge?.available);
@@ -43,10 +44,10 @@ const condaUrl = computed(() => props.extras?.conda_forge?.url ?? null);
       {{ pkg.license }}
     </span>
     <span
-      v-if="pkg.dependencies?.required?.length"
+      v-if="requiredCount"
       class="inline-flex items-center rounded bg-amber-50 px-2 py-0.5 font-mono text-xs text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950 dark:text-amber-400 dark:ring-amber-800"
     >
-      {{ pkg.dependencies.required.length }} deps
+      {{ requiredCount }} deps
     </span>
 
     <!-- Type support badge -->

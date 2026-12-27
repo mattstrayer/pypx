@@ -23,10 +23,10 @@ func TestDocsCacheKeyIncludesExtractorVersion(t *testing.T) {
 	if got, want := handler.DocsErrKey("HTTPX", "0.27.0"), fmt.Sprintf("docs-err:v%d:httpx:0.27.0", v); got != want {
 		t.Errorf("DocsErrKey = %q, want %q", got, want)
 	}
-	if got, want := handler.DiffTextKey("HTTPX", "1", "2"), fmt.Sprintf("diff:v%d:httpx:1:2", v); got != want {
+	if got, want := handler.DiffTextKey("HTTPX", "1", "2"), fmt.Sprintf("diff:v%d:f%d:httpx:1:2", v, handler.DiffFormatVersion); got != want {
 		t.Errorf("DiffTextKey = %q, want %q", got, want)
 	}
-	if got, want := handler.DiffJSONKey("HTTPX", "1", "2"), fmt.Sprintf("diffjson:v%d:httpx:1:2", v); got != want {
+	if got, want := handler.DiffJSONKey("HTTPX", "1", "2"), fmt.Sprintf("diffjson:v%d:f%d:httpx:1:2", v, handler.DiffFormatVersion); got != want {
 		t.Errorf("DiffJSONKey = %q, want %q", got, want)
 	}
 	// An unversioned row written by an older build is never read.

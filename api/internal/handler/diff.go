@@ -280,14 +280,21 @@ func (h *DiffHandler) fetchDepDiff(ctx context.Context, name, from, to string) (
 		return textfmt.DepDiff{}, "could not fetch metadata for " + to
 	}
 
-	fromMap := make(map[string]string, len(fromRes.deps))
-	for _, d := range fromRes.deps {
-		fromMap[strings.ToLower(d.Name)] = d.Constraint
+	// A requirement is identified by its normalized project name and marker:
+	// pandas lists numpy twice and tzdata twice, one entry per marker.
+	index := func(deps []enrichment.Dependency) map[string]string {
+		m := make(map[string]string, len(deps))
+		for _, d := range deps {
+			label := enrichment.NormalizeName(d.Name)
+			if d.Marker != "" {
+				label += " ; " + d.Marker
+			}
+			m[label] = d.Constraint
+		}
+		return m
 	}
-	toMap := make(map[string]string, len(toRes.deps))
-	for _, d := range toRes.deps {
-		toMap[strings.ToLower(d.Name)] = d.Constraint
-	}
+	fromMap := index(fromRes.deps)
+	toMap := index(toRes.deps)
 
 	var dd textfmt.DepDiff
 	for n := range toMap {

@@ -170,7 +170,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 		ModuleFormat:     pkg.ModuleFormat,
 		LastReleasedDate: dateOnly(pkg.ReleaseCadence.LastReleasedAt),
 		ReleasesLast12Mo: pkg.ReleaseCadence.ReleasesLast12Mo,
-		DepCount:         len(pkg.Dependencies.Required),
+		DepCount:         pkg.Dependencies.RequiredCount(),
 		RepoURL:          extractRepoURL(pkg.ProjectURLs),
 		DocURL:           pkg.DocURL,
 	}

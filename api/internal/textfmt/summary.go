@@ -48,11 +48,7 @@ func FormatSummary(in *SummaryInput) string {
 			max = len(p.Dependencies.Required)
 		}
 		for _, d := range p.Dependencies.Required[:max] {
-			if d.Constraint == "" {
-				fmt.Fprintf(&b, "%s\n", d.Name)
-			} else {
-				fmt.Fprintf(&b, "%s %s\n", d.Name, d.Constraint)
-			}
+			fmt.Fprintf(&b, "%s\n", FormatDependency(d))
 		}
 	}
 

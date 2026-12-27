@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DependencyTree } from "~/types/api";
+import type { Dependency, DependencyTree } from "~/types/api";
 
 const props = defineProps<{
   name: string;
@@ -8,7 +8,16 @@ const props = defineProps<{
 
 const activeExtra = ref<string | null>(null);
 
+// Counts projects, not rows: a project listed once per marker counts once.
+const requiredCount = computed(() => requiredProjectCount(props.dependencies.required));
+
 const extraNames = computed(() => Object.keys(props.dependencies.extras));
+
+// A project can be listed more than once, one entry per marker (pandas lists
+// numpy for Python below 3.14 and for 3.14 and later).
+function depKey(dep: Dependency) {
+  return `${dep.name}|${dep.constraint}|${dep.marker ?? ""}`;
+}
 
 function toggleExtra(extra: string) {
   activeExtra.value = activeExtra.value === extra ? null : extra;
@@ -20,22 +29,10 @@ function toggleExtra(extra: string) {
     <!-- Required dependencies -->
     <div>
       <h2 class="mb-3 text-xs font-medium uppercase tracking-wider text-muted">
-        Required ({{ dependencies.required.length }})
+        Required ({{ requiredCount }})
       </h2>
       <div v-if="dependencies.required.length" class="space-y-1.5">
-        <div
-          v-for="dep in dependencies.required"
-          :key="dep.name"
-          class="flex items-center justify-between rounded border border-subtle bg-surface px-4 py-2"
-        >
-          <NuxtLink
-            :to="`/packages/${dep.name}`"
-            class="font-mono text-sm text-primary hover:text-[var(--color-brand)]"
-          >
-            {{ dep.name }}
-          </NuxtLink>
-          <span class="font-mono text-xs text-muted">{{ dep.constraint }}</span>
-        </div>
+        <DependencyRow v-for="dep in dependencies.required" :key="depKey(dep)" :dep="dep" />
       </div>
       <p v-else class="text-sm text-muted">No required dependencies.</p>
     </div>
@@ -59,19 +56,11 @@ function toggleExtra(extra: string) {
         </button>
       </div>
       <div v-if="activeExtra" class="space-y-1.5">
-        <div
+        <DependencyRow
           v-for="dep in dependencies.extras[activeExtra]"
-          :key="dep.name"
-          class="flex items-center justify-between rounded border border-subtle bg-surface px-4 py-2"
-        >
-          <NuxtLink
-            :to="`/packages/${dep.name}`"
-            class="font-mono text-sm text-primary hover:text-[var(--color-brand)]"
-          >
-            {{ dep.name }}
-          </NuxtLink>
-          <span class="font-mono text-xs text-muted">{{ dep.constraint }}</span>
-        </div>
+          :key="depKey(dep)"
+          :dep="dep"
+        />
       </div>
     </div>
   </div>

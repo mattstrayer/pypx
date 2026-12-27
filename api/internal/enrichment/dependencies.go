@@ -9,6 +9,10 @@ import (
 type Dependency struct {
 	Name       string `json:"name"`
 	Constraint string `json:"constraint"`
+	// Marker is the PEP 508 environment marker that gates the dependency, such
+	// as `python_version < "3.11"`, with any `extra == "..."` clause removed
+	// because extras are already grouped in DependencyTree.Extras.
+	Marker string `json:"marker,omitempty"`
 }
 
 // DependencyTree holds required dependencies and extras-grouped dependencies.
@@ -17,11 +21,22 @@ type DependencyTree struct {
 	Extras   map[string][]Dependency `json:"extras"`
 }
 
-var extraMarkerRe = regexp.MustCompile(`extra\s*==\s*"([^"]+)"`)
+// RequiredCount returns how many distinct projects Required names. A project
+// listed twice with different markers or constraints counts once.
+func (t DependencyTree) RequiredCount() int {
+	names := make(map[string]struct{}, len(t.Required))
+	for _, d := range t.Required {
+		names[NormalizeName(d.Name)] = struct{}{}
+	}
+	return len(names)
+}
 
 // ParseDependencies parses a PEP 508 requires_dist list into a DependencyTree.
-// Dependencies with an `extra == "name"` marker are grouped under Extras;
-// all others are placed in Required. Both slices are always non-nil.
+// A dependency whose marker names `extra == "name"` (in either quote style,
+// possibly or-joined) is grouped under Extras by the PEP 685 normalized name;
+// all others go to Required. The environment marker stays on the dependency.
+// Both collections are always non-nil, and an identical requirement is listed
+// once per group.
 func ParseDependencies(requiresDist []string) DependencyTree {
 	tree := DependencyTree{
 		Required: []Dependency{},
@@ -29,23 +44,29 @@ func ParseDependencies(requiresDist []string) DependencyTree {
 	}
 
 	for _, raw := range requiresDist {
-		parts := strings.SplitN(raw, ";", 2)
-		depPart := strings.TrimSpace(parts[0])
-		dep := parseDep(depPart)
+		depPart, marker, _ := strings.Cut(raw, ";")
+		dep := parseDep(strings.TrimSpace(depPart))
 
-		if len(parts) == 2 {
-			marker := parts[1]
-			if m := extraMarkerRe.FindStringSubmatch(marker); m != nil {
-				extraName := m[1]
-				tree.Extras[extraName] = append(tree.Extras[extraName], dep)
-				continue
+		for _, place := range placeMarker(marker) {
+			dep.Marker = place.marker
+			if place.extra == "" {
+				tree.Required = appendUnique(tree.Required, dep)
+			} else {
+				tree.Extras[place.extra] = appendUnique(tree.Extras[place.extra], dep)
 			}
 		}
-
-		tree.Required = append(tree.Required, dep)
 	}
 
 	return tree
+}
+
+func appendUnique(deps []Dependency, d Dependency) []Dependency {
+	for _, existing := range deps {
+		if existing == d {
+			return deps
+		}
+	}
+	return append(deps, d)
 }
 
 // inlineConstraintRe matches the first version operator in an inline specifier

@@ -50,6 +50,7 @@ export interface PythonVersionInfo {
 export interface Dependency {
   name: string;
   constraint: string;
+  marker?: string;
 }
 
 export interface DependencyTree {

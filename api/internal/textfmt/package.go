@@ -70,11 +70,7 @@ func FormatPackage(p *PackageInput) string {
 	if len(p.Dependencies.Required) > 0 {
 		b.WriteString("\n## dependencies\n")
 		for _, d := range p.Dependencies.Required {
-			if d.Constraint == "" {
-				fmt.Fprintf(&b, "%s\n", d.Name)
-			} else {
-				fmt.Fprintf(&b, "%s %s\n", d.Name, d.Constraint)
-			}
+			fmt.Fprintf(&b, "%s\n", FormatDependency(d))
 		}
 	}
 
@@ -89,11 +85,7 @@ func FormatPackage(p *PackageInput) string {
 			deps := p.Dependencies.Extras[name]
 			fmt.Fprintf(&b, "[%s]\n", name)
 			for _, d := range deps {
-				if d.Constraint == "" {
-					fmt.Fprintf(&b, "  %s\n", d.Name)
-				} else {
-					fmt.Fprintf(&b, "  %s %s\n", d.Name, d.Constraint)
-				}
+				fmt.Fprintf(&b, "  %s\n", FormatDependency(d))
 			}
 		}
 	}
@@ -150,6 +142,19 @@ func platformList(cov enrichment.PlatformCoverage) []string {
 	}
 	if cov.Windows {
 		out = append(out, "windows_x86_64")
+	}
+	return out
+}
+
+// FormatDependency renders a dependency as "name constraint ; marker", leaving
+// out the parts it does not have.
+func FormatDependency(d enrichment.Dependency) string {
+	out := d.Name
+	if d.Constraint != "" {
+		out += " " + d.Constraint
+	}
+	if d.Marker != "" {
+		out += " ; " + d.Marker
 	}
 	return out
 }
