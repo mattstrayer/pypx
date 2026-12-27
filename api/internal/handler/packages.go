@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"github.com/pypx/api/internal/rst"
 	"github.com/pypx/api/internal/pypi"
 	"github.com/pypx/api/internal/safego"
+	"github.com/pypx/api/internal/search"
 	"github.com/pypx/api/internal/textfmt"
 	"golang.org/x/sync/singleflight"
 )
@@ -70,14 +72,42 @@ type PackageResponse struct {
 type PackageHandler struct {
 	pypiClient *pypi.Client
 	cache      cache.Cacher
+	index      *search.Index
 	sf         singleflight.Group
 	// workTimeout bounds one shared fetch. Tests shorten it.
 	workTimeout time.Duration
 }
 
+// PackageOption configures a PackageHandler.
+type PackageOption func(*PackageHandler)
+
+// WithSearchIndex makes the handler record the summary and keywords of every
+// package it reads from PyPI in the search index, so a visited package is
+// findable by description even before the worker's backfill reaches it.
+func WithSearchIndex(idx *search.Index) PackageOption {
+	return func(h *PackageHandler) { h.index = idx }
+}
+
 // NewPackageHandler creates a new PackageHandler.
-func NewPackageHandler(pypiClient *pypi.Client, c cache.Cacher) *PackageHandler {
-	return &PackageHandler{pypiClient: pypiClient, cache: c, workTimeout: packageWorkTimeout}
+func NewPackageHandler(pypiClient *pypi.Client, c cache.Cacher, opts ...PackageOption) *PackageHandler {
+	h := &PackageHandler{pypiClient: pypiClient, cache: c, workTimeout: packageWorkTimeout}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+// recordSearchDetails writes what PyPI says about a package to the search
+// index. A failure is logged and dropped: the page does not depend on it, and
+// the next fetch or the worker's backfill tries again.
+func (h *PackageHandler) recordSearchDetails(resp *pypi.PyPIResponse) {
+	if h.index == nil {
+		return
+	}
+	d := search.PackageDetails{Name: resp.Info.Name, Summary: resp.Info.Summary, Keywords: resp.Info.Keywords}
+	if err := h.index.UpsertDetails(d, time.Now()); err != nil {
+		log.Printf("packages: record %q in search index: %v", d.Name, err)
+	}
 }
 
 // VersionInfo is a summary of a single release version.
@@ -104,6 +134,9 @@ func (h *PackageHandler) fetchPackage(ctx context.Context, name string) (*pypi.P
 func (h *PackageHandler) loadPackage(ctx context.Context, name string, opts ...cache.LoadOption) (*pypi.PyPIResponse, error) {
 	resp, _, err := cache.LoadJSON(ctx, h.cache, "raw:"+pypi.NormalizeName(name), packageTTL, func(ctx context.Context) (*pypi.PyPIResponse, bool, error) {
 		resp, err := h.pypiClient.FetchPackage(ctx, name)
+		if err == nil {
+			h.recordSearchDetails(resp)
+		}
 		return resp, false, err
 	}, opts...)
 	if err != nil {
@@ -127,6 +160,7 @@ func (h *PackageHandler) fetchPackageForce(ctx context.Context, name string) (*p
 	if err != nil {
 		return nil, err
 	}
+	h.recordSearchDetails(resp)
 
 	cacheKey := "raw:" + pypi.NormalizeName(name)
 	if encoded, err := json.Marshal(resp); err == nil {

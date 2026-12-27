@@ -159,7 +159,7 @@ A new `api_data` volume takes its owner from `/data` in the API image. A volume 
 
 Only the Go API has persistent state — the `api_data` named volume contains:
 - `pypx.db` — the TTL cache (can be deleted to clear all cached API responses)
-- `pypx.db-search` — the FTS5 search index (rebuilt by background worker in ~5 minutes)
+- `pypx.db-search` — the FTS5 search index (refilled from PyPI by the background worker; a release that changes its schema converts or rebuilds it once at startup, about 15 seconds at 980K names, before the API listens)
 - `pypx.db-search-shm`, `pypx.db-search-wal` — SQLite WAL mode files
 
 All other services are stateless. Redeploying Nuxt has zero data impact.

@@ -89,8 +89,14 @@ func main() {
 	stopHangup := clearMemoryOnSIGHUP(c)
 	defer stopHangup()
 
+	searchIdx, err := search.NewIndex(sqlitePath + "-search")
+	if err != nil {
+		log.Fatalf("failed to create search index: %v", err)
+	}
+	defer func() { _ = searchIdx.Close() }()
+
 	pypiClient := pypi.NewClient()
-	pkgHandler := handler.NewPackageHandler(pypiClient, c)
+	pkgHandler := handler.NewPackageHandler(pypiClient, c, handler.WithSearchIndex(searchIdx))
 
 	ghToken := os.Getenv("GITHUB_TOKEN")
 	var ghOpts []github.Option
@@ -124,11 +130,6 @@ func main() {
 	}
 	docsHandler := handler.NewDocsHandler(pypiClient, c, handler.WithExtractionWorker(exe))
 
-	searchIdx, err := search.NewIndex(sqlitePath + "-search")
-	if err != nil {
-		log.Fatalf("failed to create search index: %v", err)
-	}
-	defer func() { _ = searchIdx.Close() }()
 	searchHandler := handler.NewSearchHandler(searchIdx)
 	popularHandler := handler.NewPopularHandler(searchIdx, c)
 	sitemapHandler := handler.NewSitemapHandler(searchIdx, sqliteCache)

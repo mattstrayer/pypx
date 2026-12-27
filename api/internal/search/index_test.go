@@ -169,7 +169,7 @@ func TestUpdateDownloadsBatch(t *testing.T) {
 		{Name: "flask", Downloads: 1_000_000},
 		{Name: "flask-cors", Downloads: 5_000_000},
 	}
-	if err := idx.UpdateDownloadsBatch(updates); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(updates); err != nil {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
@@ -215,7 +215,7 @@ func TestUpdateDownloadsBatch_CaseInsensitive(t *testing.T) {
 		{Name: "jinja2", Downloads: 300_000_000},
 		{Name: "requests", Downloads: 500_000_000}, // exact match
 	}
-	if err := idx.UpdateDownloadsBatch(updates); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(updates); err != nil {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
@@ -280,7 +280,7 @@ func TestNewIndex_RebuildsFTSFromMeta(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
-	if err := idx1.UpdateDownloadsBatch([]PackageEntry{
+	if _, err := idx1.UpdateDownloadsBatch([]PackageEntry{
 		{Name: "flask", Downloads: 220_000_000},
 		{Name: "django", Downloads: 100_000_000},
 	}); err != nil {
@@ -390,8 +390,8 @@ func TestNewIndexRebuildsOnDupe(t *testing.T) {
 	}
 	// Inject a dupe directly into FTS (bypassing UpsertBatch's guard).
 	if _, err := idx1.db.Exec(
-		`INSERT INTO packages_fts (name, summary, downloads) VALUES (?, ?, ?)`,
-		"flask", "A micro web framework", 30_000_000,
+		`INSERT INTO packages_fts (name, summary, keywords) VALUES (?, ?, ?)`,
+		"flask", "A micro web framework", "",
 	); err != nil {
 		t.Fatalf("inject dupe: %v", err)
 	}

@@ -48,7 +48,7 @@ func TestPopular_ReturnsTopPackages(t *testing.T) {
 	if err := idx.UpsertBatch(packages); err != nil {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
-	if err := idx.UpdateDownloadsBatch(packages); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(packages); err != nil {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
@@ -91,7 +91,7 @@ func TestPopular_DefaultLimit(t *testing.T) {
 	if err := idx.UpsertBatch(packages); err != nil {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
-	if err := idx.UpdateDownloadsBatch(packages); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(packages); err != nil {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
@@ -132,7 +132,7 @@ func TestPopular_LimitClamped(t *testing.T) {
 	if err := idx.UpsertBatch(packages); err != nil {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
-	if err := idx.UpdateDownloadsBatch(packages); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(packages); err != nil {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
@@ -194,7 +194,7 @@ func TestPopularText_ReturnsTSV(t *testing.T) {
 	if err := idx.UpsertBatch(packages); err != nil {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
-	if err := idx.UpdateDownloadsBatch(packages); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(packages); err != nil {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
@@ -238,7 +238,7 @@ func TestPopularText_LimitClamped(t *testing.T) {
 	if err := idx.UpsertBatch(packages); err != nil {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
-	if err := idx.UpdateDownloadsBatch(packages); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(packages); err != nil {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
@@ -273,7 +273,7 @@ func TestPopularTextSharesCacheWithJSON(t *testing.T) {
 	if err := idx.UpsertBatch(packages); err != nil {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
-	if err := idx.UpdateDownloadsBatch(packages); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(packages); err != nil {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
@@ -338,7 +338,7 @@ func TestPopularSWRStaleHitRefreshes(t *testing.T) {
 	if err := idx.UpsertBatch(v1); err != nil {
 		t.Fatalf("UpsertBatch v1: %v", err)
 	}
-	if err := idx.UpdateDownloadsBatch(v1); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(v1); err != nil {
 		t.Fatalf("UpdateDownloadsBatch v1: %v", err)
 	}
 
@@ -370,7 +370,7 @@ func TestPopularSWRStaleHitRefreshes(t *testing.T) {
 	if err := idx.UpsertBatch(v2); err != nil {
 		t.Fatalf("UpsertBatch v2: %v", err)
 	}
-	if err := idx.UpdateDownloadsBatch(v2); err != nil {
+	if _, err := idx.UpdateDownloadsBatch(v2); err != nil {
 		t.Fatalf("UpdateDownloadsBatch v2: %v", err)
 	}
 

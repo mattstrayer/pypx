@@ -62,7 +62,7 @@ A worker adds about 0.15 to 0.3 seconds to an extraction that is not cached. A c
 ### SQLite
 Two separate database files:
 - `pypx.db` — the TTL cache store (all API response caching)
-- `pypx.db-search` — the FTS5 full-text search index (package names, summaries, download counts)
+- `pypx.db-search` — the FTS5 full-text search index (package names, summaries, keywords, download counts)
 
 Both run with WAL mode enabled for concurrent read performance.
 
