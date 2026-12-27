@@ -9,8 +9,9 @@ import (
 	"testing"
 )
 
-// compressedSources returns the inflated and compressed sizes of a wheel's sources.
-func compressedSources(t *testing.T, data []byte) (source, compressed int64) {
+// compressedSources returns the inflated and compressed sizes of a wheel's sources
+// and its entry count.
+func compressedSources(t *testing.T, data []byte) (source, compressed, entries int64) {
 	t.Helper()
 	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -22,7 +23,7 @@ func compressedSources(t *testing.T, data []byte) (source, compressed int64) {
 			compressed += int64(f.CompressedSize64)
 		}
 	}
-	return source, compressed
+	return source, compressed, int64(len(r.File))
 }
 
 func weighSource(t *testing.T, data []byte, honourRange bool) (*Source, *rangeServer) {
@@ -41,8 +42,8 @@ func TestWeigh_LargeWheelCountsSourcesNotTheWheel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, compressed := compressedSources(t, data)
-	if want := source + compressed; got != want {
+	source, compressed, entries := compressedSources(t, data)
+	if want := source + compressed + entries*entryWeight; got != want {
 		t.Errorf("Weigh = %d, want %d", got, want)
 	}
 	if _, _, served, _ := rs.stats(); served > int64(len(data))/4 {
@@ -58,8 +59,8 @@ func TestWeigh_SmallWheelCountsTheWholeDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, _ := compressedSources(t, data)
-	if want := source + int64(len(data)); got != want {
+	source, _, entries := compressedSources(t, data)
+	if want := source + int64(len(data)) + entries*entryWeight; got != want {
 		t.Errorf("Weigh = %d, want %d", got, want)
 	}
 }

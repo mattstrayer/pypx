@@ -9,10 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	neturl "net/url"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -277,17 +277,20 @@ func isEntryCorrupt(err error) bool {
 }
 
 func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents, error) {
-	r, err := zip.NewReader(ra, size)
+	r, err := openZip(ra, size)
 	if err != nil {
-		return nil, fmt.Errorf("opening zip: %w", err)
+		return nil, err
 	}
 
 	contents := &WheelContents{
 		Files: make(map[string][]byte),
 	}
 
+	// totalDecompressed counts the names of kept files with their bytes: a kept name
+	// is held as a map key.
 	var totalDecompressed int64
-	var declaredTopLevel []string
+	var topLevel string
+	haveTopLevel := false
 	for _, f := range r.File {
 		if strings.Contains(f.Name, "__pycache__") {
 			continue
@@ -300,28 +303,38 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 		if strings.HasSuffix(f.Name, ".dist-info/top_level.txt") {
 			// Only the wheel's own metadata counts: exactly {name}.dist-info/top_level.txt.
 			// Vendored distributions (pkg/_vendor/x.dist-info/...) must not overwrite it.
-			if strings.Count(f.Name, "/") == 1 {
-				rc, err := f.Open()
-				if err != nil {
-					if isEntryCorrupt(err) {
-						continue
-					}
-					return nil, fmt.Errorf("opening %q: %w", f.Name, err)
+			// A wheel has one, so the first that reads is the one used: reading each
+			// would let a wheel with many of them cost a read apiece.
+			if haveTopLevel || strings.Count(f.Name, "/") != 1 {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				if isEntryCorrupt(err) {
+					continue
 				}
-				data, err := io.ReadAll(io.LimitReader(rc, MaxDecompressedFile))
-				_ = rc.Close()
-				if err != nil {
-					if isEntryCorrupt(err) {
-						continue
-					}
-					return nil, fmt.Errorf("reading %q: %w", f.Name, err)
+				return nil, fmt.Errorf("opening %q: %w", f.Name, err)
+			}
+			data, err := io.ReadAll(io.LimitReader(rc, maxTopLevelTxt+1))
+			_ = rc.Close()
+			if err != nil {
+				if isEntryCorrupt(err) {
+					continue
 				}
-				declaredTopLevel = parseTopLevelTxt(string(data))
+				return nil, fmt.Errorf("reading %q: %w", f.Name, err)
+			}
+			totalDecompressed += int64(len(data))
+			haveTopLevel = true
+			if len(data) <= maxTopLevelTxt {
+				topLevel = string(data)
 			}
 			continue
 		}
 
 		if strings.HasSuffix(f.Name, ".py") || strings.HasSuffix(f.Name, ".pyi") {
+			if !entryNameOK(f.Name) {
+				return nil, fmt.Errorf("wheel entry name is too long or too deep (%d bytes): %w", len(f.Name), ErrNoArtifact)
+			}
 			rc, err := f.Open()
 			if err != nil {
 				if isEntryCorrupt(err) {
@@ -341,7 +354,7 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 			if int64(len(src)) > MaxDecompressedFile {
 				return nil, fmt.Errorf("wheel file %q exceeds per-file decompression cap (%d bytes): %w", f.Name, MaxDecompressedFile, ErrTooLarge)
 			}
-			totalDecompressed += int64(len(src))
+			totalDecompressed += int64(len(src)) + int64(len(f.Name))
 			if totalDecompressed > MaxDecompressedTotal {
 				return nil, fmt.Errorf("wheel exceeds total decompression budget (%d bytes): %w", MaxDecompressedTotal, ErrTooLarge)
 			}
@@ -349,16 +362,11 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 		}
 	}
 
-	// Keep only declared names that match a package directory or a module file.
-	for _, name := range declaredTopLevel {
-		name = strings.TrimSuffix(name, stubDirSuffix)
-		if hasTopLevelFiles(contents.Files, name) {
-			contents.TopLevelPkgs = append(contents.TopLevelPkgs, name)
-		}
+	if topLevel != "" {
+		listed := map[string]struct{}{}
+		listedNames(topLevel, providedNames(contents.Files), listed)
+		contents.TopLevelPkgs = slices.Sorted(maps.Keys(listed))
 	}
-	sort.Strings(contents.TopLevelPkgs)
-	contents.TopLevelPkgs = slices.Compact(contents.TopLevelPkgs)
-
 	if len(contents.TopLevelPkgs) == 0 {
 		contents.TopLevelPkgs = inferTopLevel(contents.Files, pkgName)
 	}
@@ -366,56 +374,41 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 	return contents, nil
 }
 
-func hasTopLevelFiles(files map[string][]byte, name string) bool {
-	for _, file := range []string{name + ".py", name + ".pyi"} {
-		if _, ok := files[file]; ok {
-			return true
+// listedNames adds to into the lines of a top_level.txt that name one of provided,
+// without a "-stubs" suffix. A file can list any number of lines, so each is matched
+// against the names the files provide, which a set answers at once.
+func listedNames(content string, provided, into map[string]struct{}) {
+	for line := range strings.SplitSeq(content, "\n") {
+		name := strings.TrimSuffix(strings.TrimSpace(line), stubDirSuffix)
+		if _, ok := provided[name]; ok && name != "" {
+			into[name] = struct{}{}
 		}
 	}
-	prefix, stubPrefix := name+"/", name+stubDirSuffix+"/"
-	for path := range files {
-		if strings.HasPrefix(path, prefix) || strings.HasPrefix(path, stubPrefix) {
-			return true
-		}
-	}
-	return false
 }
 
-func parseTopLevelTxt(content string) []string {
-	var pkgs []string
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			pkgs = append(pkgs, line)
-		}
-	}
-	return pkgs
-}
-
-func inferTopLevel(files map[string][]byte, pkgName string) []string {
-	seen := map[string]bool{}
+// providedNames returns the import names the files provide: the first directory of
+// a file below one, with a "-stubs" suffix removed, and the stem of a module at the
+// root. The metadata directories .dist-info and .data provide none.
+func providedNames(files map[string][]byte) map[string]struct{} {
+	seen := map[string]struct{}{}
 	for path := range files {
-		parts := strings.SplitN(path, "/", 2)
-		dir := parts[0]
-		if len(parts) == 1 {
+		dir, _, nested := strings.Cut(path, "/")
+		if !nested {
 			// Bare top-level file like "six.py" — the module name is the stem.
 			dir = strings.TrimSuffix(strings.TrimSuffix(dir, ".pyi"), ".py")
 		}
 		if strings.HasSuffix(dir, ".dist-info") || strings.HasSuffix(dir, ".data") {
 			continue
 		}
-		seen[strings.TrimSuffix(dir, stubDirSuffix)] = true
+		seen[strings.TrimSuffix(dir, stubDirSuffix)] = struct{}{}
 	}
+	return seen
+}
 
-	if len(seen) > 0 {
-		var result []string
-		for dir := range seen {
-			result = append(result, dir)
-		}
-		sort.Strings(result)
-		return result
+func inferTopLevel(files map[string][]byte, pkgName string) []string {
+	if seen := providedNames(files); len(seen) > 0 {
+		return slices.Sorted(maps.Keys(seen))
 	}
-
 	return []string{NormalizeName(pkgName)}
 }
 

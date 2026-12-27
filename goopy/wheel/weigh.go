@@ -1,8 +1,8 @@
 package wheel
 
 import (
-	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -12,7 +12,8 @@ import (
 const unreadInflateRatio = 5
 
 // Weigh estimates the bytes an extraction of this package holds in memory: the
-// inflated sources plus the compressed bytes they are read from. It transfers
+// inflated sources, the compressed bytes they are read from and the archive's
+// directory records. It transfers
 // the package metadata and the wheel's central directory, not the sources.
 //
 // Wheel size alone does not predict this. pyarrow's wheel is 27.6 MiB with
@@ -51,7 +52,10 @@ func (s *Source) Weigh(ctx context.Context, name, version string) (int64, error)
 	if err != nil {
 		return unread, nil
 	}
-	r, err := zip.NewReader(ra, w.Size)
+	r, err := openZip(ra, w.Size)
+	if errors.Is(err, ErrTooLarge) {
+		return 0, nil // Fetch refuses it before it reads anything.
+	}
 	if err != nil {
 		return unread, nil
 	}
@@ -63,11 +67,13 @@ func (s *Source) Weigh(ctx context.Context, name, version string) (int64, error)
 			compressed += int64(f.CompressedSize64)
 		}
 	}
+	// Every directory record stays in memory while the package is read, source or not.
+	held := int64(len(r.File)) * entryWeight
 	if w.Size <= rangeThreshold {
 		// fetchWheel downloads a small wheel whole, so all of it is held.
-		return source + w.Size, nil
+		return source + w.Size + held, nil
 	}
-	return source + compressed, nil
+	return source + compressed + held, nil
 }
 
 // weighSdist estimates what fetchSdist holds in memory for f.

@@ -2,16 +2,16 @@ package wheel
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 )
@@ -101,10 +101,14 @@ func (s *Source) readSdistTar(ctx context.Context, url string, c *sdistCollector
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download returned %d", resp.StatusCode)
 	}
+	return readTarGz(resp.Body, s.MaxSize, c)
+}
 
+// readTarGz adds the entries of a .tar.gz of at most maxSize compressed bytes to c.
+func readTarGz(body io.Reader, maxSize int64, c *sdistCollector) error {
 	gz, err := gzip.NewReader(&capReader{
-		r: resp.Body, left: s.MaxSize,
-		err: fmt.Errorf("download exceeds %d bytes: %w", s.MaxSize, ErrTooLarge),
+		r: body, left: maxSize,
+		err: fmt.Errorf("download exceeds %d bytes: %w", maxSize, ErrTooLarge),
 	})
 	if err != nil {
 		return err
@@ -133,7 +137,7 @@ func (s *Source) readSdistTar(ctx context.Context, url string, c *sdistCollector
 		case tar.TypeDir:
 			kind = sdistDir
 		}
-		if err := c.add(hdr.Name, kind, func() ([]byte, error) { return readCapped(tr) }); err != nil {
+		if err := c.add(hdr.Name, kind, func(limit int64) ([]byte, error) { return readCapped(tr, limit) }); err != nil {
 			return err
 		}
 	}
@@ -148,9 +152,14 @@ func (s *Source) readSdistZip(ctx context.Context, url string, c *sdistCollector
 	if int64(len(data)) > s.MaxSize {
 		return fmt.Errorf("download exceeds %d bytes: %w", s.MaxSize, ErrTooLarge)
 	}
-	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	return readZip(data, c)
+}
+
+// readZip adds the entries of a .zip to c. A corrupt entry is skipped, as in a wheel.
+func readZip(data []byte, c *sdistCollector) error {
+	r, err := openZip(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return fmt.Errorf("opening zip: %w", err)
+		return err
 	}
 	for _, f := range r.File {
 		kind := sdistOther
@@ -160,13 +169,13 @@ func (s *Source) readSdistZip(ctx context.Context, url string, c *sdistCollector
 		case f.Mode().IsRegular():
 			kind = sdistRegular
 		}
-		err := c.add(f.Name, kind, func() ([]byte, error) {
+		err := c.add(f.Name, kind, func(limit int64) ([]byte, error) {
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err
 			}
 			defer func() { _ = rc.Close() }()
-			return readCapped(rc)
+			return readCapped(rc, limit)
 		})
 		if err != nil && !isEntryCorrupt(err) {
 			return err
@@ -175,14 +184,17 @@ func (s *Source) readSdistZip(ctx context.Context, url string, c *sdistCollector
 	return nil
 }
 
-// readCapped reads one entry up to the per-file cap.
-func readCapped(r io.Reader) ([]byte, error) {
-	src, err := io.ReadAll(io.LimitReader(r, MaxDecompressedFile+1))
+// errOverLimit marks an entry longer than the limit it was read with.
+var errOverLimit = errors.New("entry exceeds its read limit")
+
+// readCapped reads one entry, up to limit bytes.
+func readCapped(r io.Reader, limit int64) ([]byte, error) {
+	src, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(src) > MaxDecompressedFile {
-		return nil, fmt.Errorf("sdist file exceeds per-file decompression cap (%d bytes): %w", MaxDecompressedFile, ErrTooLarge)
+	if int64(len(src)) > limit {
+		return nil, errOverLimit
 	}
 	return src, nil
 }
@@ -226,11 +238,16 @@ type sdistCollector struct {
 	noWrapper bool
 }
 
-// add takes one entry. read returns its inflated bytes.
-func (c *sdistCollector) add(name string, kind sdistEntryKind, read func() ([]byte, error)) error {
+// add takes one entry. read returns its inflated bytes, up to the limit it is given.
+func (c *sdistCollector) add(name string, kind sdistEntryKind, read func(limit int64) ([]byte, error)) error {
 	c.entries++
 	if c.entries > maxFileCount {
 		return fmt.Errorf("sdist has too many entries (max %d): %w", maxFileCount, ErrTooLarge)
+	}
+	// A tar header can carry a name of a megabyte, so a long one is refused before
+	// it is split.
+	if len(name) > maxEntryName {
+		return fmt.Errorf("path of %d bytes: %w", len(name), ErrNoArtifact)
 	}
 	segs, ok := sdistPathSegments(name)
 	if !ok {
@@ -262,15 +279,30 @@ func (c *sdistCollector) add(name string, kind sdistEntryKind, read func() ([]by
 		return nil
 	}
 
-	src, err := read()
+	if len(segs) > maxEntrySegments {
+		return fmt.Errorf("path of %d segments: %w", len(segs), ErrNoArtifact)
+	}
+
+	limit := int64(MaxDecompressedFile)
+	if isTopLevel {
+		limit = maxTopLevelTxt
+	}
+	src, err := read(limit)
+	if errors.Is(err, errOverLimit) {
+		if isTopLevel {
+			return nil // No real top_level.txt is this long; it lists nothing.
+		}
+		return fmt.Errorf("sdist file %q exceeds per-file decompression cap (%d bytes): %w", name, limit, ErrTooLarge)
+	}
 	if err != nil {
 		return err
 	}
-	c.total += int64(len(src))
+	// A kept path is held as a map key, so it counts with the bytes.
+	key := strings.Join(segs, "/")
+	c.total += int64(len(src)) + int64(len(key))
 	if c.total > MaxDecompressedTotal {
 		return fmt.Errorf("sdist exceeds total decompression budget (%d bytes): %w", MaxDecompressedTotal, ErrTooLarge)
 	}
-	key := strings.Join(segs, "/")
 	if isTopLevel {
 		c.topLevel[key] = src
 	} else {
@@ -430,20 +462,15 @@ func isPythonIdentifier(s string) bool {
 // root or the tree root, the same metadata a wheel carries in .dist-info. It keeps
 // the names that match a kept file. A vendored .egg-info deeper down does not count.
 func declaredTopLevel(topLevel map[string][]byte, strip func(string) string, root string, files map[string][]byte) []string {
-	var names []string
+	provided := providedNames(files)
+	listed := map[string]struct{}{}
 	for p, data := range topLevel {
 		if rel := strings.TrimPrefix(strip(p), root); strings.Count(rel, "/") != 1 {
 			continue
 		}
-		for _, name := range parseTopLevelTxt(string(data)) {
-			name = strings.TrimSuffix(name, stubDirSuffix)
-			if hasTopLevelFiles(files, name) {
-				names = append(names, name)
-			}
-		}
+		listedNames(string(data), provided, listed)
 	}
-	sort.Strings(names)
-	return slices.Compact(names)
+	return slices.Sorted(maps.Keys(listed))
 }
 
 // dropNonPackages applies the layout rules when no metadata names the packages. If
