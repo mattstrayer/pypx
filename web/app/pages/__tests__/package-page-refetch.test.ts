@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { mountSuspended, mockNuxtImport } from "@nuxt/test-utils/runtime";
 import { reactive } from "vue";
 import PackagePage from "../packages/[name].vue";
+import { packageFixture } from "./packageFixture";
 
 const routeMock = reactive({
   params: { name: "left" },
@@ -12,44 +13,7 @@ const routeMock = reactive({
 
 mockNuxtImport("useRoute", () => () => routeMock);
 
-const fetchPackage = vi.fn(async (name: string) => ({
-  name,
-  version: "1.0.0",
-  summary: "",
-  description: "",
-  description_content_type: "",
-  description_html: "",
-  license: "MIT",
-  author: "",
-  author_email: "",
-  home_page: "",
-  requires_python: "",
-  requires_dist: [],
-  project_urls: {},
-  classifiers: [],
-  latest_files: [],
-  install_size: 0,
-  module_format: "",
-  python_versions: { constraint: "", min_version: "" },
-  dependencies: { required: [], extras: {} },
-  platform_coverage: {
-    pure_python: true,
-    linux_x86_64: false,
-    linux_arm64: false,
-    macos_x86_64: false,
-    macos_arm64: false,
-    windows_x86_64: false,
-    musl: false,
-  },
-  release_cadence: {
-    releases_last_12mo: 0,
-    avg_days_between_releases: 0,
-    last_released_at: "",
-    quarterly_counts: [],
-  },
-  maintainers: [],
-  doc_url: "",
-}));
+const fetchPackage = vi.fn(async (name: string) => packageFixture(name));
 const fetchSecurity = vi.fn().mockResolvedValue(null);
 const fetchExtras = vi.fn().mockResolvedValue(null);
 const fetchChangelog = vi.fn().mockResolvedValue(null);

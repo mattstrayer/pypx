@@ -68,7 +68,14 @@ const {
     if (committedNames.value.length < 2) return null;
     return api.fetchCompare(committedNames.value);
   },
-  { watch: [committedNames] },
+  // Compare calls several upstream APIs, so it loads after hydration.
+  { server: false, watch: [committedNames] },
+);
+
+// With server: false the status is idle until the browser starts the request, so a shared
+// link renders the skeleton rather than the "enter package names" prompt.
+const loading = computed(
+  () => status.value === "pending" || (status.value === "idle" && committedNames.value.length >= 2),
 );
 
 // Column order: successful packages first, then skipped
@@ -154,10 +161,7 @@ useSeoMeta({
     </div>
 
     <!-- Loading skeleton -->
-    <div
-      v-if="status === 'pending'"
-      class="overflow-hidden rounded-[14px] border border-subtle bg-surface"
-    >
+    <div v-if="loading" class="overflow-hidden rounded-[14px] border border-subtle bg-surface">
       <div
         v-for="i in 8"
         :key="i"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DocEntry } from "~/utils/docSymbols";
+import { docSummary, type DocEntry } from "~/utils/docSymbols";
 
 const route = useRoute();
 const name = computed(() => route.params.name as string);
@@ -18,11 +18,41 @@ const {
 
 const pageStatus = computed(() => pageStatusForApiError(pkgError.value));
 
-const { data: docs, status: docsStatus } = useAsyncData(
+// A failed request is not "no docs": only the API's own available:false answer says that.
+const {
+  data: docs,
+  status: docsStatus,
+  error: docsError,
+  refresh: refreshDocs,
+} = useAsyncData(
   () => `docs-data-${name.value}`,
-  () => api.fetchDocs(name.value).catch(() => null),
+  () => api.fetchDocs(name.value),
   { server: false, default: () => null, watch: [name] },
 );
+
+// Crawlers and agents read the server HTML, and the Markdown twin is built from it, but the
+// docs UI is client-only. So the server renders a short symbol index when the API answers
+// quickly, which it does for any version already extracted. A cold package would take the
+// full extraction, so the server stops waiting after SSR_DOCS_TIMEOUT_MS and leaves the page
+// to the browser. The extraction still finishes in the API, which does not cancel it with
+// the request. The client returns null: the browser loads the full docs below.
+const SSR_DOCS_TIMEOUT_MS = 2000;
+const { data: docsSummary } = await useAsyncData(
+  () => `docs-summary-${name.value}`,
+  async () => {
+    if (!import.meta.server) return null;
+    try {
+      return docSummary(await api.fetchDocs(name.value, { timeout: SSR_DOCS_TIMEOUT_MS }));
+    } catch {
+      return null;
+    }
+  },
+  { default: () => null },
+);
+
+// A page whose server HTML holds no docs is thin content, so keep it out of search. The rule is
+// read once, which is why the summary is awaited above.
+if (!docsSummary.value) useRobotsRule(false);
 
 const unavailableDetail = computed(() => {
   switch (docs.value?.reason) {
@@ -274,6 +304,19 @@ onMounted(() => window.addEventListener("keydown", onKeydown, { capture: true })
 onUnmounted(() => window.removeEventListener("keydown", onKeydown, { capture: true }));
 
 // ── SEO ────────────────────────────────────────────────────────────────────
+useHead({
+  // Same key as the package page's alternate, so this one replaces it on the docs route.
+  link: () => [
+    {
+      key: "agent-text-alternate",
+      rel: "alternate",
+      type: "text/plain",
+      href: `https://pypx.app/api/packages/${name.value}/docs.txt`,
+      title: "Plain-text API documentation for agents",
+    },
+  ],
+});
+
 useSeoMeta({
   title: () => {
     if (pkg.value) return `${pkg.value.name} API Docs`;
@@ -350,11 +393,19 @@ if (pkg.value) {
       <!-- All docs content is client-only: virtual scroller + IntersectionObserver don't SSR -->
       <ClientOnly>
         <template #fallback>
-          <DocsSkeletonLoader mode="fetch" />
+          <DocsSummary v-if="docsSummary" :name="pkg.name" :summary="docsSummary" />
+          <DocsSkeletonLoader v-else mode="fetch" />
         </template>
 
         <!-- Docs fetch skeleton -->
         <DocsSkeletonLoader v-if="docsStatus === 'pending'" mode="fetch" />
+
+        <FetchError
+          v-else-if="docsError"
+          message="Couldn't load API documentation."
+          class="my-16"
+          @retry="refreshDocs()"
+        />
 
         <!-- Docs unavailable -->
         <div v-else-if="!docs?.available" class="py-16 text-center">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 const route = useRoute();
+const router = useRouter();
 const name = computed(() => route.params.name as string);
-const activeTab = ref("overview");
 const isChildRoute = computed(() => route.path !== `/packages/${name.value}`);
 
 const api = useApi();
@@ -19,24 +19,28 @@ const {
 const pageStatus = computed(() => pageStatusForApiError(error.value));
 usePageStatus(pageStatus);
 
-// Non-blocking parallel fetches (client-side, don't block SSR)
+// Non-blocking parallel fetches (client-side, don't block SSR). Child routes render inside
+// this page but never show these results, so they skip them. A path change remounts the
+// page (app.vue keys NuxtPage by path), which is when a child route's choice is re-read.
+const overviewFetch = { immediate: !isChildRoute.value };
+
 const { data: security } = useAsyncData(
   () => `security-${name.value}`,
   () => api.fetchSecurity(name.value, pkg.value?.version),
-  { server: false, default: () => null, watch: [name, () => pkg.value?.version] },
+  { server: false, default: () => null, watch: [name, () => pkg.value?.version], ...overviewFetch },
 );
 
 const { data: extras } = useAsyncData(
   () => `extras-${name.value}`,
   () => api.fetchExtras(name.value),
-  { server: false, default: () => null, watch: [name] },
+  { server: false, default: () => null, watch: [name], ...overviewFetch },
 );
 
 // Docs: non-blocking fetch to determine if the Docs tab should be shown.
 const { data: docsData } = useAsyncData(
   () => `docs-status-${name.value}`,
   () => api.fetchDocsStatus(name.value).catch(() => null),
-  { server: false, default: () => null, watch: [name] },
+  { server: false, default: () => null, watch: [name], ...overviewFetch },
 );
 
 const repoInfo = computed(() => extras.value?.repo_info ?? null);
@@ -51,11 +55,48 @@ const inPageTabs = [
   { key: "stats", label: "Stats", shortcut: "4" },
 ];
 
+// The selected tab lives in ?tab= so a link opens it and Back restores it. Overview is the
+// default and leaves the URL clean; an unknown value falls back to it.
+const activeTab = computed(() => {
+  const tab = route.query.tab;
+  return inPageTabs.find((t) => t.key === tab)?.key ?? "overview";
+});
+
+const tabPanelId = "package-tabpanel";
+const tabId = (key: string) => `package-tab-${key}`;
+
+function selectTab(key: string) {
+  if (key === activeTab.value) return;
+  const { tab: _previous, ...rest } = route.query;
+  router.push({ query: key === "overview" ? rest : { ...rest, tab: key } });
+}
+
+// Arrow keys move between the tabs and select as they go. Only the selected tab is in
+// the tab order, so Tab leaves the strip for the panel.
+function onTabKeydown(e: KeyboardEvent, index: number) {
+  const last = inPageTabs.length - 1;
+  const target =
+    e.key === "ArrowRight"
+      ? (index + 1) % inPageTabs.length
+      : e.key === "ArrowLeft"
+        ? (index + last) % inPageTabs.length
+        : e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? last
+            : null;
+  if (target === null) return;
+  e.preventDefault();
+  const next = inPageTabs[target]!;
+  selectTab(next.key);
+  document.getElementById(tabId(next.key))?.focus();
+}
+
 const { register, unregister } = useKeyboardShortcuts();
 
 onMounted(() => {
   for (const tab of inPageTabs) {
-    register(tab.shortcut, () => (activeTab.value = tab.key));
+    register(tab.shortcut, () => selectTab(tab.key));
   }
   register("/", () => {
     document.querySelector<HTMLInputElement>('header input[type="text"]')?.focus();
@@ -85,6 +126,7 @@ useHead({
     pkg.value
       ? [
           {
+            key: "agent-text-alternate",
             rel: "alternate",
             type: "text/plain",
             href: `https://pypx.app/api/packages/${name.value}.txt`,
@@ -189,20 +231,29 @@ useSchemaOrg(
       <!-- Tabs -->
       <div class="mb-6 flex gap-1 overflow-x-auto border-b border-subtle pb-0">
         <!-- In-page tabs -->
-        <button
-          v-for="tab in inPageTabs"
-          :key="tab.key"
-          class="group cursor-pointer whitespace-nowrap rounded-t px-4 py-2 text-sm font-medium transition-colors border-b-2 border-transparent"
-          :class="
-            activeTab === tab.key
-              ? 'bg-raised text-primary border-[var(--color-brand)]'
-              : 'text-zinc-700 dark:text-zinc-300 hover:border-[rgba(4,120,87,0.65)] dark:hover:border-[rgba(74,222,128,0.65)]'
-          "
-          @click="activeTab = tab.key"
-        >
-          {{ tab.label }}
-          <KbdHint :keys="tab.shortcut" />
-        </button>
+        <div role="tablist" aria-label="Package sections" class="flex gap-1">
+          <button
+            v-for="(tab, index) in inPageTabs"
+            :id="tabId(tab.key)"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === tab.key"
+            :aria-controls="tabPanelId"
+            :tabindex="activeTab === tab.key ? 0 : -1"
+            class="group cursor-pointer whitespace-nowrap rounded-t px-4 py-2 text-sm font-medium transition-colors border-b-2 border-transparent"
+            :class="
+              activeTab === tab.key
+                ? 'bg-raised text-primary border-[var(--color-brand)]'
+                : 'text-zinc-700 dark:text-zinc-300 hover:border-[rgba(4,120,87,0.65)] dark:hover:border-[rgba(74,222,128,0.65)]'
+            "
+            @click="selectTab(tab.key)"
+            @keydown="onTabKeydown($event, index)"
+          >
+            {{ tab.label }}
+            <KbdHint :keys="tab.shortcut" />
+          </button>
+        </div>
 
         <!-- Docs tab — link to separate route, shown only when available -->
         <NuxtLink
@@ -223,7 +274,7 @@ useSchemaOrg(
       </div>
 
       <!-- Tab content -->
-      <div>
+      <div :id="tabPanelId" role="tabpanel" :aria-labelledby="tabId(activeTab)" tabindex="0">
         <div v-if="activeTab === 'overview'">
           <PackageOverview :pkg="pkg" :repo-info="repoInfo" />
         </div>

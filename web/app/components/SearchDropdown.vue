@@ -6,30 +6,24 @@ defineProps<{
   selectedIndex: number;
   loading: boolean;
   hasQuery: boolean;
+  error?: boolean;
   listboxId?: string;
 }>();
 
 const emit = defineEmits<{
   select: [result: SearchResult];
   hover: [index: number];
+  retry: [];
 }>();
 </script>
 
 <template>
   <div
     v-if="hasQuery"
-    :id="listboxId"
-    role="listbox"
-    aria-label="Search results"
     class="overflow-hidden rounded-lg border border-subtle bg-surface/95 shadow-xl backdrop-blur"
   >
-    <!-- Loading -->
-    <div v-if="loading && results.length === 0" class="px-3 py-4 text-center text-sm text-muted">
-      Searching...
-    </div>
-
-    <!-- Results -->
-    <template v-else-if="results.length > 0">
+    <!-- A listbox holds only options, so every status message sits outside it. -->
+    <div :id="listboxId" role="listbox" aria-label="Search results">
       <button
         v-for="(result, index) in results"
         :id="listboxId ? `${listboxId}-opt-${index}` : undefined"
@@ -51,17 +45,41 @@ const emit = defineEmits<{
           {{ result.summary }}
         </span>
       </button>
+    </div>
 
-      <!-- Footer -->
-      <div
-        class="flex items-center justify-between border-t border-subtle px-3 py-1.5 text-xs text-zinc-400 dark:text-zinc-600"
+    <!-- Loading -->
+    <div
+      v-if="loading && results.length === 0"
+      role="status"
+      class="px-3 py-4 text-center text-sm text-muted"
+    >
+      Searching...
+    </div>
+
+    <!-- Footer -->
+    <div
+      v-else-if="results.length > 0"
+      class="flex items-center justify-between border-t border-subtle px-3 py-1.5 text-xs text-zinc-400 dark:text-zinc-600"
+    >
+      <span>↑↓ navigate · ↵ select · esc close</span>
+      <span>{{ results.length }} results</span>
+    </div>
+
+    <!-- The request failed: not the same as no results -->
+    <div v-else-if="error" role="alert" class="px-3 py-4 text-center text-sm text-muted">
+      <p>Search is unavailable.</p>
+      <button
+        type="button"
+        class="mt-2 cursor-pointer text-xs font-medium text-[var(--color-brand)] hover:underline"
+        @click="emit('retry')"
       >
-        <span>↑↓ navigate · ↵ select · esc close</span>
-        <span>{{ results.length }} results</span>
-      </div>
-    </template>
+        Retry
+      </button>
+    </div>
 
     <!-- No results -->
-    <div v-else class="px-3 py-4 text-center text-sm text-muted">No packages found</div>
+    <div v-else role="status" class="px-3 py-4 text-center text-sm text-muted">
+      No packages found
+    </div>
   </div>
 </template>

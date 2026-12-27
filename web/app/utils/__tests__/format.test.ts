@@ -2,9 +2,8 @@ import { describe, it, expect } from "vitest";
 import { formatDate, formatDownloads, formatSize } from "../format";
 
 describe("formatDate", () => {
-  it("formats an ISO timestamp as a US medium date", () => {
-    // Mid-day UTC so a local-TZ day shift can't flake the assertion.
-    expect(formatDate("2024-05-21T12:00:00Z")).toMatch(/May 2[01], 2024/);
+  it("uses the UTC release date regardless of the visitor's time zone", () => {
+    expect(formatDate("2017-05-27T03:45:40Z")).toBe("May 27, 2017");
   });
 
   it("returns em-dash for empty input", () => {

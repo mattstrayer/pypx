@@ -44,6 +44,7 @@ All enrichment is pure functions in `api/internal/enrichment/`. Input: raw PyPI 
 ### Frontend data loading
 - **SSR (blocking):** Package metadata (`/api/packages/{name}`) — fetched server-side via `useAsyncData`
 - **Client-side (parallel, non-blocking):** Changelog, security, extras, docs — loaded after hydration with `server: false`
+- **Also:** `/packages/{name}/docs` also fetches docs on the server with a 2 s budget to render its symbol index (no index means `noindex`). Diff and compare load client-side only. A failed client fetch shows `FetchError` with Retry; `useApi` sets `retry: 0`.
 
 ## SQL Gotcha
 

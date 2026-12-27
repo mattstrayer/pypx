@@ -5,6 +5,8 @@ const route = useRoute();
 const router = useRouter();
 const name = computed(() => route.params.name as string);
 
+const fromId = useId();
+const toId = useId();
 const fromVersion = ref((route.query.from as string) || "");
 const toVersion = ref((route.query.to as string) || "");
 
@@ -47,7 +49,14 @@ const {
     if (!committedQuery.value) return null;
     return api.fetchDiff(name.value, committedQuery.value.from, committedQuery.value.to);
   },
-  { watch: [committedQuery] },
+  // The diff can take as long as a goopy extraction, so it loads after hydration.
+  { server: false, watch: [committedQuery] },
+);
+
+// With server: false the status is idle until the browser starts the request, so a shared
+// link renders the skeleton rather than the "select two versions" prompt.
+const loading = computed(
+  () => status.value === "pending" || (status.value === "idle" && !!committedQuery.value),
 );
 
 const pageTitle = computed(() => {
@@ -83,8 +92,11 @@ useSeoMeta({
     <div class="mb-6 rounded-[14px] border border-subtle bg-surface p-4">
       <div class="flex flex-wrap items-center gap-3">
         <div class="flex flex-col gap-1">
-          <label class="text-[10px] uppercase tracking-[0.1em] text-muted">From</label>
+          <label :for="fromId" class="text-[10px] uppercase tracking-[0.1em] text-muted"
+            >From<span class="sr-only"> version</span></label
+          >
           <select
+            :id="fromId"
             v-model="fromVersion"
             class="rounded-lg border border-subtle bg-raised px-3 py-1.5 text-sm text-primary outline-none focus:border-[var(--color-brand-border)] focus:ring-1 focus:ring-[var(--color-brand-border)]"
           >
@@ -96,8 +108,11 @@ useSeoMeta({
         <span class="mt-5 text-muted">→</span>
 
         <div class="flex flex-col gap-1">
-          <label class="text-[10px] uppercase tracking-[0.1em] text-muted">To</label>
+          <label :for="toId" class="text-[10px] uppercase tracking-[0.1em] text-muted"
+            >To<span class="sr-only"> version</span></label
+          >
           <select
+            :id="toId"
             v-model="toVersion"
             class="rounded-lg border border-subtle bg-raised px-3 py-1.5 text-sm text-primary outline-none focus:border-[var(--color-brand-border)] focus:ring-1 focus:ring-[var(--color-brand-border)]"
           >
@@ -118,10 +133,7 @@ useSeoMeta({
     </div>
 
     <!-- Loading skeleton -->
-    <div
-      v-if="status === 'pending'"
-      class="overflow-hidden rounded-[14px] border border-subtle bg-surface"
-    >
+    <div v-if="loading" class="overflow-hidden rounded-[14px] border border-subtle bg-surface">
       <div
         v-for="i in 6"
         :key="i"

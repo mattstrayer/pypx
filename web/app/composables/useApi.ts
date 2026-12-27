@@ -20,9 +20,19 @@ export function useApi() {
     ? (config.apiBase as string) || config.public.apiBase
     : config.public.apiBase;
 
-  async function request<T>(path: string, params?: Record<string, unknown>): Promise<T> {
+  async function request<T>(
+    path: string,
+    params?: Record<string, unknown>,
+    options?: { timeout?: number },
+  ): Promise<T> {
     try {
-      return await $fetch<T>(`${baseURL}${path}`, params ? { params } : {});
+      // ofetch retries a GET once by default. That doubles a slow or rate-limited call, and a
+      // retried 60s docs or diff request outlasts the proxy's write timeout.
+      return await $fetch<T>(`${baseURL}${path}`, {
+        retry: 0,
+        ...(params ? { params } : {}),
+        ...options,
+      });
     } catch (err) {
       if (!import.meta.server) throw err;
       // The full error, with its URL, stays in the server log.
@@ -64,8 +74,8 @@ export function useApi() {
     return request(`/packages/${name}/extras`);
   }
 
-  async function fetchDocs(name: string): Promise<DocsData> {
-    return request(`/packages/${name}/docs`);
+  async function fetchDocs(name: string, options?: { timeout?: number }): Promise<DocsData> {
+    return request(`/packages/${name}/docs`, undefined, options);
   }
 
   async function fetchDocsStatus(name: string): Promise<{ available: boolean }> {

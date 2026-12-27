@@ -31,6 +31,40 @@ describe("useApi", () => {
     });
   });
 
+  // Intent (PYPX-57, audit P14 web-data-loading-deviations): ofetch retries a GET once by
+  // default, which doubles a slow or rate-limited call. API calls must not retry on their own.
+  describe("retries", () => {
+    it("asks $fetch not to retry, with or without query params", async () => {
+      const mockFetch = vi.fn().mockResolvedValue({});
+      vi.stubGlobal("$fetch", mockFetch);
+
+      const useApi = await importUseApi();
+      const { fetchPackage, searchPackages } = useApi();
+      await fetchPackage("requests");
+      await searchPackages("http", 5);
+
+      for (const [, opts] of mockFetch.mock.calls as Array<[string, { retry?: number }]>) {
+        expect(opts.retry).toBe(0);
+      }
+    });
+  });
+
+  describe("fetchDocs", () => {
+    it("passes a caller's timeout through to $fetch, and none by default", async () => {
+      const mockFetch = vi.fn().mockResolvedValue({});
+      vi.stubGlobal("$fetch", mockFetch);
+
+      const useApi = await importUseApi();
+      const { fetchDocs } = useApi();
+      await fetchDocs("httpx", { timeout: 2000 });
+      await fetchDocs("httpx");
+
+      const calls = mockFetch.mock.calls as Array<[string, { timeout?: number }]>;
+      expect(calls[0]![1].timeout).toBe(2000);
+      expect(calls[1]![1].timeout).toBeUndefined();
+    });
+  });
+
   describe("searchPackages", () => {
     it("passes q and limit params", async () => {
       const mockFetch = vi.fn().mockResolvedValue([]);
