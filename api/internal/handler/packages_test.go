@@ -568,23 +568,56 @@ func TestPackageGet_RendersMarkdownDescription(t *testing.T) {
 	}
 }
 
+// lookupBarrier passes every call through to the wrapped cache and closes
+// allLookedUp once key has been looked up want times.
+type lookupBarrier struct {
+	cache.Cacher
+	key         string
+	want        int32
+	lookups     atomic.Int32
+	allLookedUp chan struct{}
+}
+
+func (b *lookupBarrier) Get(key string, ttl time.Duration) ([]byte, bool, error) {
+	data, fresh, err := b.Cacher.Get(key, ttl)
+	if key == b.key && b.lookups.Add(1) == b.want {
+		close(b.allLookedUp)
+	}
+	return data, fresh, err
+}
+
+// TestPackageHandler_Get_CacheMissSingleFlight checks the promise in
+// PackageHandler.Get: concurrent cache misses for one package make a single
+// upstream PyPI call.
 func TestPackageHandler_Get_CacheMissSingleFlight(t *testing.T) {
 	const concurrency = 20
 
-	var upstream atomic.Int32
-	var arrivals atomic.Int32
-	release := make(chan struct{})
+	c, err := cache.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	barrier := &lookupBarrier{
+		Cacher:      c,
+		key:         "pkg:requests",
+		want:        concurrency,
+		allLookedUp: make(chan struct{}),
+	}
+	defer barrier.Close()
 
+	var upstream atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstream.Add(1)
-		// First request blocks until all concurrent goroutines have entered
-		// singleflight (so the followers can deduplicate). Subsequent requests
-		// — there shouldn't be any if dedup works — pass through immediately.
-		if arrivals.Add(1) == 1 {
+		// The first call waits until every request has missed the package
+		// cache, so all of them are concurrent misses. Any later call means a
+		// miss was not deduplicated; the mock answers it at once and counts it.
+		if upstream.Add(1) == 1 {
 			select {
-			case <-release:
-			case <-time.After(2 * time.Second):
-				// Safety net so the test fails loudly rather than hanging.
+			case <-barrier.allLookedUp:
+			case <-r.Context().Done():
+				// The client's own timeout ended the call. Returning lets
+				// mock.Close finish instead of hanging the test binary.
+				t.Errorf("first upstream call abandoned: %d of %d requests looked up %s",
+					barrier.lookups.Load(), concurrency, barrier.key)
+				return
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -592,24 +625,17 @@ func TestPackageHandler_Get_CacheMissSingleFlight(t *testing.T) {
 	}))
 	defer mock.Close()
 
-	c, err := cache.New(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
 	client := pypi.NewClient(pypi.WithBaseURL(mock.URL))
-	h := handler.NewPackageHandler(client, c)
+	h := handler.NewPackageHandler(client, barrier)
 
 	router := chi.NewRouter()
 	router.Get("/packages/{name}", h.Get)
 
 	var wg sync.WaitGroup
 	wg.Add(concurrency)
-	ready := make(chan struct{})
-
 	for range concurrency {
 		go func() {
 			defer wg.Done()
-			<-ready
 			req := httptest.NewRequest(http.MethodGet, "/packages/requests", nil)
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
@@ -618,22 +644,8 @@ func TestPackageHandler_Get_CacheMissSingleFlight(t *testing.T) {
 			}
 		}()
 	}
-
-	close(ready)
-
-	// Wait for all goroutines to enter singleflight (the leader is blocked in
-	// the mock; followers are blocked inside singleflight.Do waiting on the
-	// leader's result). 100ms is plenty for 20 goroutines to enter their
-	// blocking call once spawned.
-	time.Sleep(100 * time.Millisecond)
-
-	// Release the leader so it returns and singleflight unblocks the followers.
-	close(release)
-
 	wg.Wait()
 
-	// With the barrier in place, singleflight should collapse all 20 concurrent
-	// requests into exactly one upstream call.
 	if got := upstream.Load(); got != 1 {
 		t.Errorf("expected exactly 1 upstream PyPI call (singleflight dedup), got %d", got)
 	}
