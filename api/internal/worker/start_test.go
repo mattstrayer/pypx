@@ -206,7 +206,7 @@ func TestStart_GivesUpOnAStepAndRunsTheNext(t *testing.T) {
 	if err := r.idx.UpsertBatch([]search.PackageEntry{{Name: "requests"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.idx.UpdateDownloadsBatch([]search.PackageEntry{{Name: "requests", Downloads: 1_100_000_000}}); err != nil {
+	if _, err := r.idx.UpdateDownloadsBatch([]search.PackageEntry{{Name: "requests", Downloads: 1_100_000_000}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -269,7 +269,8 @@ func TestStart_StopsWhileWaitingToRetry(t *testing.T) {
 
 // Rounds repeat every IndexSyncEvery, each in the order index, downloads, summaries.
 func TestStart_RunsRoundsOnTheInterval(t *testing.T) {
-	r := newRig(t, Config{IndexSyncEvery: 5 * time.Millisecond, RetryBackoff: time.Millisecond}, func(path string, n int, w http.ResponseWriter) {
+	// A summary read a nanosecond ago counts as aged, so every round reads again.
+	r := newRig(t, Config{IndexSyncEvery: 5 * time.Millisecond, RetryBackoff: time.Millisecond, SummaryRefresh: time.Nanosecond}, func(path string, n int, w http.ResponseWriter) {
 		healthy(path, n, w)
 	})
 
@@ -299,7 +300,7 @@ func seedTopPackages(t *testing.T, idx *search.Index) {
 	if err := idx.UpsertBatch([]search.PackageEntry{{Name: "requests"}, {Name: "urllib3"}, {Name: "flask"}}); err != nil {
 		t.Fatal(err)
 	}
-	err := idx.UpdateDownloadsBatch([]search.PackageEntry{
+	_, err := idx.UpdateDownloadsBatch([]search.PackageEntry{
 		{Name: "requests", Downloads: 1_100_000_000},
 		{Name: "urllib3", Downloads: 1_050_000_000},
 		{Name: "flask", Downloads: 200_000_000},

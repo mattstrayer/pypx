@@ -22,7 +22,7 @@ graph LR
 
 ### PyPI JSON API
 **URL:** `https://pypi.org/pypi/{name}/json`  
-**Used by:** Package handler, changelog handler, extras handler, docs handler  
+**Used by:** Package handler, changelog handler, extras handler, docs handler, background worker (`SyncTopSummaries` reads the summary and keywords of the top 15,000 packages at 5 requests per second)  
 **Provides:**
 - `info` — name, version, summary, description, license, classifiers, requires_python, requires_dist, homepage, project URLs
 - `releases` — all published versions with file lists (filename, size, upload_time, digests, yanked, yanked_reason)
@@ -37,7 +37,7 @@ graph LR
 ### PyPI Simple API (JSON)
 **URL:** `https://pypi.org/simple/?format=application/vnd.pypi.simple.v1+json`  
 **Used by:** Background worker (`worker/background.go`)  
-**Provides:** Full list of all package names (780K+) in a single JSON response  
+**Provides:** Full list of all package names (about 980K) in a single JSON response  
 **Rate limit:** None documented. pypx fetches this once every 6 hours.  
 **Timeout:** 120 seconds (large payload)  
 **Auth:** None
@@ -119,7 +119,7 @@ The per-project index, `https://pypi.org/simple/{name}/` with `Accept: applicati
 **Used by:** Background worker (`worker/background.go` → `SyncDownloads`)  
 **Provides:** Ranked list of top packages by 30-day download count  
 **Fetched:** Once every 6 hours (alongside the PyPI Simple index sync)  
-**Purpose:** Populates download counts in the FTS5 search index so search results can be ranked by popularity  
+**Purpose:** Populates download counts for the top 15,000 packages in the FTS5 search index so search results can be ranked by popularity  
 **Auth:** None
 
 ## Timeout Policy

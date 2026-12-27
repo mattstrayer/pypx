@@ -19,7 +19,7 @@ This directory documents how pypx works under the hood. Each file covers one sub
 ## Quick mental model
 
 ```
-User types "requests" → FTS5 search (SQLite) → results from 780K-package index
+User types "requests" → FTS5 search (SQLite) → results from 980K-package index
 User visits /packages/requests →
   Nuxt SSR fetches Go API → Go API checks two-tier cache →
     cache miss: fetch PyPI + enrich (deps, wheels, Python versions, cadence) → cache 1hr
