@@ -4,8 +4,11 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/pypx/api/internal/sqlitedsn"
 	_ "modernc.org/sqlite"
 )
 
@@ -25,27 +28,20 @@ type Cache struct {
 // New opens (or creates) a SQLite database at dsn and initialises the cache
 // table. Use ":memory:" for an ephemeral in-process cache.
 func New(dsn string) (*Cache, error) {
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", sqlitedsn.File(dsn))
 	if err != nil {
 		return nil, err
 	}
 
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
-		_ = db.Close()
-		return nil, err
+	if dsn == ":memory:" {
+		// Each connection to ":memory:" opens its own empty database, so the
+		// pool must hold exactly one, and it must never be recycled.
+		db.SetMaxOpenConns(1)
+	} else {
+		db.SetMaxOpenConns(25)
+		db.SetMaxIdleConns(5)
+		db.SetConnMaxLifetime(5 * time.Minute)
 	}
-	if _, err := db.Exec(`PRAGMA synchronous=NORMAL`); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-
-	db.SetMaxOpenConns(25)
-	db.SetMaxIdleConns(5)
-	db.SetConnMaxLifetime(5 * time.Minute)
 
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS cache (
@@ -74,7 +70,41 @@ func (c *Cache) Set(key string, value []byte, _ time.Duration) error {
 		`INSERT OR REPLACE INTO cache (key, value, created_at) VALUES (?, ?, ?)`,
 		key, row, time.Now().Unix(),
 	)
+	if err != nil {
+		logSetFailure(key, err)
+	}
 	return err
+}
+
+// setFailureLogInterval spaces the log lines for one key family. Handlers
+// ignore the error Set returns, so this line is the only sign that a database
+// is dropping writes; a database that is locked or full fails every Set, and a
+// line each would flood the log.
+const setFailureLogInterval = time.Minute
+
+var setFailureLog struct {
+	sync.Mutex
+	last map[string]time.Time
+}
+
+// logSetFailure logs a failed Set, at most once per interval for each key
+// family (the part of the key before the first colon).
+func logSetFailure(key string, err error) {
+	family := key
+	if i := strings.IndexByte(key, ':'); i >= 0 {
+		family = key[:i]
+	}
+
+	setFailureLog.Lock()
+	defer setFailureLog.Unlock()
+	if setFailureLog.last == nil {
+		setFailureLog.last = make(map[string]time.Time)
+	}
+	if time.Since(setFailureLog.last[family]) < setFailureLogInterval {
+		return
+	}
+	setFailureLog.last[family] = time.Now()
+	log.Printf("cache: set %q failed (logged once a minute per %q family): %v", key, family, err)
 }
 
 // getWithTime retrieves the value stored under key along with its original

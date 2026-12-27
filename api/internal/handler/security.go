@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -37,10 +36,11 @@ func NewSecurityHandler(osvClient *osv.Client, c cache.Cacher, pkg packageFetche
 	return &SecurityHandler{osv: osvClient, cache: c, pkg: pkg}
 }
 
-// fetchSecurity returns security data for a package, using the cache when available.
-// Returns the decoded SecurityResponse, the raw JSON bytes, and any error.
-// On upstream failure, falls back to stale cache data if available.
-func (h *SecurityHandler) fetchSecurity(ctx context.Context, name, version string) (SecurityResponse, []byte, error) {
+// fetchSecurity returns security data for a package. A stale answer is returned
+// at once and refreshed in the background; a miss is fetched once however many
+// visitors ask for it. It returns the decoded SecurityResponse, the encoded JSON,
+// and whether the answer is fresh.
+func (h *SecurityHandler) fetchSecurity(ctx context.Context, name, version string) (SecurityResponse, []byte, bool, error) {
 	// v2: entries cached before records were merged by alias list one advisory
 	// per record id and keep fixed_in as a string.
 	cacheKey := "security:v2:" + strings.ToLower(name)
@@ -48,44 +48,34 @@ func (h *SecurityHandler) fetchSecurity(ctx context.Context, name, version strin
 		cacheKey += ":" + version
 	}
 
-	if data, _, err := h.cache.Get(cacheKey, securityTTL); err == nil && data != nil {
-		var resp SecurityResponse
-		if jsonErr := json.Unmarshal(data, &resp); jsonErr == nil {
-			return resp, data, nil
+	resp, entry, err := cache.LoadJSON(ctx, h.cache, cacheKey, securityTTL, func(ctx context.Context) (SecurityResponse, bool, error) {
+		vulns, err := h.osv.FetchVulns(ctx, name, version)
+		if err != nil {
+			return SecurityResponse{}, false, err
 		}
-	}
-
-	vulns, err := h.osv.FetchVulns(ctx, name, version)
-	if err != nil {
-		// Serve stale cache on error rather than failing the request.
-		if data, _, cacheErr := h.cache.Get(cacheKey, 0); cacheErr == nil && data != nil {
-			var resp SecurityResponse
-			if jsonErr := json.Unmarshal(data, &resp); jsonErr == nil {
-				return resp, data, nil
-			}
+		if vulns == nil {
+			vulns = []osv.VulnInfo{}
 		}
-		return SecurityResponse{}, nil, err
-	}
-
-	if vulns == nil {
-		vulns = []osv.VulnInfo{}
-	}
-
-	resp := SecurityResponse{
-		Package:   name,
-		Version:   version,
-		Vulns:     vulns,
-		CheckedAt: time.Now().UTC().Format(time.RFC3339),
-	}
-
-	encoded, err := json.Marshal(resp)
+		return SecurityResponse{
+			Package:   name,
+			Version:   version,
+			Vulns:     vulns,
+			CheckedAt: time.Now().UTC().Format(time.RFC3339),
+		}, false, nil
+	})
 	if err != nil {
-		return SecurityResponse{}, nil, err
+		return SecurityResponse{}, nil, false, err
 	}
+	return resp, entry.Data, entry.Fresh, nil
+}
 
-	h.cache.Set(cacheKey, encoded, securityTTL) //nolint:errcheck
-
-	return resp, encoded, nil
+// securityCacheControl lets a client keep a fresh answer for the full TTL and a
+// stale one for a minute, so the browser asks again once the refresh has landed.
+func securityCacheControl(fresh bool) string {
+	if fresh {
+		return "public, max-age=86400"
+	}
+	return "public, max-age=60"
 }
 
 // resolveVersion returns the version to check: the ?version= asked for, or the
@@ -124,13 +114,13 @@ func (h *SecurityHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, encoded, err := h.fetchSecurity(r.Context(), name, version)
+	_, encoded, fresh, err := h.fetchSecurity(r.Context(), name, version)
 	if err != nil {
 		http.Error(w, "failed to fetch security data", http.StatusBadGateway)
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", securityCacheControl(fresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
@@ -146,7 +136,7 @@ func (h *SecurityHandler) GetText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, _, err := h.fetchSecurity(r.Context(), name, version)
+	resp, _, fresh, err := h.fetchSecurity(r.Context(), name, version)
 	if err != nil {
 		http.Error(w, "failed to fetch security data", http.StatusBadGateway)
 		return
@@ -159,7 +149,7 @@ func (h *SecurityHandler) GetText(w http.ResponseWriter, r *http.Request) {
 		Vulns:     resp.Vulns,
 	})
 
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", securityCacheControl(fresh))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }

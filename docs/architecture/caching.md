@@ -6,34 +6,35 @@ pypx uses a two-tier cache: a fast in-memory LRU layer in front of a persistent 
 
 ## Architecture
 
+Handlers read through `cache.Load` (`cache/load.go`), which decides what a lookup costs:
+
 ```mermaid
 graph TD
-    Request["Incoming request"] --> MemCheck{"Memory cache\nhit?"}
+    Request["Incoming request"] --> Get{"Cache lookup\n(memory, then SQLite)"}
 
-    MemCheck -->|"Yes (fresh)"| Return1["Return cached value"]
+    Get -->|"Fresh"| Return1["Return cached value"]
 
-    MemCheck -->|"No"| SQLCheck{"SQLite cache\nhit?"}
+    Get -->|"Stale"| StaleReturn["Return stale value immediately"]
+    StaleReturn --> Background["Rebuild in the background\n(one build per key)"]
 
-    SQLCheck -->|"Yes (fresh)"| Promote["Promote to memory cache"]
-    Promote --> Return2["Return cached value"]
-
-    SQLCheck -->|"Yes (stale)"| StaleReturn["Return stale value immediately"]
-    StaleReturn --> Background["Spawn background goroutine\nto refresh from live source"]
-
-    SQLCheck -->|"No"| LiveFetch["Fetch from live source\n(PyPI / GitHub / OSV / etc.)"]
-    LiveFetch --> Store["Store in SQLite\nStore in memory"]
-    Store --> Return3["Return fresh value"]
+    Get -->|"Miss"| Build["Build from the live source\n(PyPI / GitHub / OSV / etc.)\none build per key, however many requests wait"]
+    Background --> Build
+    Build -->|"Complete"| Store["Store in SQLite and memory"]
+    Build -->|"Partial or failed"| Skip["Store nothing\nstale value stays"]
+    Store --> Return3["Return value"]
+    Skip --> Return3
 ```
 
 ## Memory Cache (`cache/memory.go`)
 
-An LRU (least-recently-used) cache holding up to **1,000 entries** in process memory.
+An LRU (least-recently-used) cache in front of SQLite, bounded to **1,000 entries and 128 MiB**.
 
-- Initialized at startup: `cache.NewMemoryCache(sqliteCache, 1000)`
+- Initialized at startup: `cache.NewMemoryCache(sqliteCache, 1000, cache.WithMaxBytes(128<<20))`
 - On a hit: returns the value immediately, no disk I/O
 - On a miss: delegates to SQLite, then promotes the result to memory
-- On eviction: removes the oldest entry when capacity is exceeded
+- On eviction: removes the oldest entry when either bound is exceeded
 - Not persisted — cleared on process restart (SQLite serves as the durable backing store)
+- `Clear()` empties it. The API calls it on `SIGHUP`, which the Invalidate Cache workflow sends after deleting rows from SQLite; without it the memory tier would keep serving the purged rows until restart.
 
 ## SQLite Cache (`cache/sqlite.go`)
 
@@ -50,14 +51,16 @@ CREATE TABLE cache (
 
 WAL mode is enabled for concurrent read performance (multiple goroutines can read simultaneously without blocking).
 
+SQLite pragmas belong to one connection, and `database/sql` opens and recycles connections on its own, so `busy_timeout`, `journal_mode` and `synchronous` are set in the DSN (`internal/sqlitedsn`) and apply to every pooled connection. A pragma run with `db.Exec` would reach only the connection that happened to serve it, and concurrent writes on the others would fail at once with `SQLITE_BUSY`. The search index uses the same DSN, with `_txlock=immediate` because all its transactions write.
+
 **Operations:**
-- `Get(key, ttl)` — returns `(value, fresh bool, err)`. If `created_at + ttl < now`, returns value with `fresh=false`.
-- `Set(key, value)` — upserts with current timestamp.
-- `Delete(key)` — explicit invalidation (not currently used, reserved for future use).
+- `Get(key, ttl)` — returns `(value, fresh bool, err)`. If `created_at + ttl < now`, returns value with `fresh=false`. A stale row is never deleted.
+- `Set(key, value, ttl)` — upserts with current timestamp; the ttl is not stored. A failed write is logged (once a minute per key prefix) and returned.
+- `Delete(key)` — explicit invalidation.
 
-## Stale-While-Revalidate
+## Load: stale-while-revalidate, one build per key
 
-For most endpoints, pypx serves stale data immediately and refreshes in the background. This keeps response times fast even when cache entries have expired.
+`cache.Load(ctx, cacher, key, ttl, fetch)` and the typed `cache.LoadJSON` serve package metadata (`raw:`), stats, security, extras, changelog and popular.
 
 ```mermaid
 sequenceDiagram
@@ -66,20 +69,29 @@ sequenceDiagram
     participant Cache
     participant Source as Live Source
 
-    Client->>Handler: GET /api/packages/requests
-    Handler->>Cache: Get("pkg:requests", ttl=1hr)
+    Client->>Handler: GET /api/packages/requests/security
+    Handler->>Cache: Get("security:v2:requests:2.32.3", ttl=24h)
     Cache-->>Handler: Stale value (fresh=false)
     Handler-->>Client: Stale value (immediate response)
-    Note over Handler: Goroutine spawned
+    Note over Handler: One build per key
     Handler->>Source: Fetch fresh data
     Source-->>Handler: Fresh data
-    Handler->>Cache: Set("pkg:requests", fresh data)
+    Handler->>Cache: Set("security:v2:requests:2.32.3", fresh data)
     Note over Handler: Next request gets fresh data
 ```
 
-Endpoints that use stale-while-revalidate: package metadata, stats, security, extras, popular.
+- **One build per key.** Concurrent misses for a key, and a stale refresh running at the same time, share one fetch (`singleflight`). Twenty visitors at a cold cache cost one upstream call.
+- **The build outlives the request.** It runs on a context detached from the request, with its own 30-second timeout, so a visitor who closes the tab does not cancel the fetch for the others waiting on it or leave a half-built answer behind. The request's own context only bounds how long that caller waits.
+- **A failure is never stored.** A fetch that returns an error stores nothing; a stale value stays and is served. A fetch that returns a `Partial` value (a rate-limited GitHub, a pypistats 429, a conda-forge outage) is served to the waiting requests with `Cache-Control: public, max-age=60`, but it is not stored and never replaces a stale value, so the next request asks the upstream again.
+- **`RefetchStale()`** makes `Load` wait for a fresh build instead of serving stale. The package page uses it so `pkg:{name}` is never stamped fresh from a stale `raw:{name}`.
 
-Endpoints that do **not** use stale-while-revalidate: changelog (7-day TTL is long enough), docs (indefinite TTL — keyed by version, so a version's docs never change).
+`pkg:{name}` has its own stale path in `PackageHandler.Get`, built on `cache.RefreshInBackground`, which shares the same per-key build group.
+
+Endpoints that do **not** use stale-while-revalidate: docs (indefinite TTL — keyed by version, so a version's docs never change) and diff (also keyed by two versions; stored only when every section answered).
+
+## Invalidating the cache
+
+The **Invalidate Cache** workflow deletes rows by key prefix from `pypx.db` and then sends `SIGHUP` to the `api` container, which clears the memory tier (`docker compose kill -s HUP api`). Rows are rebuilt on the next request.
 
 ## Cache Key Naming
 
@@ -91,21 +103,26 @@ Endpoints that do **not** use stale-while-revalidate: changelog (7-day TTL is lo
 | `changelog:{name}` | `changelog:requests` | 7 days |
 | `security:v2:{name}:{version}` | `security:v2:requests:2.32.3` | 24 hours |
 | `extras:{name}` | `extras:requests` | 24 hours |
-| `docs:{name}:{version}` | `docs:requests:2.31.0` | Indefinite (0 = no expiry) |
-| `docs-err:{name}:{version}` | `docs-err:requests:2.31.0` | 5 minutes |
-| `popular` | `popular` | 1 hour |
+| `docs:v{ExtractorVersion}:{name}:{version}` | `docs:v4:requests:2.31.0` | Indefinite (0 = no expiry) |
+| `docs-err:v{ExtractorVersion}:{name}:{version}` | `docs-err:v4:requests:2.31.0` | 5 minutes |
+| `typed:{name}:{version}` | `typed:requests:2.31.0` | Indefinite; written only when the wheel was read |
+| `diff:` / `diffjson:` | | Indefinite; written only when every section answered |
+| `popular:{limit}` | `popular:12` | 6 hours |
 
 ## HTTP Cache-Control Headers
 
-The API also sets `Cache-Control` headers on responses, which Cloudflare uses for edge caching:
+The API also sets `Cache-Control` headers on responses, which Cloudflare uses for edge caching. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed.
 
-| Endpoint | `Cache-Control` |
-|---|---|
-| Package metadata | `public, max-age=3600` (1 hour) |
-| Stats | `public, max-age=86400` (24 hours) |
-| Changelog | `public, max-age=604800` (7 days) |
-| Search | `public, max-age=300` (5 minutes) |
-| Docs | `public, max-age=31536000, immutable` (1 year, versioned) |
+| Endpoint | Fresh | Stale or partial |
+|---|---|---|
+| Package metadata | `public, max-age=3600` (1 hour) | same |
+| Stats | `public, max-age=86400` (24 hours) | `public, max-age=60` |
+| Security, extras | `public, max-age=86400` (24 hours) | `public, max-age=60` |
+| Changelog | `public, max-age=604800` (7 days) | `public, max-age=60` |
+| Popular | `public, max-age=21600` (6 hours) | `public, max-age=60` |
+| Diff | `public, max-age=31536000, immutable` (1 year, versioned) | `public, max-age=300`, when a section failed and the diff was not stored |
+| Search | `public, max-age=300` (5 minutes) | |
+| Docs | `public, max-age=31536000, immutable` (1 year, versioned) | |
 
 This means popular packages are served directly from Cloudflare's edge on repeat visits — the Go API is never hit.
 

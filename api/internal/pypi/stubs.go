@@ -27,30 +27,42 @@ type TypeSupport struct {
 // Returns TypeSupport with Status "stubs" if found, "untyped" otherwise.
 // It never returns "typed" — the extras handler upgrades Status to "typed"
 // separately via CheckPyTyped when the wheel ships a py.typed marker.
-func CheckTypeSupport(ctx context.Context, c *Client, name string) TypeSupport {
+//
+// The error is non-nil when "untyped" is only a guess because a lookup failed
+// and no stub package turned up; the caller should not remember that answer.
+func CheckTypeSupport(ctx context.Context, c *Client, name string) (TypeSupport, error) {
 	candidates := []string{
 		"types-" + name,
 		name + "-stubs",
 	}
+	var lookupErr error
 	for _, candidate := range candidates {
-		if packageExists(ctx, c, candidate) {
-			return TypeSupport{Status: "stubs", StubsPackage: candidate}
+		exists, err := packageExists(ctx, c, candidate)
+		if exists {
+			return TypeSupport{Status: "stubs", StubsPackage: candidate}, nil
+		}
+		if err != nil {
+			lookupErr = err
 		}
 	}
-	return TypeSupport{Status: "untyped"}
+	return TypeSupport{Status: "untyped"}, lookupErr
 }
 
-// packageExists returns true if the named package exists on PyPI.
-func packageExists(ctx context.Context, c *Client, name string) bool {
+// packageExists reports whether the named package exists on PyPI. The error is
+// non-nil when PyPI could not say.
+func packageExists(ctx context.Context, c *Client, name string) (bool, error) {
 	url := fmt.Sprintf("%s/pypi/%s/json", c.baseURL, name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 	if err != nil {
-		return false
+		return false, err
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return false
+		return false, err
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if transientStatus(resp.StatusCode) {
+		return false, fmt.Errorf("pypi: HEAD %s returned %d", name, resp.StatusCode)
+	}
+	return resp.StatusCode == http.StatusOK, nil
 }

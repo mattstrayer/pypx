@@ -1,6 +1,12 @@
 package cache
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -128,5 +134,83 @@ func TestPurgeDocsBefore(t *testing.T) {
 		if !gone[k] && data == nil {
 			t.Errorf("%s should be kept", k)
 		}
+	}
+}
+
+// Source: the cache-refresh audit. The pragmas were run with db.Exec, which
+// reaches one pooled connection; every other connection ran with busy_timeout 0
+// and failed concurrent writes with SQLITE_BUSY. The test holds several
+// connections open at once so the pool must create distinct ones.
+func TestEveryPooledConnectionHasTheBusyTimeoutAndSyncMode(t *testing.T) {
+	c, err := New(t.TempDir() + "/cache.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	const conns = 6
+	held := make([]*sql.Conn, 0, conns)
+	defer func() {
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+	}()
+	for range conns {
+		conn, err := c.db.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, conn)
+	}
+
+	for i, conn := range held {
+		var busy, synchronous int
+		var journal string
+		if err := conn.QueryRowContext(context.Background(), `PRAGMA busy_timeout`).Scan(&busy); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.QueryRowContext(context.Background(), `PRAGMA synchronous`).Scan(&synchronous); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.QueryRowContext(context.Background(), `PRAGMA journal_mode`).Scan(&journal); err != nil {
+			t.Fatal(err)
+		}
+		if busy != 5000 || synchronous != 1 || journal != "wal" {
+			t.Errorf("connection %d: busy_timeout=%d synchronous=%d journal_mode=%s, want 5000, 1 (NORMAL), wal", i, busy, synchronous, journal)
+		}
+	}
+}
+
+// Source: the cache-refresh audit reproduced 928 failed writes of 1000 with 25
+// goroutines writing 200 KiB values to a file database, while handlers ignored
+// the errors and served an uncached answer every time.
+func TestConcurrentSetsDoNotFailWithBusy(t *testing.T) {
+	c, err := New(t.TempDir() + "/cache.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	value := bytes.Repeat([]byte("changelog entry text. "), 200<<10/22)
+	const writers, perWriter = 8, 15
+	var wg sync.WaitGroup
+	var failed atomic.Int32
+	var firstErr atomic.Value
+	for w := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range perWriter {
+				if err := c.Set(fmt.Sprintf("changelog:pkg%d-%d", w, i), value, time.Hour); err != nil {
+					failed.Add(1)
+					firstErr.CompareAndSwap(nil, err.Error())
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if failed.Load() != 0 {
+		t.Errorf("%d of %d Sets failed, first: %v", failed.Load(), writers*perWriter, firstErr.Load())
 	}
 }

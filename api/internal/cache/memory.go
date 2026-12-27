@@ -172,6 +172,19 @@ func (mc *MemoryCache) Delete(key string) error {
 	return mc.sqlite.Delete(key)
 }
 
+// Clear drops every entry from the memory tier and leaves SQLite as it is. A
+// memory hit is answered without reading SQLite, so rows deleted from the
+// database file behind the process's back stay visible until the memory tier
+// is cleared. SQLite still holds every row worth keeping, so the tier refills
+// from it on demand.
+func (mc *MemoryCache) Clear() {
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	mc.ll.Init()
+	clear(mc.items)
+	mc.curBytes = 0
+}
+
 // Close closes the underlying SQLite cache.
 func (mc *MemoryCache) Close() error {
 	return mc.sqlite.Close()

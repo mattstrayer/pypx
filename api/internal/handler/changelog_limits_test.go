@@ -17,12 +17,14 @@ import (
 )
 
 // getChangelog serves a package whose GitHub repository answers with
-// changelogFile for CHANGELOG.md and nothing else, and returns the decoded
-// changelog response.
+// changelogFile for CHANGELOG.md, the only name its root listing holds, and
+// nothing else, and returns the decoded changelog response.
 func getChangelog(t *testing.T, changelogFile string) (source string, entries []changelog.Entry, bodyBytes int) {
 	t.Helper()
 	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/repos/owner/repo/contents":
+			w.Write([]byte(`[{"name":"CHANGELOG.md","type":"file"}]`)) //nolint:errcheck
 		case "/repos/owner/repo/contents/CHANGELOG.md":
 			w.Write([]byte(changelogFile)) //nolint:errcheck
 		case "/repos/owner/repo/releases", "/repos/owner/repo/tags":

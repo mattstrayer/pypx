@@ -1,10 +1,14 @@
 package search
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -796,5 +800,72 @@ func TestCount(t *testing.T) {
 	}
 	if n != 2 {
 		t.Errorf("Count = %d, want 2", n)
+	}
+}
+
+// Source: the cache-refresh audit. The busy timeout was set with db.Exec, which
+// reaches one pooled connection, so concurrent writers on any other connection
+// failed at once with SQLITE_BUSY.
+func TestEveryPooledIndexConnectionHasTheBusyTimeout(t *testing.T) {
+	idx, err := NewIndex(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+
+	ctx := context.Background()
+	var held []*sql.Conn
+	defer func() {
+		for _, c := range held {
+			_ = c.Close()
+		}
+	}()
+	for range 6 {
+		c, err := idx.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+	}
+	for i, c := range held {
+		var busy, synchronous int
+		if err := c.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil {
+			t.Fatal(err)
+		}
+		if busy != 5000 || synchronous != 1 {
+			t.Errorf("connection %d: busy_timeout=%d synchronous=%d, want 5000 and 1 (NORMAL)", i, busy, synchronous)
+		}
+	}
+}
+
+func TestConcurrentIndexWritesDoNotFailWithBusy(t *testing.T) {
+	idx, err := NewIndex(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+
+	var wg sync.WaitGroup
+	var failures atomic.Int32
+	var first atomic.Value
+	for w := range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 25 {
+				name := fmt.Sprintf("pkg-%d-%d", w, i)
+				if err := idx.Upsert(PackageEntry{Name: name, Summary: "a package", Downloads: int64(i)}); err != nil {
+					failures.Add(1)
+					first.CompareAndSwap(nil, err.Error())
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if failures.Load() != 0 {
+		t.Errorf("%d of 150 upserts failed, first: %v", failures.Load(), first.Load())
 	}
 }

@@ -1,33 +1,36 @@
 # Changelog
 
-pypx renders changelogs by fetching from multiple possible sources in parallel and returning the first non-empty result. The system is designed to work across the wide variety of how Python packages publish their changes.
+pypx renders changelogs by fetching from multiple possible sources and returning the first non-empty result by priority. The system is designed to work across the wide variety of how Python packages publish their changes.
 
 **Source:** `api/internal/changelog/`, `api/internal/github/`, `api/internal/gitlab/`
 
 ## Source Registry Pattern
 
+The registry runs sources in stages. Sources within a stage run concurrently; a later stage runs only when every earlier stage produced no entries, so the one source that costs a request per tag is kept for last.
+
 ```mermaid
 graph TD
     CH["ChangelogHandler.Get()"]
-    CH --> R["Registry.Fetch(ctx)\nFire all sources concurrently"]
+    CH --> R["Registry.Fetch(ctx)"]
 
-    subgraph Sources ["Sources (run in parallel)"]
+    subgraph Stage1 ["Stage 1 (run in parallel)"]
         S1["GitHub Releases\npriority: 1"]
         S2["GitHub CHANGELOG file\npriority: 2"]
-        S3["GitHub Tags\npriority: 3"]
-        S4["GitLab Releases\npriority: 4"]
-        S5["GitLab CHANGELOG file\npriority: 5"]
-        S6["GitLab Tags\npriority: 6"]
     end
 
-    R --> S1 & S2 & S3 & S4 & S5 & S6
+    subgraph Stage2 ["Stage 2 (only if stage 1 found nothing)"]
+        S3["GitHub Tags\npriority: 3"]
+    end
 
-    S1 & S2 & S3 & S4 & S5 & S6 -->|"results"| R
+    R --> S1 & S2
+    S1 & S2 -->|"nothing found"| S3
 
-    R --> Select["Select first non-empty result\nby ascending priority number"]
+    S1 & S2 & S3 -->|"results"| Select["Select first non-empty result\nby ascending priority number"]
     Select --> Render["Render entries to HTML\n(goldmark + Chroma highlighting)"]
-    Render --> Cache["Cache 7 days\n(key: changelog:{name})"]
+    Render --> Cache["Cache 7 days\n(key: changelog:{name})\nonly when complete"]
 ```
+
+GitLab sources are registered the same way: releases and the changelog file in the first stage, tags in the second.
 
 ## Source Interface
 
@@ -35,24 +38,34 @@ Every source implements a common interface:
 
 ```go
 type Source interface {
+    Name() string
     Fetch(ctx context.Context) ([]Entry, error)
-    Priority() int
 }
 
 type Entry struct {
-    Version   string
-    Date      time.Time
-    Body      string  // Raw markdown or parsed text
+    Version     string
+    TagName     string
+    Title       string
+    Body        string
+    BodyHTML    string
+    PublishedAt string
+    URL         string
 }
 ```
 
-The registry fires all sources in goroutines started with `safego.Go`, collects results into a channel, and after all goroutines complete, picks the first non-empty result sorted by `Priority()`. A source that panics counts as a failed source.
+Within a stage the registry starts every source in its own goroutine (`safego.Go`) and resolves the winner as results arrive. A source is returned only once every higher-priority source has finished with no entries; the lower-priority sources still running are then cancelled, which also saves rate-limit budget. A source that panics counts as a failed source.
+
+A source returns an error only when it could not find out, not when there was nothing to find. A rate-limited GitHub, a 5xx, or a cancelled context is an error; a repository without releases is an empty result.
+
+## Incomplete results
+
+`Result.Incomplete` is true when the answer may not be the final one: a source ranking above the winner returned an error (releases failed, so the changelog file won), or nothing won and some source failed or the context ended. The handler serves an incomplete result but does not store it, and marks it `Cache-Control: public, max-age=60`, so a GitHub rate limit or a closed browser tab cannot leave a "no changelog" answer cached for seven days.
 
 ### Limits
 
 Any package can point at a repository with a very large changelog or very long release notes, so the response is bounded:
 
-- A changelog file over 2 MiB is not read; its source is dropped (`changelog.ErrFileTooLarge`) instead of truncated, because a cut file ends mid-entry.
+- A changelog file over 2 MiB is not read; its source is dropped (`changelog.ErrFileTooLarge`) instead of truncated, because a cut file ends mid-entry. The file stays over the cap however often it is read, so this is a settled "no usable file": the answer is not incomplete and is cached like any other.
 - At most 200 entries are kept (the newest first), each body is cut to 32 KiB, and entries stop once their bodies together pass 2 MiB.
 
 ## Source Implementations
@@ -61,10 +74,10 @@ Any package can point at a repository with a very large changelog or very long r
 Fetches `GET /repos/{owner}/{repo}/releases`. Maps each GitHub release to an `Entry` using the release tag as version, `published_at` as date, and the release body (markdown) as content. Most actively maintained packages use this.
 
 ### GitHub File (`github.FileSource`)
-Looks for a `CHANGELOG.md`, `CHANGELOG.rst`, `CHANGES.md`, or `HISTORY.md` file in the repo root via `GET /repos/{owner}/{repo}/contents/{path}`. If found, parses the file into versioned entries using the changelog parser.
+Lists the repo root once with `GET /repos/{owner}/{repo}/contents`, matches the candidate names (`CHANGELOG.md`, `CHANGES.rst`, `HISTORY.md`, and so on) against the listing without regard to case, and reads the one file that matches with `GET /repos/{owner}/{repo}/contents/{name}`. That is two requests however many names are candidates. The content is parsed into versioned entries using the changelog parser.
 
 ### GitHub Tags (`github.TagsSource`)
-Fetches tag list and commit messages as a fallback for packages that tag releases but don't write release notes.
+Fetches the tag list, then one compare request per adjacent pair of tags to collect commit messages, as a fallback for packages that tag releases but don't write release notes. Only the newest 10 pairs are compared, and the source runs only when releases and the changelog file found nothing. A rate limit ends the run at once.
 
 ### GitLab equivalents
 `gitlab.ReleasesSource`, `gitlab.FileSource`, `gitlab.TagsSource` — mirror the GitHub implementations but call the GitLab API. Used when the package's `project_url` points to `gitlab.com`.
@@ -99,6 +112,10 @@ graph LR
     Parse -->|"No match"| Empty["Return empty changelog"]
 ```
 
+## GitHub rate limits
+
+GitHub signals a spent limit with `429`, or with `403` and `X-RateLimit-Remaining: 0` or `Retry-After`. The client returns `github.ErrRateLimited` for these and then makes no requests until the reset time GitHub named (one minute when it named none, one hour at most). A `403` without those headers is an ordinary refusal, such as a blocked repository, and still means "nothing here".
+
 ## Cache
 
-Changelog results are cached for **7 days** under the key `changelog:{name}`. This is a long TTL because changelogs change infrequently and the GitHub/GitLab API calls are the most rate-limit-sensitive operations in the system. Unlike most other endpoints, changelog does not use stale-while-revalidate — it simply returns the cached HTML or fetches fresh.
+Changelog results are cached for **7 days** under the key `changelog:{name}`. This is a long TTL because changelogs change infrequently and the GitHub/GitLab API calls are the most rate-limit-sensitive operations in the system. A row past its TTL is served stale and rebuilt in the background (see [Caching](caching.md)), concurrent cold requests for one package share one build, and the build runs on a context detached from the request so a closed tab does not abandon it. An incomplete result is served but not stored.

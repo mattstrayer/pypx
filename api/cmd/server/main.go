@@ -28,6 +28,32 @@ import (
 	"github.com/pypx/goopy"
 )
 
+// clearMemoryOnSIGHUP empties the memory tier of the cache whenever the process
+// receives SIGHUP, until the returned function is called. The Invalidate Cache
+// workflow deletes rows straight from the database file, and the memory tier
+// answers before SQLite is read, so without this a purge would not reach
+// readers until the next restart.
+func clearMemoryOnSIGHUP(c *cache.MemoryCache) (stop func()) {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-hup:
+				c.Clear()
+				log.Println("memory cache cleared (SIGHUP)")
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(hup)
+		close(done)
+	}
+}
+
 func main() {
 	port := os.Getenv("API_PORT")
 	if port == "" {
@@ -53,6 +79,9 @@ func main() {
 	}()
 	c := cache.NewMemoryCache(sqliteCache, 1000, cache.WithMaxBytes(128<<20))
 	defer func() { _ = c.Close() }()
+
+	stopHangup := clearMemoryOnSIGHUP(c)
+	defer stopHangup()
 
 	pypiClient := pypi.NewClient()
 	pkgHandler := handler.NewPackageHandler(pypiClient, c)
