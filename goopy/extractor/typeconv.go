@@ -6,11 +6,64 @@ import (
 	"github.com/pypx/goopy/token"
 )
 
+// maxTypeDepth bounds how deep a TypeExpr tree goes. An annotation nested deeper than
+// any real one is kept as a single name, so the tree stays shallow for whatever walks
+// it later, in the API and in the browser.
+const maxTypeDepth = 64
+
 // exprToTypeExpr converts an AST expression to a model TypeExpr.
 func exprToTypeExpr(expr ast.Expr) *model.TypeExpr {
 	if expr == nil {
 		return nil
 	}
+	switch expr.(type) {
+	case *ast.Name, *ast.Constant:
+		// Nothing below these to cut out of a rendering.
+		return typeConv{}.convert(expr, 0)
+	}
+	// Rendering each level of a nested annotation again would copy it once per level,
+	// quadratic in its depth. Render it once; the Raw of every part is then a piece
+	// of that text, sharing its memory.
+	text, spans := renderSpans(expr)
+	return typeConv{text: text, spans: spans}.convert(expr, 0)
+}
+
+// typeConv converts expressions that were all rendered into text, whose spans are
+// recorded.
+type typeConv struct {
+	text  string
+	spans map[ast.Expr]textSpan
+}
+
+// raw returns what exprToString returns for expr, cut out of the rendering when expr
+// is in it.
+func (c typeConv) raw(expr ast.Expr) string {
+	if n, ok := expr.(*ast.Name); ok {
+		return n.Name
+	}
+	sp, ok := c.spans[expr]
+	if !ok {
+		return exprToString(expr)
+	}
+	if exprPrecedence(expr) >= precTest {
+		return c.text[sp.start:sp.end]
+	}
+	// exprToString puts parentheses around what binds looser than a plain expression.
+	if sp.parenthesized {
+		return c.text[sp.outerStart:sp.outerEnd]
+	}
+	return "(" + c.text[sp.start:sp.end] + ")"
+}
+
+func (c typeConv) convert(expr ast.Expr, depth int) *model.TypeExpr {
+	if expr == nil {
+		return nil
+	}
+	if depth >= maxTypeDepth {
+		raw := c.raw(expr)
+		return &model.TypeExpr{Kind: model.TypeExprName, Name: raw, Raw: raw}
+	}
+	depth++
 
 	switch e := expr.(type) {
 	case *ast.Name:
@@ -31,21 +84,21 @@ func exprToTypeExpr(expr ast.Expr) *model.TypeExpr {
 
 	case *ast.Attribute:
 		// e.g., typing.Optional -> treat as the attr name for type resolution.
-		raw := exprToString(expr)
 		attrName := e.Attr
 		// For typing.X, treat as just X for type analysis purposes.
 		if n, ok := e.Value.(*ast.Name); ok && isTypingModule(n.Name) {
-			return exprToTypeExpr(&ast.Name{Name: attrName})
+			return c.convert(&ast.Name{Name: attrName}, depth)
 		}
+		raw := c.raw(expr)
 		return &model.TypeExpr{Kind: model.TypeExprName, Name: raw, Raw: raw}
 
 	case *ast.Subscript:
-		typeName := resolveTypeName(e.Value)
-		raw := exprToString(expr)
+		typeName := c.typeName(e.Value)
+		raw := c.raw(expr)
 
 		switch typeName {
 		case "Optional":
-			inner := exprToTypeExpr(e.Slice)
+			inner := c.convert(e.Slice, depth)
 			return &model.TypeExpr{
 				Kind:     model.TypeExprOptional,
 				Elements: []*model.TypeExpr{inner},
@@ -53,7 +106,7 @@ func exprToTypeExpr(expr ast.Expr) *model.TypeExpr {
 			}
 
 		case "Union":
-			elements := sliceToTypeExprs(e.Slice)
+			elements := c.slice(e.Slice, depth)
 			return &model.TypeExpr{
 				Kind:     model.TypeExprUnion,
 				Elements: elements,
@@ -67,10 +120,10 @@ func exprToTypeExpr(expr ast.Expr) *model.TypeExpr {
 				var argTypes []*model.TypeExpr
 				if argList, ok := tuple.Elts[0].(*ast.List); ok {
 					for _, arg := range argList.Elts {
-						argTypes = append(argTypes, exprToTypeExpr(arg))
+						argTypes = append(argTypes, c.convert(arg, depth))
 					}
 				}
-				retType := exprToTypeExpr(tuple.Elts[1])
+				retType := c.convert(tuple.Elts[1], depth)
 				return &model.TypeExpr{
 					Kind:    model.TypeExprCallable,
 					Args:    argTypes,
@@ -82,7 +135,7 @@ func exprToTypeExpr(expr ast.Expr) *model.TypeExpr {
 			return &model.TypeExpr{Kind: model.TypeExprName, Name: raw, Raw: raw}
 
 		case "Tuple":
-			elements := sliceToTypeExprs(e.Slice)
+			elements := c.slice(e.Slice, depth)
 			return &model.TypeExpr{
 				Kind:     model.TypeExprTuple,
 				Name:     "Tuple",
@@ -91,7 +144,7 @@ func exprToTypeExpr(expr ast.Expr) *model.TypeExpr {
 			}
 
 		case "Literal":
-			elements := sliceToTypeExprs(e.Slice)
+			elements := c.slice(e.Slice, depth)
 			return &model.TypeExpr{
 				Kind:     model.TypeExprLiteral,
 				Elements: elements,
@@ -100,7 +153,7 @@ func exprToTypeExpr(expr ast.Expr) *model.TypeExpr {
 
 		default:
 			// Generic type: list[int], Dict[str, int], etc.
-			args := sliceToTypeExprs(e.Slice)
+			args := c.slice(e.Slice, depth)
 			return &model.TypeExpr{
 				Kind: model.TypeExprGeneric,
 				Name: typeName,
@@ -110,87 +163,104 @@ func exprToTypeExpr(expr ast.Expr) *model.TypeExpr {
 		}
 
 	case *ast.BinOp:
+		raw := c.raw(expr)
 		if e.Op == token.PIPE {
-			elements := flattenUnion(expr)
-			raw := exprToString(expr)
 			return &model.TypeExpr{
 				Kind:     model.TypeExprUnion,
-				Elements: elements,
+				Elements: c.flattenUnion(expr, depth),
 				Raw:      raw,
 			}
 		}
 		// Other binary ops — just use raw string.
-		raw := exprToString(expr)
 		return &model.TypeExpr{Kind: model.TypeExprName, Name: raw, Raw: raw}
 
 	case *ast.Tuple:
 		elements := make([]*model.TypeExpr, len(e.Elts))
 		for i, elt := range e.Elts {
-			elements[i] = exprToTypeExpr(elt)
+			elements[i] = c.convert(elt, depth)
 		}
-		raw := exprToString(expr)
 		return &model.TypeExpr{
 			Kind:     model.TypeExprTuple,
 			Elements: elements,
-			Raw:      raw,
+			Raw:      c.raw(expr),
 		}
 
 	case *ast.Starred:
-		inner := exprToTypeExpr(e.Value)
-		raw := "*" + inner.Raw
+		inner := c.convert(e.Value, depth)
 		return &model.TypeExpr{
 			Kind: model.TypeExprUnpack,
 			Args: []*model.TypeExpr{inner},
-			Raw:  raw,
+			Raw:  "*" + inner.Raw,
 		}
 
 	case *ast.List:
 		// A list in a type context (e.g., Callable[[int, str], bool] inner part).
 		elements := make([]*model.TypeExpr, len(e.Elts))
 		for i, elt := range e.Elts {
-			elements[i] = exprToTypeExpr(elt)
+			elements[i] = c.convert(elt, depth)
 		}
-		raw := exprToString(expr)
 		return &model.TypeExpr{
 			Kind:     model.TypeExprTuple,
 			Elements: elements,
-			Raw:      raw,
+			Raw:      c.raw(expr),
 		}
 
 	default:
-		raw := exprToString(expr)
+		raw := c.raw(expr)
 		return &model.TypeExpr{Kind: model.TypeExprName, Name: raw, Raw: raw}
 	}
 }
 
-// flattenUnion collects all elements of a chain of | operators.
-func flattenUnion(expr ast.Expr) []*model.TypeExpr {
-	binOp, ok := expr.(*ast.BinOp)
-	if !ok || binOp.Op != token.PIPE {
-		return []*model.TypeExpr{exprToTypeExpr(expr)}
+// flattenUnion collects all elements of a chain of | operators. The chain is a spine
+// down the left, a thousand links long at most, so it is walked with a loop: the
+// members come out in source order, the leftmost first.
+func (c typeConv) flattenUnion(expr ast.Expr, depth int) []*model.TypeExpr {
+	var rights []ast.Expr
+	left := expr
+	for {
+		binOp, ok := left.(*ast.BinOp)
+		if !ok || binOp.Op != token.PIPE {
+			break
+		}
+		rights = append(rights, binOp.Right)
+		left = binOp.Left
 	}
-	var result []*model.TypeExpr
-	result = append(result, flattenUnion(binOp.Left)...)
-	result = append(result, flattenUnion(binOp.Right)...)
+	result := make([]*model.TypeExpr, 0, len(rights)+1)
+	result = c.appendMember(result, left, depth)
+	for i := len(rights) - 1; i >= 0; i-- {
+		result = c.appendMember(result, rights[i], depth)
+	}
 	return result
 }
 
-// sliceToTypeExprs converts a subscript slice expression to a slice of TypeExprs.
+// appendMember adds a member of a union. A member that is itself a union, as in
+// a | (b | c), contributes its own members.
+func (c typeConv) appendMember(result []*model.TypeExpr, member ast.Expr, depth int) []*model.TypeExpr {
+	if binOp, ok := member.(*ast.BinOp); ok && binOp.Op == token.PIPE {
+		if depth >= maxTypeDepth {
+			return append(result, c.convert(member, depth))
+		}
+		return append(result, c.flattenUnion(member, depth+1)...)
+	}
+	return append(result, c.convert(member, depth))
+}
+
+// slice converts a subscript slice expression to a slice of TypeExprs.
 // Handles both single elements and tuples (comma-separated).
-func sliceToTypeExprs(slice ast.Expr) []*model.TypeExpr {
+func (c typeConv) slice(slice ast.Expr, depth int) []*model.TypeExpr {
 	if tuple, ok := slice.(*ast.Tuple); ok {
 		result := make([]*model.TypeExpr, len(tuple.Elts))
 		for i, elt := range tuple.Elts {
-			result[i] = exprToTypeExpr(elt)
+			result[i] = c.convert(elt, depth)
 		}
 		return result
 	}
-	return []*model.TypeExpr{exprToTypeExpr(slice)}
+	return []*model.TypeExpr{c.convert(slice, depth)}
 }
 
-// resolveTypeName extracts the simple type name from an expression, resolving
-// typing module prefixes (e.g., typing.Optional -> "Optional").
-func resolveTypeName(expr ast.Expr) string {
+// typeName extracts the simple type name from an expression, resolving typing
+// module prefixes (e.g., typing.Optional -> "Optional").
+func (c typeConv) typeName(expr ast.Expr) string {
 	switch e := expr.(type) {
 	case *ast.Name:
 		return e.Name
@@ -198,10 +268,8 @@ func resolveTypeName(expr ast.Expr) string {
 		if n, ok := e.Value.(*ast.Name); ok && isTypingModule(n.Name) {
 			return e.Attr
 		}
-		return exprToString(expr)
-	default:
-		return exprToString(expr)
 	}
+	return c.raw(expr)
 }
 
 // isTypingModule returns true if name is a known typing module name.

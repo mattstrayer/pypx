@@ -374,6 +374,20 @@ func (c *Constant) Pos() token.Pos { return c.Position }
 func (c *Constant) End() token.Pos { return c.EndPos }
 func (c *Constant) exprNode()      {}
 
+// SourceText is part of an expression that the parser kept as source text, because
+// modeling it would cost a node per element: the elements of a literal or an
+// argument list past the first few thousand. It stands in for those elements as one
+// item of the list, and Text holds them as written, commas and all.
+type SourceText struct {
+	Position token.Pos
+	EndPos   token.Pos
+	Text     string
+}
+
+func (s *SourceText) Pos() token.Pos { return s.Position }
+func (s *SourceText) End() token.Pos { return s.EndPos }
+func (s *SourceText) exprNode()      {}
+
 // Call is a function call expression func(args, keywords).
 type Call struct {
 	Position token.Pos

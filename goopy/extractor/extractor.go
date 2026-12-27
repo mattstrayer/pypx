@@ -176,15 +176,21 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 
 		case *ast.If:
 			// Recurse into both branches. A TYPE_CHECKING body runs only under a
-			// type checker, so its imports bind no name at runtime.
-			first := len(m.ImportFroms)
-			e.extractStmts(s.Body, m, exports)
-			if isTypeCheckingTest(s.Test) {
-				for _, imp := range m.ImportFroms[first:] {
-					imp.NotExported = true
+			// type checker, so its imports bind no name at runtime. Each elif is an If
+			// alone in the else of the one before, so follow a chain of them with a
+			// loop instead of a stack frame each.
+			for ; s != nil; s = soleElif(s.Orelse) {
+				first := len(m.ImportFroms)
+				e.extractStmts(s.Body, m, exports)
+				if isTypeCheckingTest(s.Test) {
+					for _, imp := range m.ImportFroms[first:] {
+						imp.NotExported = true
+					}
+				}
+				if soleElif(s.Orelse) == nil {
+					e.extractStmts(s.Orelse, m, exports)
 				}
 			}
-			e.extractStmts(s.Orelse, m, exports)
 		}
 	}
 }
@@ -199,6 +205,16 @@ func isTypeCheckingTest(test ast.Expr) bool {
 		return t.Attr == "TYPE_CHECKING"
 	}
 	return false
+}
+
+// soleElif returns the If that is all of an else clause, which is how the parser
+// stores an elif, or nil.
+func soleElif(orelse []ast.Stmt) *ast.If {
+	if len(orelse) != 1 {
+		return nil
+	}
+	next, _ := orelse[0].(*ast.If)
+	return next
 }
 
 // extractFunction converts an AST FunctionDef into a model Function.
@@ -401,8 +417,12 @@ func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, module
 			e.extractClassStmts(s.Body, cls, moduleExports)
 
 		case *ast.If:
-			e.extractClassStmts(s.Body, cls, moduleExports)
-			e.extractClassStmts(s.Orelse, cls, moduleExports)
+			for ; s != nil; s = soleElif(s.Orelse) {
+				e.extractClassStmts(s.Body, cls, moduleExports)
+				if soleElif(s.Orelse) == nil {
+					e.extractClassStmts(s.Orelse, cls, moduleExports)
+				}
+			}
 		}
 	}
 }
@@ -944,13 +964,13 @@ func extractDocstring(stmt ast.Stmt) string {
 // Inside a block a plain assignment adds, because the condition is unknown and
 // every branch counts.
 func extractAllExports(body []ast.Stmt) *model.Exports {
-	var ex *model.Exports
+	var ex *exportList
 	var walk func(stmts []ast.Stmt, nested bool)
 	add := func(value ast.Expr) {
 		if ex == nil {
-			ex = &model.Exports{}
+			ex = newExportList()
 		}
-		addExportExpr(ex, value)
+		ex.addExpr(value)
 	}
 	// assign handles a plain assignment. "__all__ = __all__ + x" keeps the old
 	// list, because addExportExpr ignores __all__ itself.
@@ -976,14 +996,14 @@ func extractAllExports(body []ast.Stmt) *model.Exports {
 						add(s.Value)
 					case s.Op == token.MINUSEQ:
 						if ex != nil {
-							removeExportExpr(ex, s.Value)
+							ex.removeExpr(s.Value)
 						}
 					default:
 						// Any other operator cannot be read statically.
 						if ex == nil {
-							ex = &model.Exports{}
+							ex = newExportList()
 						}
-						ex.Dynamic = true
+						ex.dynamic = true
 					}
 				}
 			case *ast.AnnAssign:
@@ -1010,28 +1030,41 @@ func extractAllExports(body []ast.Stmt) *model.Exports {
 					add(&ast.List{Elts: c.Args})
 				case "remove":
 					if ex != nil {
-						removeExportExpr(ex, &ast.List{Elts: c.Args})
+						ex.removeExpr(&ast.List{Elts: c.Args})
 					}
 				}
 			case *ast.If:
-				walk(s.Body, true)
-				walk(s.Orelse, true)
+				for ; s != nil; s = soleElif(s.Orelse) {
+					walk(s.Body, true)
+					if soleElif(s.Orelse) == nil {
+						walk(s.Orelse, true)
+					}
+				}
 			case *ast.PassThrough:
 				walk(s.Body, true)
 			}
 		}
 	}
 	walk(body, false)
-	return ex
+	return ex.finish()
 }
 
 // refersToAll reports whether a __all__ expression reads __all__ itself.
 func refersToAll(e ast.Expr) bool {
+	// A chain of "+" is a spine down the left, so walk it with a loop.
+	for {
+		b, ok := e.(*ast.BinOp)
+		if !ok {
+			break
+		}
+		if refersToAll(b.Right) {
+			return true
+		}
+		e = b.Left
+	}
 	switch v := e.(type) {
 	case *ast.Name:
 		return v.Name == "__all__"
-	case *ast.BinOp:
-		return refersToAll(v.Left) || refersToAll(v.Right)
 	case *ast.List:
 		return slices.ContainsFunc(v.Elts, refersToAll)
 	case *ast.Tuple:
@@ -1042,9 +1075,52 @@ func refersToAll(e ast.Expr) bool {
 	return false
 }
 
-// removeExportExpr removes string literals from ex. Removing anything else marks
-// ex as Dynamic, because the result cannot be read statically.
-func removeExportExpr(ex *model.Exports, e ast.Expr) {
+// exportList builds the content of __all__. It indexes the names, because a module
+// may add and remove tens of thousands of them and a search of the list for each
+// would take as long as their count squared.
+type exportList struct {
+	names   []string
+	live    []bool         // live[i] is false once names[i] is removed
+	index   map[string]int // name to its position in names, for the live ones
+	refs    []string
+	refSeen map[string]struct{}
+	dynamic bool
+}
+
+func newExportList() *exportList {
+	return &exportList{index: map[string]int{}, refSeen: map[string]struct{}{}}
+}
+
+// finish returns the list as the model records it, or nil for a module that never
+// touches __all__.
+func (l *exportList) finish() *model.Exports {
+	if l == nil {
+		return nil
+	}
+	ex := &model.Exports{Refs: l.refs, Dynamic: l.dynamic}
+	if l.names != nil {
+		ex.Names = make([]string, 0, len(l.index))
+		for i, name := range l.names {
+			if l.live[i] {
+				ex.Names = append(ex.Names, name)
+			}
+		}
+	}
+	return ex
+}
+
+func (l *exportList) addName(name string) {
+	if _, ok := l.index[name]; ok {
+		return
+	}
+	l.index[name] = len(l.names)
+	l.names = append(l.names, name)
+	l.live = append(l.live, true)
+}
+
+// removeExpr removes string literals from the list. Removing anything else marks it
+// as Dynamic, because the result cannot be read statically.
+func (l *exportList) removeExpr(e ast.Expr) {
 	var elts []ast.Expr
 	switch v := e.(type) {
 	case *ast.List:
@@ -1054,71 +1130,91 @@ func removeExportExpr(ex *model.Exports, e ast.Expr) {
 	case *ast.Set:
 		elts = v.Elts
 	default:
-		ex.Dynamic = true
+		l.dynamic = true
 		return
 	}
 	for _, elt := range elts {
 		c, ok := elt.(*ast.Constant)
 		if !ok || c.Kind != "str" {
-			ex.Dynamic = true
+			l.dynamic = true
 			continue
 		}
-		ex.Names = slices.DeleteFunc(ex.Names, func(n string) bool { return n == c.Value })
+		if i, ok := l.index[c.Value]; ok {
+			l.live[i] = false
+			delete(l.index, c.Value)
+		}
 	}
 }
 
-// addExportExpr adds the content of one __all__ expression to ex: string
+// addExpr adds the content of one __all__ expression to the list: string
 // literals in a list or tuple, "+" between such lists, and other.__all__
-// references. Anything else marks ex as Dynamic.
-func addExportExpr(ex *model.Exports, e ast.Expr) {
+// references. Anything else marks the list as Dynamic.
+func (l *exportList) addExpr(e ast.Expr) {
+	// A chain of "+" is a spine down the left. Its operands are added in source
+	// order, the leftmost first, and a loop does that without a stack frame per link.
+	var rights []ast.Expr
+	for {
+		b, ok := e.(*ast.BinOp)
+		if !ok {
+			break
+		}
+		if b.Op != token.PLUS {
+			l.dynamic = true
+			e = nil
+			break
+		}
+		rights = append(rights, b.Right)
+		e = b.Left
+	}
+	if e != nil {
+		l.addOperand(e)
+	}
+	for i := len(rights) - 1; i >= 0; i-- {
+		l.addExpr(rights[i])
+	}
+}
+
+// addOperand adds an expression that is not a "+" chain.
+func (l *exportList) addOperand(e ast.Expr) {
 	switch v := e.(type) {
 	case *ast.List:
-		addExportElts(ex, v.Elts)
+		l.addElts(v.Elts)
 	case *ast.Tuple:
-		addExportElts(ex, v.Elts)
+		l.addElts(v.Elts)
 	case *ast.Set:
-		addExportElts(ex, v.Elts)
+		l.addElts(v.Elts)
 	case *ast.Name:
 		if v.Name != "__all__" {
-			ex.Dynamic = true
+			l.dynamic = true
 		}
-	case *ast.BinOp:
-		if v.Op != token.PLUS {
-			ex.Dynamic = true
-			return
-		}
-		addExportExpr(ex, v.Left)
-		addExportExpr(ex, v.Right)
 	case *ast.Attribute:
-		if v.Attr != "__all__" {
-			ex.Dynamic = true
+		if v.Attr != "__all__" || !isDottedName(v.Value) {
+			l.dynamic = true
 			return
 		}
-		if !isDottedName(v.Value) {
-			ex.Dynamic = true
-			return
-		}
-		if ref := exprToString(v.Value); !slices.Contains(ex.Refs, ref) {
-			ex.Refs = append(ex.Refs, ref)
+		ref := exprToString(v.Value)
+		if _, ok := l.refSeen[ref]; !ok {
+			l.refSeen[ref] = struct{}{}
+			l.refs = append(l.refs, ref)
 		}
 	default:
-		ex.Dynamic = true
+		l.dynamic = true
 	}
 }
 
-func addExportElts(ex *model.Exports, elts []ast.Expr) {
+func (l *exportList) addElts(elts []ast.Expr) {
 	for _, elt := range elts {
 		switch c := elt.(type) {
 		case *ast.Constant:
 			if c.Kind != "str" {
-				ex.Dynamic = true
-			} else if !slices.Contains(ex.Names, c.Value) {
-				ex.Names = append(ex.Names, c.Value)
+				l.dynamic = true
+			} else {
+				l.addName(c.Value)
 			}
 		case *ast.Starred:
-			addExportExpr(ex, c.Value)
+			l.addExpr(c.Value)
 		default:
-			ex.Dynamic = true
+			l.dynamic = true
 		}
 	}
 }

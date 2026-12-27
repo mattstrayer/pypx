@@ -44,9 +44,10 @@ func TestParseDeepOperatorsDoNotOverflow(t *testing.T) {
 }
 
 // An elif chain has no nesting in the source, so its length must not grow the stack.
+// The chain stays below the file's node budget, which a longer one would stop at.
 func TestLongElifChain(t *testing.T) {
 	smallStack(t)
-	const n = 500_000
+	const n = 100_000
 	src := "if a:\n    pass\n" + strings.Repeat("elif a:\n    pass\n", n) + "else:\n    def f(): pass\n"
 	mod := parse(t, src)
 	requireStmts(t, mod, 1)
