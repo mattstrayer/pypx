@@ -27,7 +27,7 @@ graph LR
 ## Service Roles
 
 ### Caddy
-The public entry point. Handles TLS termination (a certificate from Caddy's internal CA; Cloudflare connects in Full mode). Routes `/api/*` requests to the Go API and all other requests to Nuxt. Adds security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`). Trusts Cloudflare proxy IPs and passes the visitor's address to the API as `X-Real-IP`.
+The public entry point. Handles TLS termination (a certificate from Caddy's internal CA; Cloudflare connects in Full mode). Routes `/api/*` requests to the Go API and all other requests to Nuxt. Adds security headers (`X-Content-Type-Options`, `Referrer-Policy`, `Strict-Transport-Security`, `Cross-Origin-Opener-Policy`, and a `Content-Security-Policy` that loads nothing on the API routes). Trusts Cloudflare proxy IPs and passes the visitor's address to the API as `X-Real-IP`.
 
 ### Go API (`:8080`)
 The data layer. It:
@@ -44,6 +44,7 @@ The presentation layer. It:
 - Fetches critical data (package metadata) blocking on the server
 - Hydrates in the browser and fires parallel non-blocking requests for secondary data (changelog, security, docs, extras)
 - Serves a Vue 3 SPA after hydration
+- Sets each page's `Content-Security-Policy`, with a script nonce that is new for every response (see [frontend.md](frontend.md#content-security-policy))
 
 ### goopy (child process)
 API doc extraction uses the goopy library, and each extraction runs in a child process of the Go API. Given a package name and version, goopy downloads the wheel from PyPI and parses Python source with a recursive-descent parser to extract modules, classes, functions, docstrings, and type annotations, returning structured JSON. Results are cached indefinitely per version.

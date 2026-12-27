@@ -64,6 +64,7 @@ Create these rules to control what gets cached at the edge. Cloudflare applies e
 - **Rule 1 does not override the API's headers, on purpose.** Cloudflare's Free plan cannot set an edge time shorter than 2 hours, and the API sends a one-minute header for a stale or partial stats, changelog, security, extras or popular answer; an override would hold that answer at the edge for the rule's whole time. The package page sends `max-age=3600` even when its own copy is stale, so the edge holds it for the hour either way. The Free plan follows the API's one-hour header: package pages cached by the live rule were expired and fetched again after an hour, not held for two. A header shorter than an hour, such as the popular list's one minute, was not tested. A package page can therefore be about two hours behind PyPI: an hour in the API's cache, then an hour at the edge.
 - **Rule 0 must come after Rule 1.** The API serves a plain-text twin from the same URL when `Accept` prefers text, and Cloudflare ignores `Vary`, so a cached text answer would be served to browsers that expect JSON. Rule 0 applies to the same `/api/packages/` URLs as Rule 1; because the last matching rule wins, only a bypass rule placed after the cache rule can win. `/llms.txt` is outside `/api`, so its rule can sit anywhere.
 - The routes under a package (`/api/packages/{name}/stats`, `/security`, `/changelog`, `/extras`, `/diff`, `/docs` and the rest) are not cached at the edge. They load after the page and the API caches them itself (`docs/architecture/caching.md`). Caching them at the edge would take Cloudflare Pro, whose shortest edge time is 1 hour, or a rule that follows the API's headers.
+- **HTML pages must never get a cache rule.** Each page's `Content-Security-Policy` carries a script nonce that is new for every response (`docs/architecture/frontend.md`). A page held at the edge would serve one nonce to every visitor, so anyone could read it and use it for an injected script. Caching HTML needs the policy to use script hashes in place of the nonce first.
 - Search needs no rule: nothing marks `/api/search` eligible, so Cloudflare never caches it. Do not widen Rule 1 to `/api/` without adding a bypass for `/api/search` after it.
 - `/_nuxt/*` needs no rule: Cloudflare caches those script and style files by default and Nuxt sends `public, max-age=31536000, immutable`.
 - The docs routes (`/docs`, `/docs/status`, `/docs.txt`, `/docs/{symbol}`, `/symbols.txt`) name no version, so the API answers them with `max-age=3600` for browsers, and the edge does not hold them.
@@ -241,4 +242,8 @@ curl -sI https://pypx.app/api/packages/requests | grep cf-cache
 # Security headers present
 curl -sI https://pypx.app | grep -i "x-content-type"
 # x-content-type-options: nosniff
+
+# A page's script nonce is new on each request, and script-src has no 'unsafe-inline'
+curl -sI https://pypx.app | grep -i "content-security-policy"
+# content-security-policy: default-src 'self'; script-src 'self' 'nonce-...' https://static.cloudflareinsights.com ...
 ```

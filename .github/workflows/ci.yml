@@ -233,6 +233,11 @@ jobs:
       # does not show that a client cannot forge it.
       - name: Client IP handling
         run: scripts/check-caddy-client-ip.sh
+      # The web server owns each page's policy and its script nonce. A policy
+      # from Caddy on the same route, or one allowing 'unsafe-inline' scripts,
+      # would undo it.
+      - name: Content-Security-Policy
+        run: scripts/check-caddy-csp.sh
 
   web-typecheck:
     name: Web typecheck

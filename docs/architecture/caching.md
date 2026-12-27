@@ -128,7 +128,7 @@ The API also sets `Cache-Control` headers on responses. Browsers follow them, an
 
 When every pypistats call fails and no value is cached, the stats endpoints answer `502` with `Cache-Control: no-store`, so the page can say the numbers are unavailable instead of drawing empty charts.
 
-With the cache rules in `docs/cloudflare-setup.md`, Cloudflare serves repeat requests for the package page (`/api/packages/{name}` and `/api/packages/{name}.txt`) and `/api/popular` from its edge for the time in the API's header, 1 hour and 6 hours when fresh (`cf-cache-status: HIT`), so the Go API is not hit for them. Without those rules every response is `DYNAMIC`, because Cloudflare does not cache JSON by default. The routes under a package, search, HTML pages and error responses are not cached at the edge.
+With the cache rules in `docs/cloudflare-setup.md`, Cloudflare serves repeat requests for the package page (`/api/packages/{name}` and `/api/packages/{name}.txt`) and `/api/popular` from its edge for the time in the API's header, 1 hour and 6 hours when fresh (`cf-cache-status: HIT`), so the Go API is not hit for them. Without those rules every response is `DYNAMIC`, because Cloudflare does not cache JSON by default. The routes under a package, search, HTML pages and error responses are not cached at the edge. HTML pages must stay that way: each carries a script nonce that is new for every response, so a page held at the edge would hand every visitor the same nonce (see [frontend.md](frontend.md#content-security-policy)).
 
 ## Two-Database Setup
 
