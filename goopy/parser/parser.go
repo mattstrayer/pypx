@@ -48,6 +48,8 @@ type Parser struct {
 // New creates a parser for the given Python source bytes.
 // It initializes the lexer and primes the first lookahead token.
 func New(src []byte) *Parser {
+	// The parser slices src by token offsets, so it must hold what the lexer reads.
+	src = lexer.DecodeSource(src)
 	p := &Parser{
 		lex: lexer.New(src),
 		src: src,
