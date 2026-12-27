@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pypx/goopy/internal/racebuild"
 )
 
 // Wheels and sdists are published by anyone, and the readers run on them in the API
@@ -114,8 +116,8 @@ func TestHostileTopLevelFlood(t *testing.T) {
 	if !slices.Equal(contents.TopLevelPkgs, []string{"pkg"}) {
 		t.Errorf("TopLevelPkgs = %v, want [pkg]", contents.TopLevelPkgs)
 	}
-	if took > 3*time.Second || alloc > 64<<20 {
-		t.Errorf("took %v and allocated %d MiB, want under 3 s and 64 MiB", took, alloc>>20)
+	if took > 3*time.Second*racebuild.Slowdown || alloc > 64<<20 {
+		t.Errorf("took %v and allocated %d MiB, want under %v and 64 MiB", took, alloc>>20, 3*time.Second*racebuild.Slowdown)
 	}
 }
 
@@ -142,8 +144,8 @@ func TestHostileTopLevelNamesAgainstManyFiles(t *testing.T) {
 	if len(contents.TopLevelPkgs) != 30_000 {
 		t.Errorf("TopLevelPkgs has %d names, want the 30000 directories, as for a top_level.txt that names none", len(contents.TopLevelPkgs))
 	}
-	if took > 5*time.Second {
-		t.Errorf("took %v, want under 5 s", took)
+	if took > 5*time.Second*racebuild.Slowdown {
+		t.Errorf("took %v, want under %v", took, 5*time.Second*racebuild.Slowdown)
 	}
 }
 

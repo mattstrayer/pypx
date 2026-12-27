@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pypx/goopy/internal/racebuild"
 	"github.com/pypx/goopy/model"
 	"github.com/pypx/goopy/wheel"
 )
@@ -40,6 +41,7 @@ func runBounded(t *testing.T, src string, maxDuration time.Duration, maxAllocPer
 // input of the given size is allowed.
 func bounded(t *testing.T, size int, maxDuration time.Duration, maxAllocPerByte int, f func()) {
 	t.Helper()
+	maxDuration *= racebuild.Slowdown
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := time.Now()
@@ -171,7 +173,7 @@ func TestAliasFanOutIsRefusedAsTooLarge(t *testing.T) {
 	if !errors.Is(err, wheel.ErrTooLarge) {
 		t.Errorf("err = %v, want wheel.ErrTooLarge", err)
 	}
-	if elapsed > 10*time.Second {
+	if elapsed > 10*time.Second*racebuild.Slowdown {
 		t.Errorf("took %v", elapsed)
 	}
 }
@@ -193,7 +195,7 @@ func TestStarImportChainIsRefusedAsTooLarge(t *testing.T) {
 	if !errors.Is(err, wheel.ErrTooLarge) {
 		t.Errorf("err = %v, want wheel.ErrTooLarge", err)
 	}
-	if elapsed > 10*time.Second {
+	if elapsed > 10*time.Second*racebuild.Slowdown {
 		t.Errorf("took %v", elapsed)
 	}
 }
@@ -283,8 +285,8 @@ func TestManyTopLevelPackagesAreCollectedInOnePass(t *testing.T) {
 	}
 	start := time.Now()
 	pkg := ExtractPackage(context.Background(), "p", files, names)
-	if elapsed := time.Since(start); elapsed > 6*time.Second {
-		t.Errorf("took %v for %d packages, want at most 6s", elapsed, n)
+	if elapsed := time.Since(start); elapsed > 6*time.Second*racebuild.Slowdown {
+		t.Errorf("took %v for %d packages, want at most %v", elapsed, n, 6*time.Second*racebuild.Slowdown)
 	}
 	if len(pkg.Modules) != n {
 		t.Errorf("extracted %d modules, want %d", len(pkg.Modules), n)

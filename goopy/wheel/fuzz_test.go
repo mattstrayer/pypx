@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pypx/goopy/internal/racebuild"
 )
 
 // The fuzz targets run arbitrary bytes through the readers of the archives that
@@ -17,7 +19,7 @@ import (
 // the 200 MiB the readers allow before they refuse it, so the allocation limit is
 // that budget several times over and not a ratio to the input.
 const (
-	fuzzMaxTime  = 10 * time.Second
+	fuzzMaxTime  = 10 * time.Second * racebuild.Slowdown
 	fuzzMaxAlloc = 2 << 30
 )
 
