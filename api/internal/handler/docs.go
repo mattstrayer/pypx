@@ -665,7 +665,7 @@ func docsFailureReason(err error) string {
 
 // writeReasonText sends the plain-text answer for a release with a Reason. It
 // reports false, and writes nothing, if resp has none. The answer can change with
-// the next release, so it does not get the immutable header of real docs.
+// the next release, so it is held for five minutes, not docsCacheControl's hour.
 func writeReasonText(w http.ResponseWriter, resp DocsResponse) bool {
 	var why string
 	switch resp.Reason {

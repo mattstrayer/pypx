@@ -143,12 +143,7 @@ A cloud firewall is used rather than `ufw` because Docker publishes Caddy's port
 
 - **Add the outbound rules.** A cloud firewall with no outbound rule blocks all outbound traffic, which stops the API reaching PyPI, GitHub and DNS.
 - **SSH stays open to every address** because `.github/workflows/deploy.yml` and `invalidate-cache.yml` connect from GitHub-hosted runners, whose addresses change. Key-only login is what protects it.
-- The ranges are the IPv4 list at <https://www.cloudflare.com/ips-v4> and the IPv6 list at <https://www.cloudflare.com/ips-v6>. They are the same ranges as `trusted_proxies` in the `Caddyfile`; when Cloudflare changes them, update the firewall and the `Caddyfile` together. Compare them with:
-
-```bash
-diff <({ curl -fsS https://www.cloudflare.com/ips-v4; echo; curl -fsS https://www.cloudflare.com/ips-v6; } | grep . | sort) \
-     <(grep -E '^\s+trusted_proxies static' Caddyfile | sed 's/.*static //' | tr ' ' '\n' | sort) && echo same
-```
+- The ranges are the IPv4 list at <https://www.cloudflare.com/ips-v4> and the IPv6 list at <https://www.cloudflare.com/ips-v6>. They are the same ranges as `trusted_proxies` in the `Caddyfile`; when Cloudflare changes them, update the firewall and the `Caddyfile` together. `scripts/check-cloudflare-ranges.sh` compares the published lists with the `Caddyfile` and prints the difference; the weekly `agent-access` workflow runs it and fails when they differ. The firewall is not read by the script, so update it by hand at the same time.
 
 **Client address.** Behind Cloudflare the API must rate-limit each visitor, not Caddy's single address. Caddy takes the visitor's address from `CF-Connecting-IP` only when the TCP peer is inside `trusted_proxies`, removes the client's own `CF-Connecting-IP` and sets `X-Real-IP` to the result. The API reads only `X-Real-IP`, then falls back to the TCP peer. `scripts/check-caddy-client-ip.sh` checks this against the real `Caddyfile` and runs in CI.
 
@@ -160,6 +155,9 @@ curl -sk -m 10 --resolve pypx.app:443:<droplet-ip> https://pypx.app/api/health
 curl -s  -m 10 http://<droplet-ip>/
 # Through Cloudflare must still answer 200.
 curl -s https://pypx.app/api/health
+# The API's own outbound traffic (PyPI, DNS) must still work: a package that does
+# not exist makes it call PyPI, and answers 404. A 502 means outbound is blocked.
+curl -s -o /dev/null -w '%{http_code}\n' "https://pypx.app/api/packages/outbound-probe-$(date +%s)"
 # SSH must still answer.
 nc -z -w 5 <droplet-ip> 22 && echo ssh-open
 ```
@@ -179,7 +177,7 @@ nc -z -w 5 <droplet-ip> 22 && echo ssh-open
 **Rule 3: Cache everything on static paths**
 - URL: `pypx.app/_nuxt/*`
 - Setting: Cache Level → Cache Everything, Edge Cache TTL → 1 month
-- (Reinforces Cache Rule 3 above)
+- (Optional: Cloudflare already caches the hashed `/_nuxt/*` files by default and Nuxt sends a one-year `Cache-Control` for them)
 
 ## Firewall / WAF Rules (Settings → Security → WAF → Custom rules — 5 free)
 

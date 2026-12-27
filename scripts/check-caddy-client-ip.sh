@@ -6,8 +6,9 @@
 # the claim under test is: only Caddy sets it, and it equals CF-Connecting-IP
 # only when the TCP peer is inside trusted_proxies.
 #   1. Peer outside Cloudflare's ranges (the Caddyfile as shipped): a forged
-#      CF-Connecting-IP, X-Real-IP and X-Forwarded-For are all ignored; the
-#      upstream sees the peer's own address and no CF-Connecting-IP.
+#      CF-Connecting-IP, X-Real-IP and X-Forwarded-For are all ignored on every
+#      proxied route; the upstream sees the peer's own address and no
+#      CF-Connecting-IP.
 #   2. Peer inside trusted_proxies (the same Caddyfile with the trusted range
 #      swapped for the test network, the one change made): the upstream sees the
 #      CF-Connecting-IP value, and a forged X-Real-IP still never survives.
@@ -65,17 +66,17 @@ start "$RUN-trusted" "$WORK/trusted.Caddyfile" --network-alias trusted -e DOMAIN
 docker run -d --name "$RUN-client" --network "$NET" "$IMG" sleep 600 >/dev/null
 CLIENT_IP=$(docker inspect "$RUN-client" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}")
 
-# fetch <host> [header...] prints the upstream's answer.
+# fetch <host> <path> [header...] prints the upstream's answer.
 fetch() {
-  local host=$1 args=()
-  shift
+  local host=$1 path=$2 args=()
+  shift 2
   for h in "$@"; do args+=(--header "$h"); done
-  docker exec "$RUN-client" wget -qO- --no-check-certificate -T 5 ${args[@]+"${args[@]}"} "https://$host/api/health"
+  docker exec "$RUN-client" wget -qO- --no-check-certificate -T 5 ${args[@]+"${args[@]}"} "https://$host$path"
 }
 
 wait_ready() {
   for _ in $(seq 1 30); do
-    if fetch "$1" >/dev/null 2>&1; then return 0; fi
+    if fetch "$1" /api/health >/dev/null 2>&1; then return 0; fi
     sleep 1
   done
   echo "$1 never answered" >&2
@@ -102,17 +103,20 @@ forged=(
   "X-Forwarded-For: 192.0.2.1"
 )
 
-# 1. Peer outside trusted_proxies.
-out=$(fetch subject "${forged[@]}")
-expect "untrusted peer, forged headers: X-Real-IP is the peer's address" "$CLIENT_IP" "$(field "$out" 1)"
-expect "untrusted peer, forged headers: CF-Connecting-IP removed upstream" "" "$(field "$out" 2)"
+# 1. Peer outside trusted_proxies, on each route that proxies: /api and /api/*
+# and /llms.txt go to the API, everything else to the web server.
+for path in /api /api/health /llms.txt /; do
+  out=$(fetch subject "$path" "${forged[@]}")
+  expect "untrusted peer, forged headers, $path: X-Real-IP is the peer's address" "$CLIENT_IP" "$(field "$out" 1)"
+  expect "untrusted peer, forged headers, $path: CF-Connecting-IP removed upstream" "" "$(field "$out" 2)"
+done
 
 # 2. Peer inside trusted_proxies.
-out=$(fetch trusted "CF-Connecting-IP: 203.0.113.9" "X-Real-IP: 198.51.100.9")
+out=$(fetch trusted /api/health "CF-Connecting-IP: 203.0.113.9" "X-Real-IP: 198.51.100.9")
 expect "trusted peer: X-Real-IP is the CF-Connecting-IP value" "203.0.113.9" "$(field "$out" 1)"
 expect "trusted peer: CF-Connecting-IP removed upstream" "" "$(field "$out" 2)"
 
-out=$(fetch trusted "X-Real-IP: 198.51.100.9")
+out=$(fetch trusted /api/health "X-Real-IP: 198.51.100.9")
 expect "trusted peer without CF-Connecting-IP: forged X-Real-IP dropped" "$CLIENT_IP" "$(field "$out" 1)"
 
 exit "$fail"

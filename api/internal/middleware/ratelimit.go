@@ -143,12 +143,11 @@ func (rl *RateLimiter) allow(ip string) (bool, *rate.Limiter) {
 //
 // Precedence:
 //  1. X-Pypx-Visitor-IP, from the web server only — see forwardedVisitor.
-//  2. X-Real-IP. In production Caddy is the only peer that can reach the API
-//     besides the web server (docker-compose.prod.yml exposes 8080 to the
-//     compose network only) and sets X-Real-IP from {client_ip}, which equals
-//     CF-Connecting-IP only when the TCP peer is inside Cloudflare's ranges
-//     and the peer's own address otherwise, so a client cannot choose its
-//     bucket.
+//  2. X-Real-IP. In production only Caddy and the web server can reach the
+//     API (docker-compose.prod.yml exposes 8080 to the compose network only).
+//     Caddy sets X-Real-IP from {client_ip}, which equals CF-Connecting-IP
+//     only when the TCP peer is inside Cloudflare's ranges and the peer's own
+//     address otherwise, so a client cannot choose its bucket.
 //  3. RemoteAddr (port stripped), for requests that carry neither, such as
 //     local development.
 //

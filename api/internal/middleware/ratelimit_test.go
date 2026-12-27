@@ -110,8 +110,7 @@ func serve(handler http.Handler, remoteAddr string, headers map[string]string) i
 }
 
 // A client that reaches the origin directly can send any CF-Connecting-IP or
-// X-Forwarded-For. The audit measured 400 x 200 and 0 x 429 for 400 requests
-// with a new CF-Connecting-IP each; both headers must now be ignored.
+// X-Forwarded-For, so neither may choose its bucket.
 func TestRateLimiter_ForgedClientHeadersDoNotChooseBucket(t *testing.T) {
 	limiter := middleware.NewRateLimiter(0.001, 1)
 	handler := limiter.Limit(okHandler)
@@ -169,7 +168,8 @@ func TestRateLimiter_InvalidXRealIPFallsBackToRemoteAddr(t *testing.T) {
 	}
 }
 
-func TestRateLimiter_IPv6RemoteAddrKeepsHostOnly(t *testing.T) {
+// Two connections from one IPv6 peer on different ports are one visitor.
+func TestRateLimiter_PortsOfOneIPv6PeerShareBucket(t *testing.T) {
 	limiter := middleware.NewRateLimiter(0.001, 1)
 	handler := limiter.Limit(okHandler)
 
@@ -177,7 +177,7 @@ func TestRateLimiter_IPv6RemoteAddrKeepsHostOnly(t *testing.T) {
 		t.Fatalf("first request should succeed, got %d", got)
 	}
 	if got := serve(handler, "[2001:db8::9]:2000", nil); got != http.StatusTooManyRequests {
-		t.Errorf("same IPv6 host on another port should share a bucket, got %d", got)
+		t.Errorf("same IPv6 peer on another port should share a bucket, got %d", got)
 	}
 }
 

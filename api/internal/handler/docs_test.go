@@ -292,10 +292,8 @@ func TestDocsHandlerGetText(t *testing.T) {
 	}
 }
 
-// None of the docs routes names a version, so a response must stay fresh for an
-// hour at most. Audit finding P11 (perf-edge-cache-not-active): docs.txt,
-// symbols.txt and docs/{symbol} sent "public, max-age=31536000, immutable" and
-// the JSON routes sent no Cache-Control at all.
+// None of the docs routes names a version, so each answer follows the latest
+// release and may be cached for an hour at most, by browsers and by the edge.
 func TestDocsHandlerCacheControl(t *testing.T) {
 	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

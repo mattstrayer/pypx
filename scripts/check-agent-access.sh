@@ -96,7 +96,15 @@ done
 cache_url="${BASE}/api/packages/requests"
 cache_status=""
 for attempt in 1 2 3; do
-  headers=$(curl -sS -o /dev/null -D - -A "curl/8.6.0" -m 20 --retry 3 --retry-connrefused --retry-delay 2 "$cache_url" | tr -d '\r')
+  raw=$(curl -sS -o /dev/null -D - -A "curl/8.6.0" -m 20 --retry 3 --retry-connrefused --retry-delay 2 "$cache_url")
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "NETWORK FAIL rc=$rc  $cache_url"
+    net=1
+    cache_status="network-error"
+    break
+  fi
+  headers=$(tr -d '\r' <<<"$raw")
   if ! grep -qi '^cf-ray:' <<<"$headers"; then
     cache_status="not-behind-cloudflare"
     break
@@ -107,6 +115,7 @@ for attempt in 1 2 3; do
 done
 case "$cache_status" in
   HIT) echo "OK       $cache_url  cf-cache-status=HIT" ;;
+  network-error) ;;
   not-behind-cloudflare) echo "SKIP     $cache_url  not served by Cloudflare, cache not checked" ;;
   *)
     echo "NOT CACHED  $cache_url  cf-cache-status=${cache_status:-none} after 3 requests"

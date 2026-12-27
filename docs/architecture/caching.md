@@ -113,7 +113,7 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 
 ## HTTP Cache-Control Headers
 
-The API also sets `Cache-Control` headers on responses, which Cloudflare uses for edge caching. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed.
+The API also sets `Cache-Control` headers on responses. Browsers follow them; the Cloudflare cache rule for `/api/packages/*` ignores them and holds every answer at the edge for the time set in the rule. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed.
 
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
