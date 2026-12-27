@@ -222,14 +222,8 @@ func pypiProjectJSON(name string, versions ...string) string {
 
 // securityPackages returns a real PackageHandler over a fake PyPI that knows
 // requests (2.30.0, 2.31.0) and httpx (0.27.0); every other project is a 404.
-func securityPackages(t *testing.T, c cache.Cacher) *handler.PackageHandler {
-	t.Helper()
-	return securityPackagesCounting(t, c, &atomic.Int64{})
-}
-
-// securityPackagesCounting is securityPackages that adds one to hits for each
-// request the fake PyPI receives.
-func securityPackagesCounting(t *testing.T, c cache.Cacher, hits *atomic.Int64) *handler.PackageHandler {
+// It adds one to hits for each request the fake PyPI receives.
+func securityPackages(t *testing.T, c cache.Cacher, hits *atomic.Int64) *handler.PackageHandler {
 	t.Helper()
 	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -260,7 +254,7 @@ func securityServer(t *testing.T) (router *chi.Mux, osvQ *osvQueries, pypiHits *
 	t.Cleanup(func() { sqlite.Close() })
 	store = cache.NewMemoryCache(sqlite, 100)
 
-	h := handler.NewSecurityHandler(osvClient, store, securityPackagesCounting(t, store, pypiHits))
+	h := handler.NewSecurityHandler(osvClient, store, securityPackages(t, store, pypiHits))
 	router = chi.NewRouter()
 	router.Get("/api/packages/{name}/security", h.Get)
 	router.Get("/api/packages/{name}/security.txt", h.GetText)
