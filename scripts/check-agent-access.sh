@@ -5,7 +5,10 @@
 # expected bodies and no Cloudflare challenge, right now, from this runner.
 # What this does NOT prove: verified-bot (e.g. Cloudflare-verified crawler)
 # handling, or behavior for IPs with poor reputation — runner IPs are clean.
-# Exit 0 = pass, 1 = blocked/challenged, 2 = network error (no block seen).
+# It also checks that Cloudflare's edge cache serves a repeat request for a
+# package route (docs/cloudflare-setup.md, "Cache Rules"); without that rule every
+# visit reaches the single origin server.
+# Exit 0 = pass, 1 = blocked/challenged or not cached, 2 = network error (no block seen).
 set -u
 
 BASE="${PYPX_BASE_URL:-https://pypx.app}"
@@ -87,6 +90,38 @@ for i in "${!UAS[@]}"; do
     rm -f "$headers"
   done
 done
+
+# Edge cache: the first request may miss, but one of the next two must be a HIT.
+# A host that is not behind Cloudflare (a local stack) has no cf-ray header; skip.
+cache_url="${BASE}/api/packages/requests"
+cache_status=""
+for attempt in 1 2 3; do
+  raw=$(curl -sS -o /dev/null -D - -A "curl/8.6.0" -m 20 --retry 3 --retry-connrefused --retry-delay 2 "$cache_url")
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "NETWORK FAIL rc=$rc  $cache_url"
+    net=1
+    cache_status="network-error"
+    break
+  fi
+  headers=$(tr -d '\r' <<<"$raw")
+  if ! grep -qi '^cf-ray:' <<<"$headers"; then
+    cache_status="not-behind-cloudflare"
+    break
+  fi
+  cache_status=$(awk -F': ' 'tolower($1)=="cf-cache-status" {print $2}' <<<"$headers")
+  [ "$cache_status" = "HIT" ] && break
+  sleep 1
+done
+case "$cache_status" in
+  HIT) echo "OK       $cache_url  cf-cache-status=HIT" ;;
+  network-error) ;;
+  not-behind-cloudflare) echo "SKIP     $cache_url  not served by Cloudflare, cache not checked" ;;
+  *)
+    echo "NOT CACHED  $cache_url  cf-cache-status=${cache_status:-none} after 3 requests"
+    fail=1
+    ;;
+esac
 
 if [ "$fail" != "0" ]; then
   exit 1

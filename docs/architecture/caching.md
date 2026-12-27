@@ -91,7 +91,7 @@ Endpoints that do **not** use stale-while-revalidate: docs (indefinite TTL — k
 
 ## Invalidating the cache
 
-The **Invalidate Cache** workflow deletes rows by key prefix from `pypx.db` and then sends `SIGHUP` to the `api` container, which clears the memory tier (`docker compose kill -s HUP api`). Rows are rebuilt on the next request.
+The **Invalidate Cache** workflow deletes rows by key prefix from `pypx.db` and then sends `SIGHUP` to the `api` container, which clears the memory tier (`docker compose kill -s HUP api`). Rows are rebuilt on the next request. The workflow does not touch Cloudflare: an answer already held at the edge by the cache rules in `docs/cloudflare-setup.md` keeps being served until its edge time runs out, so purge it from the Cloudflare dashboard as well (Caching → Configuration → Purge Cache).
 
 ## Cache Key Naming
 
@@ -113,7 +113,7 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 
 ## HTTP Cache-Control Headers
 
-The API also sets `Cache-Control` headers on responses, which Cloudflare uses for edge caching. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed.
+The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page does not use `cache.Load`: it sends one hour whether or not its own copy is stale, and it has no partial answers.
 
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
@@ -124,9 +124,9 @@ The API also sets `Cache-Control` headers on responses, which Cloudflare uses fo
 | Popular | `public, max-age=21600` (6 hours) | `public, max-age=60` |
 | Diff | `public, max-age=31536000, immutable` (1 year, versioned) | `public, max-age=300`, when a section failed and the diff was not stored |
 | Search | `public, max-age=300` (5 minutes) | |
-| Docs | `public, max-age=31536000, immutable` (1 year, versioned) | |
+| Docs (`/docs`, `/docs/status`, `/docs.txt`, `/docs/{symbol}`, `/symbols.txt`) | `public, max-age=3600` (1 hour; the URLs name no version, so they follow the latest release) | |
 
-This means popular packages are served directly from Cloudflare's edge on repeat visits — the Go API is never hit.
+With the cache rules in `docs/cloudflare-setup.md`, Cloudflare serves repeat requests for the package page (`/api/packages/{name}` and `/api/packages/{name}.txt`) and `/api/popular` from its edge for the time in the API's header, 1 hour and 6 hours when fresh (`cf-cache-status: HIT`), so the Go API is not hit for them. Without those rules every response is `DYNAMIC`, because Cloudflare does not cache JSON by default. The routes under a package, search, HTML pages and error responses are not cached at the edge.
 
 ## Two-Database Setup
 

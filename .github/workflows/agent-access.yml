@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - scripts/check-agent-access.sh
+      - scripts/check-cloudflare-ranges.sh
+      - Caddyfile
       - .github/workflows/agent-access.yml
 
 concurrency:
@@ -31,10 +33,27 @@ jobs:
           rc=$?
           set -e
           if [ "$rc" = "1" ]; then
-            echo "::error::agent surface is blocked/challenged"
+            echo "::error::agent surface is blocked, challenged, or not served from Cloudflare's cache"
             exit 1
           elif [ "$rc" = "2" ]; then
             echo "::warning::network errors during check (not a block signal)"
             exit 0
           fi
           exit 0
+      # trusted_proxies in the Caddyfile and the DigitalOcean firewall both use
+      # Cloudflare's ranges; a range Cloudflare adds must reach both. It runs
+      # after a failed canary too, since a range the firewall blocks is one
+      # reason the canary fails.
+      - name: Caddyfile matches Cloudflare's published ranges
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          ./scripts/check-cloudflare-ranges.sh
+          rc=$?
+          set -e
+          if [ "$rc" = "1" ]; then
+            echo "::error::Caddyfile trusted_proxies differs from Cloudflare's published ranges; update it and the DigitalOcean firewall"
+            exit 1
+          elif [ "$rc" = "2" ]; then
+            echo "::warning::could not fetch Cloudflare's range lists"
+          fi

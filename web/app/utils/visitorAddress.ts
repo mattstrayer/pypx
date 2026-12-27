@@ -7,20 +7,14 @@
 export const VISITOR_IP_HEADER = "x-pypx-visitor-ip";
 
 /**
- * The visitor's address from the headers of the incoming page request, in the
- * order the API uses for its own requests: CF-Connecting-IP, which Cloudflare
- * sets, then the rightmost X-Forwarded-For entry, which the nearest proxy
- * appends. The leftmost entry is whatever the client sent, so it is never used.
+ * The visitor's address from the headers of the incoming page request: the
+ * X-Real-IP header Caddy sets. Caddy replaces any client-sent value, and it
+ * strips CF-Connecting-IP before the request reaches this server. X-Forwarded-For
+ * is no substitute: its rightmost entry is the connection peer, which is a
+ * Cloudflare server shared by many visitors.
  */
 export function visitorAddress(headers: Record<string, string | undefined>): string | undefined {
-  const cf = headers["cf-connecting-ip"]?.trim();
-  if (cf) return cf;
-  const forwarded = headers["x-forwarded-for"];
-  if (forwarded) {
-    const last = forwarded.slice(forwarded.lastIndexOf(",") + 1).trim();
-    if (last) return last;
-  }
-  return undefined;
+  return headers["x-real-ip"]?.trim() || undefined;
 }
 
 /** Request headers that name the visitor to the API, or none when unknown. */

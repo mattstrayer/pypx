@@ -22,7 +22,7 @@ export function useApi() {
 
   // Read while the page's setup is running; the request context is gone after
   // an await. The browser has no incoming request headers, so this is empty there.
-  const headers = visitorHeaders(useRequestHeaders(["cf-connecting-ip", "x-forwarded-for"]));
+  const headers = visitorHeaders(useRequestHeaders(["x-real-ip"]));
 
   async function request<T>(
     path: string,

@@ -5,7 +5,14 @@
     skip_install_trust
 
     servers {
+        # Cloudflare's published ranges (https://www.cloudflare.com/ips/). The
+        # DigitalOcean cloud firewall in docs/cloudflare-setup.md lists the
+        # same ranges; update both together.
         trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+        # {client_ip} is the CF-Connecting-IP value only when the TCP peer is in
+        # trusted_proxies, otherwise the peer's own address. Without this the
+        # default is X-Forwarded-For, which Cloudflare appends to.
+        client_ip_headers CF-Connecting-IP
         timeouts {
             read_body   10s
             read_header 10s
@@ -14,6 +21,15 @@
             idle         90s
         }
     }
+}
+
+# The API rate-limits on X-Real-IP, and the web server forwards it to name the
+# visitor, so only Caddy may set it: header_up replaces a client-sent value, and
+# CF-Connecting-IP is dropped because a peer outside Cloudflare can forge it and
+# Caddy has already folded the verified one into {client_ip}.
+(client_ip) {
+    header_up -CF-Connecting-IP
+    header_up X-Real-IP {client_ip}
 }
 
 {$DOMAIN:localhost} {
@@ -53,18 +69,26 @@
     }
 
     handle /api {
-        reverse_proxy api:8080
+        reverse_proxy api:8080 {
+            import client_ip
+        }
     }
 
     handle /api/* {
-        reverse_proxy api:8080
+        reverse_proxy api:8080 {
+            import client_ip
+        }
     }
 
     handle /llms.txt {
-        reverse_proxy api:8080
+        reverse_proxy api:8080 {
+            import client_ip
+        }
     }
 
     handle {
-        reverse_proxy web:3000
+        reverse_proxy web:3000 {
+            import client_ip
+        }
     }
 }

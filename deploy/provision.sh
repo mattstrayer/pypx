@@ -36,9 +36,28 @@ systemctl enable docker
 systemctl start docker
 
 # --- Firewall ---
+# Only Cloudflare may reach 80/443, so the WAF, the rate-limit rule and the edge
+# cache cannot be skipped by connecting to this address directly. The ranges are
+# fetched, never typed here: a stale list would block part of Cloudflare's edge.
+# Docker publishes ports through its own iptables chains, ahead of ufw's, so
+# these ufw rules do not filter Caddy's published ports. The DigitalOcean cloud
+# firewall in docs/cloudflare-setup.md does; create it before the DNS step below.
+# SSH stays open to every address: the deploy workflow connects from GitHub-hosted
+# runners, whose addresses change.
+# Each list ends without a newline, so fetch them separately and join them.
+cf_v4=$(curl -fsS https://www.cloudflare.com/ips-v4)
+cf_v6=$(curl -fsS https://www.cloudflare.com/ips-v6)
+cf_ranges="$cf_v4"$'\n'"$cf_v6"
+cidr='^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$|^[0-9a-fA-F:]+/[0-9]{1,3}$'
+if [ "$(grep -cE "$cidr" <<<"$cf_ranges")" -lt 10 ] || grep -qvE "$cidr" <<<"$cf_ranges"; then
+  echo "Cloudflare range list looks wrong; not changing the firewall:" >&2
+  echo "$cf_ranges" >&2
+  exit 1
+fi
 ufw allow 22/tcp
-ufw allow 80/tcp
-ufw allow 443/tcp
+while read -r range; do
+  ufw allow from "$range" to any port 80,443 proto tcp
+done <<<"$cf_ranges"
 ufw --force enable
 
 # --- App directory ---
@@ -52,4 +71,5 @@ echo "  1. Copy .env to /opt/pypx/.env"
 echo "  2. Copy docker-compose.prod.yml to /opt/pypx/docker-compose.yml"
 echo "  3. Copy Caddyfile to /opt/pypx/Caddyfile"
 echo "  4. Run: cd /opt/pypx && docker compose up -d"
-echo "  5. Configure Cloudflare DNS (A record → $(curl -s ifconfig.me))"
+echo "  5. Create the DigitalOcean cloud firewall (docs/cloudflare-setup.md, \"Close the origin\") and attach it to this droplet"
+echo "  6. Configure Cloudflare DNS (A record → $(curl -s ifconfig.me))"

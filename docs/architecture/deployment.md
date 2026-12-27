@@ -60,7 +60,7 @@ api (healthy) → [web (healthy), caddy]
 
 ```
 {$DOMAIN:localhost} {
-    tls internal (dev) / automatic ACME (prod when DOMAIN is set)
+    tls internal   # in every environment; Cloudflare runs in Full, not Full (strict)
 
     header {
         X-Content-Type-Options nosniff
@@ -69,12 +69,14 @@ api (healthy) → [web (healthy), caddy]
         -Server
     }
 
-    handle /api/* { reverse_proxy api:8080 }
-    handle         { reverse_proxy web:3000 }
+    handle /api/* { reverse_proxy api:8080 { import client_ip } }
+    handle         { reverse_proxy web:3000 { import client_ip } }
 }
 ```
 
-Caddy trusts Cloudflare's IP ranges for real client IP forwarding (the full CIDR list is in the Caddyfile global block).
+Caddy trusts Cloudflare's IP ranges (the full CIDR list is in the Caddyfile global block) and takes the visitor's address from `CF-Connecting-IP` only for connections from them. Each proxied request carries `X-Real-IP` set by Caddy, and the client's own `CF-Connecting-IP` is removed. The API rate-limits on `X-Real-IP`, or on the visitor address the web server forwards for page renders (see `api.md`); the web server reads that address from `X-Real-IP` too.
+
+A DigitalOcean cloud firewall allows ports 80 and 443 from Cloudflare's ranges only, so the origin cannot be reached around Cloudflare; see "Close the origin" in `docs/cloudflare-setup.md`.
 
 ## Cloudflare Configuration
 
@@ -83,13 +85,13 @@ See `docs/cloudflare-setup.md` for the full setup guide. Key settings:
 **Cache Rules:**
 | URL pattern | Edge TTL | Browser TTL |
 |---|---|---|
-| `pypx.app/api/packages/*/changelog` | 7 days | 7 days |
-| `pypx.app/api/packages/*/stats` | 24 hours | 24 hours |
-| `pypx.app/api/packages/*` | 1 hour | 1 hour |
-| `pypx.app/api/search*` | 5 minutes | 5 minutes |
-| `pypx.app/packages/*` | 1 hour | — |
+| `pypx.app/api/packages/{name}` (one path segment), `pypx.app/api/popular` | The API's own `Cache-Control` (1 hour for a package page, 6 hours for the popular list); no `Cache-Control`, or a status of 400 or above, is not cached | Respect origin |
+| `pypx.app/llms.txt` | A fixed time of 2 hours or more (the Free plan's shortest) | Respect origin |
+| `/api/*` when `Accept` contains `text/` | Bypass (listed after the package rule so it wins) | — |
 
-**SSL/TLS:** Full (strict) mode — Cloudflare ↔ origin uses HTTPS (Caddy's auto cert).
+The other package routes (`/api/packages/{name}/stats`, `/security`, `/changelog`, `/docs` and so on), search, HTML pages and `/_nuxt/*` have no rule: the API's own cache serves the package routes, search and HTML are not cached, and Cloudflare already caches the hashed `/_nuxt/*` files.
+
+**SSL/TLS:** Full mode — Cloudflare ↔ origin uses HTTPS with Caddy's internal-CA certificate, which Cloudflare does not validate. Full (strict) needs an Origin CA certificate in Caddy first.
 
 **WAF:** Bot management enabled, DDoS protection on.
 

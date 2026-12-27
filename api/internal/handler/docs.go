@@ -179,6 +179,11 @@ const (
 	docsExtractTimeout = 60 * time.Second
 	// docsLatestTTL is how long a name-to-latest-version answer is reused.
 	docsLatestTTL = 5 * time.Minute
+	// docsCacheControl is sent on every docs route. None of them names a
+	// version: each resolves the latest release, which changes at the next
+	// release, so a year-long or immutable header would keep one release's docs
+	// in browsers and at the Cloudflare edge long after it.
+	docsCacheControl = "public, max-age=3600"
 )
 
 // DocsHandler serves rendered API documentation for a package.
@@ -231,6 +236,7 @@ func (h *DocsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.Header().Set("Cache-Control", docsCacheControl)
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
@@ -260,6 +266,7 @@ func (h *DocsHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	available, _ := docsAvailable(encoded)
+	w.Header().Set("Cache-Control", docsCacheControl)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(DocsStatusResponse{Available: available}) //nolint:errcheck
 }
@@ -658,7 +665,7 @@ func docsFailureReason(err error) string {
 
 // writeReasonText sends the plain-text answer for a release with a Reason. It
 // reports false, and writes nothing, if resp has none. The answer can change with
-// the next release, so it does not get the immutable header of real docs.
+// the next release, so it is held for five minutes, not docsCacheControl's hour.
 func writeReasonText(w http.ResponseWriter, resp DocsResponse) bool {
 	var why string
 	switch resp.Reason {
@@ -1603,7 +1610,7 @@ func (h *DocsHandler) GetText(w http.ResponseWriter, r *http.Request) {
 	prefix := r.URL.Query().Get("prefix")
 	body := textfmt.FormatDocs(docsInputFrom(resp), prefix)
 
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", docsCacheControl)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }
@@ -1752,7 +1759,7 @@ func (h *DocsHandler) GetSymbol(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *DocsHandler) writeSymbolText(w http.ResponseWriter, body string) {
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", docsCacheControl)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }
@@ -1796,7 +1803,7 @@ func (h *DocsHandler) GetSymbols(w http.ResponseWriter, r *http.Request) {
 
 	body := textfmt.FormatSymbols(docsInputFrom(resp), q, kind, limit)
 
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", docsCacheControl)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }

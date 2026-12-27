@@ -146,7 +146,7 @@ describe("useApi", () => {
   // every page render.
   describe("visitor address forwarding", () => {
     it("names the visitor on every API call it makes while rendering a page", async () => {
-      pageRequestHeaders.current = { "cf-connecting-ip": "198.51.100.7" };
+      pageRequestHeaders.current = { "x-real-ip": "198.51.100.7" };
       const mockFetch = vi.fn().mockResolvedValue({});
       vi.stubGlobal("$fetch", mockFetch);
 
