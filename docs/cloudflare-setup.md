@@ -58,7 +58,7 @@ Create these rules to control what gets cached at the edge. Cloudflare applies e
 |---|---|---|---|
 | 1 | Rule 1: Edge cache for the package page and popular list | `(http.request.uri.path wildcard "/api/packages/*" and not http.request.uri.path wildcard "/api/packages/*/*") or http.request.uri.path eq "/api/popular"` | Eligible for cache; Edge TTL: use the `Cache-Control` header if present, bypass cache if not; Status code TTL: 400 and above, No store; Browser TTL: respect origin |
 | 2 | Rule 0: Bypass cache for text-negotiating agent requests | `/api` or `/api/*`, and the `Accept` header contains `text/` | Bypass cache |
-| 3 | `/llms.txt` edge cache | Path equals `/llms.txt` | Eligible for cache; Edge TTL 1 hour |
+| 3 | `/llms.txt` edge cache | Path equals `/llms.txt` | Eligible for cache; Edge TTL: ignore `Cache-Control` and use a fixed time of 2 hours or more (the Free plan's shortest) |
 
 - **Rule 1** is the one that makes the edge serve repeat requests: Cloudflare does not cache JSON unless a rule marks it eligible. It covers only the package page (`/api/packages/{name}`, one path segment, which includes its text twin `/api/packages/{name}.txt`) and `/api/popular`, and it holds each for the time in the API's own `Cache-Control`: 1 hour for the package page, 6 hours for a fresh popular list and 1 minute for a stale or empty one. An answer with no `Cache-Control`, such as an error, is not cached, and the status code TTL keeps the edge from storing a 404 or 5xx, so a package published a minute ago is not "not found" for an hour.
 - **Rule 1 does not override the API's headers, on purpose.** Cloudflare's Free plan cannot set an edge time shorter than 2 hours, and the API sends a one-minute header for a stale or partial stats, changelog, security, extras or popular answer; an override would hold that answer at the edge for the rule's whole time. The package page sends `max-age=3600` even when its own copy is stale, so the edge holds it for the hour either way. The Free plan follows the API's one-hour header: package pages cached by the live rule were expired and fetched again after an hour, not held for two. A header shorter than an hour, such as the popular list's one minute, was not tested. A package page can therefore be about two hours behind PyPI: an hour in the API's cache, then an hour at the edge.
@@ -86,7 +86,7 @@ plain curl) MUST receive 200s with real bodies on `/llms.txt` and all
 - **Keep:** rate-limit rule — `/api/*` over 60 req/min/IP → block 10 min
   (planned — phases 2/3 of the agent-discoverability plan — will be
   advertised to agents via llms.txt and 429 Retry-After headers).
-- **Cache rule (add):** `/llms.txt` — Cache eligible, Edge TTL 1 hour
+- **Cache rule (add):** `/llms.txt` — Cache eligible, Edge TTL a fixed 2 hours or more (the Free plan's shortest)
   (it lives outside `/api/*` so the API cache rule does not cover it).
 
 Verify after any dashboard change:
