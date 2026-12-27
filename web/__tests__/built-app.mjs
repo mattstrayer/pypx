@@ -12,6 +12,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url))
 const packageSix = fixture('package-six.json')
+// What a sanitiser slip in the API would let through to the README the package page
+// shows with v-html: a script and an inline event handler.
+const injectedReadme = '<p>readme</p><script>window.__readmeScript = 1</script><img src="x" onerror="window.__readmeHandler = 1">'
+const packageWithInjectedReadme = JSON.stringify({ ...JSON.parse(packageSix), description_html: injectedReadme })
 
 // What the real API answers: package-six.json and the 404 body are captured from it;
 // /popular and /sitemap/popular are its readings on a fresh database before the worker's
@@ -19,6 +23,7 @@ const packageSix = fixture('package-six.json')
 const apiRoutes = {
   '/api/packages/six': () => [200, 'application/json', packageSix],
   '/api/packages/seven': () => [200, 'application/json', packageSix],
+  '/api/packages/injected-readme': () => [200, 'application/json', packageWithInjectedReadme],
   '/api/packages/missing-package': () => [404, 'text/plain; charset=utf-8', 'package not found\n'],
   '/api/packages/down-package': () => [503, 'text/plain; charset=utf-8', 'upstream unavailable\n'],
   '/api/popular': () => [200, 'application/json', '[]'],
@@ -197,5 +202,55 @@ describe('visitor address', () => {
     })
     assert.equal(response.status, 200)
     assert.ok(!apiRequestHeaders.get('/api/packages/six')['x-pypx-visitor-ip'])
+  })
+})
+
+// Pages run inline scripts only with the nonce of their own response, so a script that
+// reaches the rendered page some other way, such as README HTML, cannot run.
+describe('content security policy', () => {
+  const scriptSources = (policy) => {
+    const directive = policy
+      .split(';')
+      .map((part) => part.trim().split(/\s+/))
+      .find(([name]) => name === 'script-src')
+    assert.ok(directive, `no script-src in ${policy}`)
+    return directive.slice(1)
+  }
+  const pageNonce = (response) => {
+    const policy = response.headers.get('content-security-policy')
+    assert.ok(policy, 'the page has a Content-Security-Policy')
+    const sources = scriptSources(policy)
+    assert.ok(!sources.includes("'unsafe-inline'"), `script-src allows 'unsafe-inline': ${policy}`)
+    const nonces = sources.filter((source) => source.startsWith("'nonce-"))
+    assert.equal(nonces.length, 1, `want one nonce in ${policy}`)
+    return nonces[0].slice("'nonce-".length, -1)
+  }
+  const scriptTags = (body) => [...body.matchAll(/<script\b[^>]*>/gi)].map(([tag]) => tag)
+
+  for (const path of ['/', '/packages/six', '/packages/six/docs', '/this-route-does-not-exist', '/packages/down-package']) {
+    it(`puts the response's nonce on every script of ${path}`, async () => {
+      const { response, body } = await get(path)
+      const nonce = pageNonce(response)
+      assert.ok(nonce.length >= 22, `nonce '${nonce}' is shorter than 16 random bytes`)
+      const tags = scriptTags(body)
+      assert.ok(tags.some((tag) => /type="importmap"/.test(tag)), 'the page has its import map')
+      for (const tag of tags) assert.ok(tag.includes(` nonce="${nonce}"`), `${tag} lacks the nonce`)
+    })
+  }
+
+  it('gives every response a new nonce', async () => {
+    const nonces = new Set()
+    for (let i = 0; i < 5; i++) nonces.add(pageNonce((await get('/packages/six')).response))
+    assert.equal(nonces.size, 5)
+  })
+
+  it('leaves a script in the rendered README without the nonce', async () => {
+    const { response, body } = await get('/packages/injected-readme')
+    assert.equal(response.status, 200)
+    const nonce = pageNonce(response)
+    assert.ok(body.includes('<script>window.__readmeScript = 1</script>'), 'the README script is in the page as sent')
+    assert.ok(body.includes('onerror="window.__readmeHandler = 1"'), 'the README handler is in the page as sent')
+    const stamped = scriptTags(body).filter((tag) => tag.includes(` nonce="${nonce}"`))
+    assert.equal(stamped.length, scriptTags(body).length - 1, 'every script but the README one has the nonce')
   })
 })

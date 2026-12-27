@@ -41,32 +41,20 @@
         X-Content-Type-Options nosniff
         Referrer-Policy strict-origin-when-cross-origin
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        # script-src must allow static.cloudflareinsights.com: Cloudflare
-        # auto-injects the Web Analytics beacon, and without this the browser
-        # blocks it — which logged a CSP error on every page load AND meant Web
-        # Analytics recorded nothing at all.
-        #
-        # The host is allowed rather than Cloudflare's documented
-        # `.../beacon.min.js`, because auto-injection serves the script from a
-        # versioned sub-path (`/beacon.min.js/v4513...`). CSP source paths that
-        # do not end in "/" are matched exactly, so the documented value does
-        # not match the URL Cloudflare actually injects — verified in Chrome.
-        #
-        # connect-src stays 'self' for the beacon: under auto-injection it
-        # reports to this origin, so it needs no third-party connect entry.
-        #
-        # EthicalAds needs both its hosts in script-src: the client script
-        # (media.ethicalads.io) and the ad-decision API (server.ethicalads.io).
-        # The client requests each ad as JSONP, i.e. a <script> tag, never
-        # fetch/XHR, so connect-src does not apply to it. Creatives and view
-        # pixels are <img> tags, covered by the existing img-src https:.
-        Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://media.ethicalads.io https://server.ethicalads.io; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'self' https://buildhop.io https://www.buildhop.io"
         # Isolate this browsing context group from cross-origin openers. Safe
         # here: the app opens no popups and holds no cross-origin window
         # handles — every external link is target="_blank" rel="noopener".
         Cross-Origin-Opener-Policy "same-origin"
         -Server
     }
+
+    # The web server sets each page's Content-Security-Policy, with a new script
+    # nonce per response (web/server/plugins/content-security-policy.ts), so
+    # Caddy must not add one on its route: a browser enforces every policy it
+    # gets. The routes below go to the API, which answers JSON and plain text
+    # that load nothing, so their policy allows nothing but the same framing.
+    @api_routes path /api /api/* /llms.txt
+    header @api_routes Content-Security-Policy "default-src 'none'; frame-ancestors 'self' https://buildhop.io https://www.buildhop.io"
 
     handle /api {
         reverse_proxy api:8080 {
