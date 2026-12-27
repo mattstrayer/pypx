@@ -119,7 +119,7 @@ function toggleVersion(version: string) {
         </tr>
       </thead>
       <tbody>
-        <template v-for="v in sortedVersions" :key="v.version">
+        <template v-for="(v, index) in sortedVersions" :key="v.version">
           <tr
             class="border-b border-subtle last:border-0"
             :class="{ 'cursor-pointer hover:bg-raised/30': changelogMap.has(v.version) }"
@@ -127,9 +127,17 @@ function toggleVersion(version: string) {
           >
             <td class="py-3 pr-6">
               <div class="flex items-center gap-2">
-                <span v-if="changelogMap.has(v.version)" class="text-xs text-muted select-none">{{
-                  expandedVersions.has(v.version) ? "▼" : "▶"
-                }}</span>
+                <button
+                  v-if="changelogMap.has(v.version)"
+                  type="button"
+                  class="cursor-pointer text-xs text-muted select-none hover:text-primary"
+                  :aria-expanded="expandedVersions.has(v.version)"
+                  :aria-controls="`changelog-panel-${index}`"
+                  :aria-label="`${expandedVersions.has(v.version) ? 'Hide' : 'Show'} changelog for ${v.version}`"
+                  @click.stop="toggleVersion(v.version)"
+                >
+                  <span aria-hidden="true">{{ expandedVersions.has(v.version) ? "▼" : "▶" }}</span>
+                </button>
                 <NuxtLink
                   :to="`/packages/${name}/${v.version}`"
                   class="font-mono hover:text-[var(--color-brand)] text-zinc-800 dark:text-zinc-200 transition-colors"
@@ -147,7 +155,10 @@ function toggleVersion(version: string) {
               {{ v.module_format || "—" }}
             </td>
           </tr>
-          <tr v-if="expandedVersions.has(v.version) && changelogMap.has(v.version)">
+          <tr
+            v-if="expandedVersions.has(v.version) && changelogMap.has(v.version)"
+            :id="`changelog-panel-${index}`"
+          >
             <td colspan="4" class="pb-4 pt-1">
               <div
                 v-for="entry in [changelogMap.get(v.version)!]"
