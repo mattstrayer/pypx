@@ -41,9 +41,13 @@ const (
 	pruneMinCap      = 10
 	pruneBatch       = 500
 
-	// maxSearchResults caps how many rows one Search returns, whoever calls it,
-	// because Search allocates its result slice and dedupe map from the limit.
+	// maxSearchResults caps how many rows one Search returns and how far its
+	// queries read, whoever calls it.
 	maxSearchResults = 100
+
+	// searchResultsHint is the initial capacity of a Search's result slice and
+	// dedupe map: a typeahead asks for 5 to 20 rows.
+	searchResultsHint = 20
 )
 
 // ErrListingTooSmall is returned by PruneAbsent when the listing covers too
@@ -665,8 +669,10 @@ func (idx *Index) Search(ctx context.Context, query string, limit int) ([]Packag
 	// sqlite fts5 treats "foo"* as a prefix query on the phrase "foo".
 	ftsQuery := fmt.Sprintf(`"%s"*`, clean)
 
-	results := make([]PackageEntry, 0, limit)
-	taken := make(map[int64]struct{}, limit)
+	// Sized by a constant, not by limit: code scanning does not accept a clamp
+	// by assignment as a bound, and at most maxSearchResults rows are added.
+	results := make([]PackageEntry, 0, searchResultsHint)
+	taken := make(map[int64]struct{}, searchResultsHint)
 	add := func(id int64, e PackageEntry) {
 		if _, dup := taken[id]; dup || len(results) >= limit {
 			return
