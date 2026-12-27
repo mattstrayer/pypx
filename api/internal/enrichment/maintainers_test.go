@@ -105,6 +105,66 @@ func TestParseMaintainers(t *testing.T) {
 	}
 }
 
+// PYPX-18 audit, P12: ParseMaintainers returned as soon as an author matched,
+// so requests listed Kenneth Reitz only and never its current maintainers.
+func TestParseMaintainers_ReadsMaintainerFieldsBesideAuthors(t *testing.T) {
+	tests := []struct {
+		name string
+		info pypi.PackageInfo
+		want []enrichment.Maintainer
+	}{
+		{
+			// requests, as PyPI serves it.
+			name: "maintainers come first, then the author",
+			info: pypi.PackageInfo{
+				AuthorEmail:     "Kenneth Reitz <me@kennethreitz.org>",
+				MaintainerEmail: "Ian Stapleton Cordasco <graffatcolmingov@gmail.com>, Nate Prewitt <nate.prewitt@gmail.com>",
+			},
+			want: []enrichment.Maintainer{
+				{Name: "Ian Stapleton Cordasco", Email: "graffatcolmingov@gmail.com"},
+				{Name: "Nate Prewitt", Email: "nate.prewitt@gmail.com"},
+				{Name: "Kenneth Reitz", Email: "me@kennethreitz.org"},
+			},
+		},
+		{
+			name: "plain author name no longer hides the maintainer",
+			info: pypi.PackageInfo{Author: "Tom Christie", Maintainer: "Kar Petrosyan"},
+			want: []enrichment.Maintainer{{Name: "Kar Petrosyan"}, {Name: "Tom Christie"}},
+		},
+		{
+			name: "the same person in both fields appears once, matched by email",
+			info: pypi.PackageInfo{
+				AuthorEmail:     "Alice <alice@example.com>",
+				MaintainerEmail: "Alice B. <ALICE@example.com>",
+			},
+			want: []enrichment.Maintainer{{Name: "Alice B.", Email: "ALICE@example.com"}},
+		},
+		{
+			name: "a name-only match gains the email the other field has",
+			info: pypi.PackageInfo{
+				Author:          "Nate Prewitt",
+				Maintainer:      "nate prewitt",
+				MaintainerEmail: "",
+				AuthorEmail:     "Nate Prewitt <nate.prewitt@gmail.com>",
+			},
+			want: []enrichment.Maintainer{{Name: "nate prewitt", Email: "nate.prewitt@gmail.com"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := enrichment.ParseMaintainers(tt.info)
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %+v, want %+v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Errorf("item %d: got %+v, want %+v", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestExtractDocURL(t *testing.T) {
 	tests := []struct {
 		name        string

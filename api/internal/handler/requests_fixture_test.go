@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/pypx/api/internal/cache"
@@ -105,5 +106,34 @@ func TestGetPackage_CadenceIgnoresYankedReleases(t *testing.T) {
 	// 2.32.1 (2024-05-20) is yanked, so the last release is 2.31.0.
 	if got, want := body.ReleaseCadence.LastReleasedAt, "2023-05-22T15:12:42Z"; got != want {
 		t.Errorf("last_released_at = %q, want %q", got, want)
+	}
+}
+
+// PYPX-18 audit, P12: the Maintainers panel listed only Kenneth Reitz for
+// requests; PyPI's maintainer_email names Ian Stapleton Cordasco and Nate
+// Prewitt, who look after it now.
+func TestGetPackage_MaintainersIncludeMaintainerFields(t *testing.T) {
+	h := serveRequestsFixture(t)
+	rr := httptest.NewRecorder()
+	setupRouter(h).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/packages/requests", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Maintainers []struct {
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		} `json:"maintainers"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, m := range body.Maintainers {
+		names = append(names, m.Name)
+	}
+	want := "Ian Stapleton Cordasco,Nate Prewitt,Kenneth Reitz"
+	if got := strings.Join(names, ","); got != want {
+		t.Errorf("maintainers = %s, want %s", got, want)
 	}
 }

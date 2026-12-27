@@ -15,44 +15,53 @@ type Maintainer struct {
 
 var angleEmailRe = regexp.MustCompile(`^(.*?)\s*<([^>]+)>\s*$`)
 
-// ParseMaintainers extracts a structured list of maintainers from PyPI
-// package metadata. It prefers the author_email / maintainer_email fields
-// (RFC 2822 "Name <addr>" format), falling back to the plain name fields.
+// ParseMaintainers extracts a structured list of people from PyPI package
+// metadata: the maintainers first, then the authors, because the maintainer
+// fields name who looks after a package now and the author fields often name
+// whoever started it. A person listed in both appears once.
 func ParseMaintainers(info pypi.PackageInfo) []Maintainer {
-	// Try author_email first (most packages put names+emails here).
-	if info.AuthorEmail != "" {
-		m := parseMaintainersFromEmailField(info.AuthorEmail, info.Author)
-		if len(m) > 0 {
+	var out []Maintainer
+	for _, p := range append(
+		parsePeople(info.MaintainerEmail, info.Maintainer),
+		parsePeople(info.AuthorEmail, info.Author)...,
+	) {
+		out = addPerson(out, p)
+	}
+	return out
+}
+
+// parsePeople reads one email/name field pair. It prefers the email field
+// (RFC 2822 "Name <addr>" format) and falls back to the plain name field.
+func parsePeople(emailField, nameField string) []Maintainer {
+	if emailField != "" {
+		if m := parseMaintainersFromEmailField(emailField, nameField); len(m) > 0 {
 			return m
 		}
 	}
-
-	// Fall back to plain author name.
-	if info.Author != "" {
-		var result []Maintainer
-		for _, name := range splitNames(info.Author) {
-			result = append(result, Maintainer{Name: name})
-		}
-		return result
+	var result []Maintainer
+	for _, name := range splitNames(nameField) {
+		result = append(result, Maintainer{Name: name})
 	}
+	return result
+}
 
-	// Try maintainer fields.
-	if info.MaintainerEmail != "" {
-		m := parseMaintainersFromEmailField(info.MaintainerEmail, info.Maintainer)
-		if len(m) > 0 {
-			return m
+// addPerson appends p unless the list already has the same person, matched by
+// email or by name regardless of case. A match that lacks an email takes p's.
+func addPerson(list []Maintainer, p Maintainer) []Maintainer {
+	for i, existing := range list {
+		sameEmail := p.Email != "" && strings.EqualFold(existing.Email, p.Email)
+		sameName := p.Name != "" && strings.EqualFold(existing.Name, p.Name)
+		if sameEmail || sameName {
+			if list[i].Email == "" {
+				list[i].Email = p.Email
+			}
+			if list[i].Name == "" {
+				list[i].Name = p.Name
+			}
+			return list
 		}
 	}
-
-	if info.Maintainer != "" {
-		var result []Maintainer
-		for _, name := range splitNames(info.Maintainer) {
-			result = append(result, Maintainer{Name: name})
-		}
-		return result
-	}
-
-	return nil
+	return append(list, p)
 }
 
 // parseMaintainersFromEmailField parses a comma-separated list of
