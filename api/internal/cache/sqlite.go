@@ -28,17 +28,18 @@ type Cache struct {
 	path string
 }
 
-// fileDSN is sqlitedsn.File with incremental auto-vacuum ahead of its pragmas.
-// The mode is fixed when a file's first table is created, and the journal_mode
-// pragma writes an empty file's header first, after which the mode no longer
-// takes; the driver runs the pragmas in the order given. A file: URI is returned
-// as it came, and its database is converted once by Sweep.
+// fileDSN is sqlitedsn.File with incremental auto-vacuum added. The mode is
+// fixed when a file's first table is created and must be a connection pragma
+// in the DSN: a PRAGMA statement run after Open does not take, because the
+// DSN's journal_mode(WAL) has already written the new file's header (measured:
+// the mode stays 0). A file: URI is returned as it came, and its database is
+// converted once by Sweep.
 func fileDSN(path string) string {
 	dsn := sqlitedsn.File(path)
 	if dsn == path {
 		return path
 	}
-	return strings.Replace(dsn, "?", "?_pragma=auto_vacuum(INCREMENTAL)&", 1)
+	return dsn + "&_pragma=auto_vacuum(INCREMENTAL)"
 }
 
 // New opens (or creates) a SQLite database at dsn and initialises the cache

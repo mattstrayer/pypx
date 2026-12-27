@@ -51,7 +51,7 @@ CREATE TABLE cache (
 
 WAL mode is enabled for concurrent read performance (multiple goroutines can read simultaneously without blocking).
 
-SQLite pragmas belong to one connection, and `database/sql` opens and recycles connections on its own, so `busy_timeout`, `journal_mode` and `synchronous` are set in the DSN (`internal/sqlitedsn`) and apply to every pooled connection. A pragma run with `db.Exec` would reach only the connection that happened to serve it, and concurrent writes on the others would fail at once with `SQLITE_BUSY`. The search index uses the same DSN, with `_txlock=immediate` because all its transactions write.
+SQLite pragmas belong to one connection, and `database/sql` opens and recycles connections on its own, so `busy_timeout`, `journal_mode` and `synchronous` are set in the DSN (`internal/sqlitedsn`) and apply to every pooled connection. The cache adds `auto_vacuum(INCREMENTAL)` to the DSN, because the mode is fixed when a new file's first table is created and a `PRAGMA` run after opening no longer takes. A pragma run with `db.Exec` would reach only the connection that happened to serve it, and concurrent writes on the others would fail at once with `SQLITE_BUSY`. The search index uses the same DSN, with `_txlock=immediate` because all its transactions write.
 
 **Operations:**
 - `Get(key, ttl)` — returns `(value, fresh bool, err)`. If `created_at + ttl < now`, returns value with `fresh=false`. A stale row is never deleted.

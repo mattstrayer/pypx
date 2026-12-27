@@ -160,7 +160,7 @@ A fresh volume has an empty search index, so `/api/health` answers 503 until the
 
 The workflow (`.github/workflows/deploy.yml`) runs two jobs:
 
-- `deploy` tags the version and retags the CI-built images with it, then syncs the compose file and Caddyfile to the droplet, recreates the services and tags the images `latest`. The root SSH key exists on that runner only from the SSH setup step until the step right after the deploy, which removes it even when the deploy fails.
+- `deploy` tags the version and retags the CI-built images with it, then syncs the compose file, Caddyfile and `release.sh` to the droplet. It runs `own-api-data.sh`, then `release.sh`, which recreates the services whose image changed, checks the public site through Caddy and rolls back on failure. Only after it passes does the workflow move the registry's `latest` tags. The root SSH key exists on that runner only from the SSH setup step until the step right after the deploy, which removes it even when the deploy fails.
 - `release` needs `deploy`, never sees the SSH key and holds `contents: write` only. It installs git-cliff from a pinned release asset whose sha256 is recorded in the workflow, renders the notes without the token, and then creates the GitHub release.
 
 Both this workflow and Invalidate Cache read the droplet's identity from GitHub settings:
