@@ -570,6 +570,68 @@ func TestChangelogGet_FileWinningOverFailedReleasesIsNotCached(t *testing.T) {
 	}
 }
 
+// A repository with 50 tags and no releases or changelog file used to cost 63
+// GitHub requests for one cold changelog: a probe per candidate file name and a
+// compare per tag. The unauthenticated allowance is 60 an hour.
+func TestChangelogGet_ColdBuildStaysWithinThirteenGitHubRequests(t *testing.T) {
+	var releases, listings, files, tagLists, compares, other atomic.Int32
+	var tagsJSON strings.Builder
+	tagsJSON.WriteString("[")
+	for i := 50; i >= 1; i-- {
+		if i != 50 {
+			tagsJSON.WriteString(",")
+		}
+		fmt.Fprintf(&tagsJSON, `{"name":"v1.%d.0","commit":{"sha":"%040d"}}`, i, i)
+	}
+	tagsJSON.WriteString("]")
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/owner/repo/releases":
+			releases.Add(1)
+			fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/repos/owner/repo/contents":
+			listings.Add(1)
+			fmt.Fprint(w, `[{"name":"README.md","type":"file"},{"name":"src","type":"dir"}]`)
+		case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/contents/"):
+			files.Add(1)
+			http.NotFound(w, r)
+		case r.URL.Path == "/repos/owner/repo/tags":
+			tagLists.Add(1)
+			fmt.Fprint(w, tagsJSON.String())
+		case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/compare/"):
+			compares.Add(1)
+			fmt.Fprint(w, `{"commits":[{"commit":{"message":"Fix a bug","author":{"date":"2024-01-01T00:00:00Z"}}}]}`)
+		default:
+			other.Add(1)
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, pypiResponse("https://github.com/owner/repo"))
+	}))
+	defer pypiSrv.Close()
+
+	rec := serve(changelogRouter(ghSrv.URL, pypiSrv.URL, handler.NewTTLCache()), "/api/packages/testpkg/changelog")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+
+	total := releases.Load() + listings.Load() + files.Load() + tagLists.Load() + compares.Load() + other.Load()
+	t.Logf("GitHub requests: releases=%d listing=%d file=%d tags=%d compare=%d other=%d total=%d",
+		releases.Load(), listings.Load(), files.Load(), tagLists.Load(), compares.Load(), other.Load(), total)
+	if listings.Load() != 1 || files.Load() != 0 {
+		t.Errorf("file lookup took %d listings and %d reads, want 1 and 0 for a repository without a changelog file", listings.Load(), files.Load())
+	}
+	if compares.Load() != 10 {
+		t.Errorf("compare requests = %d, want the newest 10 tag pairs", compares.Load())
+	}
+	if total != 13 {
+		t.Errorf("total GitHub requests = %d, want 13 (releases, one listing, tags, 10 compares)", total)
+	}
+}
+
 // A visitor who closes the tab while GitHub is being asked used to leave an
 // empty changelog stored for a week. The build now outlives the request.
 func TestChangelogGet_CancelledRequestDoesNotLeaveAnEmptyChangelog(t *testing.T) {
