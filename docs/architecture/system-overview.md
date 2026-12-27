@@ -27,7 +27,7 @@ graph LR
 ## Service Roles
 
 ### Caddy
-The public entry point. Handles TLS termination (automatic certificates from Let's Encrypt). Routes `/api/*` requests to the Go API and all other requests to Nuxt. Adds security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`). Trusts Cloudflare proxy IPs for real client IP forwarding.
+The public entry point. Handles TLS termination (a certificate from Caddy's internal CA; Cloudflare connects in Full mode). Routes `/api/*` requests to the Go API and all other requests to Nuxt. Adds security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`). Trusts Cloudflare proxy IPs and passes the visitor's address to the API as `X-Real-IP`.
 
 ### Go API (`:8080`)
 The data layer. It:

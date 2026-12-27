@@ -10,11 +10,14 @@
 
 Use either the A record or CNAME for `www` — not both. CNAME is simpler if you ever change the droplet IP.
 
+Every record that resolves to the droplet must stay proxied. A DNS-only (grey cloud) record publishes the droplet's address, and "Close the origin" below is the only thing that keeps that address from being used to skip Cloudflare.
+
 ## SSL/TLS
 
 **Settings → SSL/TLS → Overview:**
-- Encryption mode: **Full (strict)**
-  - Caddy auto-provisions a certificate from Let's Encrypt. "Full (strict)" means Cloudflare verifies the origin cert is valid — this is the most secure option.
+- Encryption mode: **Full**
+  - The Caddyfile uses `tls internal`, so Caddy serves a certificate from its own local CA. Cloudflare cannot validate it, so **Full (strict)** would fail every request with a 526. Moving to Full (strict) means installing a Cloudflare Origin CA certificate in Caddy first; it is not set up.
+  - Full still encrypts the Cloudflare-to-origin hop but does not authenticate the origin. Who may connect to the origin is decided by the firewall in "Close the origin", not by this setting.
 
 **Settings → SSL/TLS → Edge Certificates:**
 - Always Use HTTPS: **On**
@@ -49,30 +52,21 @@ Use either the A record or CNAME for `www` — not both. CNAME is simpler if you
 
 ### Cache Rules (Settings → Rules → Cache Rules)
 
-Create these rules to control what gets cached at the edge:
+Create these rules to control what gets cached at the edge. Cloudflare applies every matching rule in order, and **when two rules set the same setting the last matching rule wins** (["Order and priority"](https://developers.cloudflare.com/cache/how-to/cache-rules/order/)). The order below is therefore the order in the dashboard, top to bottom, and the bypass rule goes **last** so it overrides the cache rule.
 
-**Rule 0 (REQUIRED before the phase-3 content-negotiation deploy, PR #231): Bypass cache for text-negotiating agent requests**
-- When: `(http.request.uri.path eq "/api" or starts_with(http.request.uri.path, "/api/")) and any(http.request.headers["accept"][*] contains "text/")`
-- Then: Bypass cache
-- Place this rule ABOVE Rule 1 (`/api/packages/*` edge-cache rule) so it is evaluated first.
-- Why: Cloudflare ignores the `Vary` header by default. Once the API serves plain-text twins via Accept-header negotiation (phase 3), a negotiated text response cached under the URL-only cache key would be served to browser clients expecting JSON, breaking package pages for up to the edge TTL. Bypassing cache for text-negotiating requests costs edge caching only for agent traffic — the `.txt` suffix URLs remain fully cacheable.
+| Order | Rule | When | Then |
+|---|---|---|---|
+| 1 | Cache API package and popular responses | Path starts with `/api/packages/`, or path equals `/api/popular` | Eligible for cache; Edge TTL: ignore `Cache-Control` and use 1 hour; Status code TTL: 400–599 do not cache; Browser TTL: respect origin |
+| 2 | `/llms.txt` edge cache | Path equals `/llms.txt` | Eligible for cache; Edge TTL 1 hour |
+| 3 | Rule 0: Bypass cache for text-negotiating agent requests | `/api` or `/api/*`, and the `Accept` header contains `text/` | Bypass cache |
 
-**Rule 1: Cache API package responses**
-- When: URI Path starts with `/api/packages/`
-- Then: Cache eligible, Edge TTL override 1 hour, Browser TTL respect origin
-- Why: Package data changes infrequently. This is your biggest win — most page loads will be served from Cloudflare's edge.
+- **Rule 1** is the one that makes the edge serve repeat requests: Cloudflare does not cache JSON unless a rule marks it eligible. Package data changes slowly, so an hour is the longest the edge may hold it. The status code TTL stops the edge keeping a 404 or 5xx, so a package published a minute ago is not "not found" for an hour.
+- **Rule 0 must come after Rule 1.** The API serves a plain-text twin from the same URL when `Accept` prefers text, and Cloudflare ignores `Vary`, so a cached text answer would be served to browsers that expect JSON. Rule 0 applies to the same `/api/packages/` URLs as Rule 1; because the last matching rule wins, only a bypass rule placed after the cache rule can win.
+- Search needs no rule: nothing marks `/api/search` eligible, so Cloudflare never caches it. Do not widen Rule 1 to `/api/` without adding a bypass for `/api/search` after it.
+- `/_nuxt/*` needs no rule: Cloudflare caches those script and style files by default and Nuxt sends `public, max-age=31536000, immutable`.
+- The docs routes (`/docs`, `/docs/status`, `/docs.txt`, `/docs/{symbol}`, `/symbols.txt`) name no version, so the API answers them with `max-age=3600` and Rule 1 holds them for the same hour.
 
-**Rule 2: Don't cache search**
-- When: URI Path starts with `/api/search`
-- Then: Bypass cache
-- Why: Search results are dynamic and personalized by query. The 5-minute Cache-Control header handles browser caching; edge caching would serve stale results to different users.
-
-**Rule 3: Cache static assets aggressively**
-- When: URI Path matches `/_nuxt/*`
-- Then: Cache eligible, Edge TTL override 30 days, Browser TTL 30 days
-- Why: Nuxt static assets have content hashes in filenames — they're immutable. Cache forever.
-
-See "AI agent traffic" below for the `/llms.txt` cache rule (pending owner setup).
+See "AI agent traffic" below for the `/llms.txt` cache rule.
 
 ## AI agent traffic (REQUIRED end-state)
 
@@ -129,6 +123,46 @@ pick one of these two options:
 ### DDoS
 
 Cloudflare's DDoS protection is always on (free tier). No configuration needed. Our Caddyfile already trusts Cloudflare's IP ranges for proper client IP forwarding.
+
+## Close the origin
+
+Cloudflare's WAF, its rate-limit rule and its cache only help when traffic goes through Cloudflare. The droplet answers on 80 and 443 for anyone who has its address, so a DigitalOcean cloud firewall allows those two ports from Cloudflare's published ranges only.
+
+A cloud firewall is used rather than `ufw` because Docker publishes Caddy's ports through its own iptables chains, ahead of `ufw`'s. `ufw` rules do not filter them; the cloud firewall filters before the packet reaches the droplet. `deploy/provision.sh` still sets matching `ufw` rules for the host itself.
+
+**Networking → Firewalls → Create Firewall**, attached to the pypx droplet (no charge):
+
+| Direction | Type | Protocol | Port | Sources / destinations |
+|---|---|---|---|---|
+| Inbound | SSH | TCP | 22 | All IPv4, All IPv6 |
+| Inbound | HTTP | TCP | 80 | The ranges below |
+| Inbound | HTTPS | TCP | 443 | The ranges below |
+| Outbound | ICMP | — | — | All IPv4, All IPv6 |
+| Outbound | All TCP | TCP | 1–65535 | All IPv4, All IPv6 |
+| Outbound | All UDP | UDP | 1–65535 | All IPv4, All IPv6 |
+
+- **Add the outbound rules.** A cloud firewall with no outbound rule blocks all outbound traffic, which stops the API reaching PyPI, GitHub and DNS.
+- **SSH stays open to every address** because `.github/workflows/deploy.yml` and `invalidate-cache.yml` connect from GitHub-hosted runners, whose addresses change. Key-only login is what protects it.
+- The ranges are the IPv4 list at <https://www.cloudflare.com/ips-v4> and the IPv6 list at <https://www.cloudflare.com/ips-v6>. They are the same ranges as `trusted_proxies` in the `Caddyfile`; when Cloudflare changes them, update the firewall and the `Caddyfile` together. Compare them with:
+
+```bash
+diff <({ curl -fsS https://www.cloudflare.com/ips-v4; echo; curl -fsS https://www.cloudflare.com/ips-v6; } | grep . | sort) \
+     <(grep -E '^\s+trusted_proxies static' Caddyfile | sed 's/.*static //' | tr ' ' '\n' | sort) && echo same
+```
+
+**Client address.** Behind Cloudflare the API must rate-limit each visitor, not Caddy's single address. Caddy takes the visitor's address from `CF-Connecting-IP` only when the TCP peer is inside `trusted_proxies`, removes the client's own `CF-Connecting-IP` and sets `X-Real-IP` to the result. The API reads only `X-Real-IP`, then falls back to the TCP peer. `scripts/check-caddy-client-ip.sh` checks this against the real `Caddyfile` and runs in CI.
+
+Verify after any change:
+
+```bash
+# The droplet's address, from DigitalOcean's Droplets page. Both must time out.
+curl -sk -m 10 --resolve pypx.app:443:<droplet-ip> https://pypx.app/api/health
+curl -s  -m 10 http://<droplet-ip>/
+# Through Cloudflare must still answer 200.
+curl -s https://pypx.app/api/health
+# SSH must still answer.
+nc -z -w 5 <droplet-ip> 22 && echo ssh-open
+```
 
 ## Page Rules (Settings → Rules → Page Rules — 3 free)
 
@@ -199,7 +233,7 @@ curl -s https://pypx.app/api/health
 curl -I https://www.pypx.app
 # Should return 301 → https://pypx.app/
 
-# Caching works
+# Caching works (scripts/check-agent-access.sh asserts this)
 curl -sI https://pypx.app/api/packages/requests | grep cf-cache
 # Should show cf-cache-status: HIT (on second request)
 
