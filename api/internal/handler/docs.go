@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"regexp"
@@ -160,8 +161,10 @@ const (
 	// such as transformers and torch never fit together, and small ones still do.
 	extractionBudget = 64 << 20
 	// minExtractionCost is the least an extraction is charged. It bounds how many
-	// run at once when all are small, and it pays for weighing one.
-	minExtractionCost = 4 << 20
+	// run at once when all are small, and it pays for weighing one. A worker process
+	// for a small package peaks at about 16 MiB: the Go runtime, its connections and
+	// the wheel it reads.
+	minExtractionCost = 16 << 20
 	// unweighedExtractionCost is charged when the weight is unknown.
 	unweighedExtractionCost = extractionBudget / 2
 	// maxExtractionWeight is the weight past which a release is refused as too
@@ -204,11 +207,17 @@ type DocsHandler struct {
 	maxEncoded int
 	// stubs replaces resolveStubs in tests.
 	stubs func(ctx context.Context, name, version string) (stubIndex, string)
+	// worker runs each extraction in a child process. Nil extracts in this process,
+	// which only tests and the worker itself do.
+	worker *extractionWorker
 }
 
+// DocsOption changes how NewDocsHandler builds a DocsHandler.
+type DocsOption func(*DocsHandler)
+
 // NewDocsHandler creates a new DocsHandler.
-func NewDocsHandler(pypiClient *pypi.Client, c cache.Cacher) *DocsHandler {
-	return &DocsHandler{
+func NewDocsHandler(pypiClient *pypi.Client, c cache.Cacher, opts ...DocsOption) *DocsHandler {
+	h := &DocsHandler{
 		pypi:        pypiClient,
 		cache:       c,
 		extract:     goopy.ExtractDocsFromPyPI,
@@ -216,6 +225,10 @@ func NewDocsHandler(pypiClient *pypi.Client, c cache.Cacher) *DocsHandler {
 		budget:      semaphore.NewWeighted(extractionBudget),
 		workTimeout: docsExtractTimeout,
 	}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
 }
 
 // Get handles GET /api/packages/{name}/docs.
@@ -525,8 +538,14 @@ func (h *DocsHandler) extractAndCache(ctx context.Context, name, version string)
 	}()
 
 	// Stubs come first, outside the budget. A slow stub download then delays only
-	// this package, and other extractions can run while it waits.
-	stubs, stubPkgName := h.findStubs(ctx, name, version)
+	// this package, and other extractions can run while it waits. A worker resolves
+	// its own stubs: they are parsed from files that a stub package's maintainer
+	// controls, so they belong in the child like everything else.
+	var stubs stubIndex
+	var stubPkgName string
+	if h.worker == nil {
+		stubs, stubPkgName = h.findStubs(ctx, name, version)
+	}
 
 	cost, aerr := h.admit(ctx, name, version)
 	if aerr != nil {
@@ -539,32 +558,38 @@ func (h *DocsHandler) extractAndCache(ctx context.Context, name, version string)
 	}
 	defer h.budget.Release(cost)
 
-	result, gerr := h.extract(ctx, name, version)
-	if gerr != nil {
-		if isClientCancel(ctx, gerr) {
-			return nil, ErrDocsExtractionFailed
-		}
-		// PyPI answered 404 for this version. No key is written, so the next request
-		// asks PyPI again and also gets a 404.
-		if errors.Is(gerr, wheel.ErrNotFound) {
-			return nil, ErrDocsPackageNotFound
-		}
-		if reason := docsFailureReason(gerr); reason != "" {
-			return h.storeDocs(name, version, DocsResponse{
-				Package: name, Version: version, Reason: reason, Modules: []DocModule{},
-			})
-		}
-		log.Printf("docs: extraction failed for %s==%s: %v", name, version, gerr)
-		h.cache.Set(errKey, []byte(gerr.Error()), docsErrTTL) //nolint:errcheck
-		return nil, ErrDocsExtractionFailed
+	if h.worker != nil {
+		encoded, err = h.worker.run(ctx, name, version)
+	} else {
+		encoded, err = h.buildDocs(ctx, name, version, stubs, stubPkgName)
+	}
+	if err != nil {
+		return h.failExtraction(ctx, name, version, err)
+	}
+	h.cache.Set(DocsCacheKey(name, version), encoded, 0) //nolint:errcheck
+	return encoded, nil
+}
+
+// buildDocs extracts one release in this process and returns its encoded docs.
+// It stores nothing: the caller decides what a result or a failure is worth.
+func (h *DocsHandler) buildDocs(ctx context.Context, name, version string, stubs stubIndex, stubPkgName string) ([]byte, error) {
+	resp, err := h.buildResponse(ctx, name, version, stubs, stubPkgName)
+	if err != nil {
+		return nil, err
+	}
+	return h.encodeOrTooLarge(name, version, resp)
+}
+
+// buildResponse extracts one release in this process and converts it to the
+// response, which is not yet encoded.
+func (h *DocsHandler) buildResponse(ctx context.Context, name, version string, stubs stubIndex, stubPkgName string) (DocsResponse, error) {
+	result, err := h.extract(ctx, name, version)
+	if err != nil {
+		return DocsResponse{}, err
 	}
 	log.Print(extractionLogLine(name, version, result))
-	if ctx.Err() != nil {
-		if isClientCancel(ctx, nil) {
-			return nil, ErrDocsExtractionFailed
-		}
-		h.cache.Set(errKey, []byte("extraction interrupted by timeout"), docsErrTTL) //nolint:errcheck
-		return nil, ErrDocsExtractionFailed
+	if err := ctx.Err(); err != nil {
+		return DocsResponse{}, fmt.Errorf("extraction interrupted by timeout: %w", err)
 	}
 
 	docsResp := convertToDocsResponse(name, version, result, stubs)
@@ -573,28 +598,71 @@ func (h *DocsHandler) extractAndCache(ctx context.Context, name, version string)
 	// resolveStubs swallows its errors, so a timeout during stub resolution
 	// would otherwise cache an incomplete result.
 	if ctx.Err() != nil {
+		return DocsResponse{}, errDocsInterrupted
+	}
+	return docsResp, nil
+}
+
+// errDocsInterrupted means the work context ended after extraction succeeded.
+// Nothing about the release is known from it, so it caches no failure.
+var errDocsInterrupted = errors.New("docs: extraction interrupted")
+
+// failExtraction decides what a failed extraction leaves behind, and returns the
+// answer for the callers waiting on it.
+func (h *DocsHandler) failExtraction(ctx context.Context, name, version string, err error) ([]byte, error) {
+	if errors.Is(err, errDocsInterrupted) || isClientCancel(ctx, err) {
 		return nil, ErrDocsExtractionFailed
 	}
-
-	return h.storeDocs(name, version, docsResp)
+	// PyPI answered 404 for this version. No key is written, so the next request
+	// asks PyPI again and also gets a 404.
+	if errors.Is(err, wheel.ErrNotFound) {
+		return nil, ErrDocsPackageNotFound
+	}
+	if reason := docsFailureReason(err); reason != "" {
+		return h.storeDocs(name, version, DocsResponse{
+			Package: name, Version: version, Reason: reason, Modules: []DocModule{},
+		})
+	}
+	log.Printf("docs: extraction failed for %s==%s: %v", name, version, err)
+	h.cache.Set(DocsErrKey(name, version), []byte(err.Error()), docsErrTTL) //nolint:errcheck
+	return nil, ErrDocsExtractionFailed
 }
 
 // storeDocs encodes and caches one result. An Available:false row is extracted
 // again after docsEmptyTTL. The caller gets the bytes only, so the decoded form is
 // not held next to them.
 func (h *DocsHandler) storeDocs(name, version string, resp DocsResponse) ([]byte, error) {
+	encoded, err := h.encodeOrTooLarge(name, version, resp)
+	if err != nil {
+		return nil, err
+	}
+	h.cache.Set(DocsCacheKey(name, version), encoded, 0) //nolint:errcheck
+	return encoded, nil
+}
+
+// encodeOrTooLarge encodes one result as bytes. A result that is too large to store
+// is replaced by the too_large answer.
+func (h *DocsHandler) encodeOrTooLarge(name, version string, resp DocsResponse) ([]byte, error) {
+	enc, err := h.newEncoded(name, version, resp)
+	if err != nil {
+		return nil, err
+	}
+	return enc.join(), nil
+}
+
+// newEncoded is encodeOrTooLarge before the parts are joined.
+func (h *DocsHandler) newEncoded(name, version string, resp DocsResponse) (*encodedDocs, error) {
 	limit := cmp.Or(h.maxEncoded, maxEncodedDocs)
-	encoded, err := encodeDocsWithin(resp, limit)
+	enc, err := newEncodedDocs(resp, limit)
 	if errors.Is(err, errEncodedDocsTooLarge) {
 		// The same release will be this large every time, as the sources are fixed.
 		resp = DocsResponse{Package: name, Version: version, Reason: docsReasonTooLarge, Modules: []DocModule{}}
-		encoded, err = encodeDocsWithin(resp, limit)
+		enc, err = newEncodedDocs(resp, limit)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("encode docs: %w", err)
 	}
-	h.cache.Set(DocsCacheKey(name, version), encoded, 0) //nolint:errcheck
-	return encoded, nil
+	return enc, nil
 }
 
 // maxEncodedDocs caps the encoded docs of one package. The largest known, pulumi-aws,
@@ -617,6 +685,26 @@ func encodeDocs(resp DocsResponse) ([]byte, error) {
 // encodeDocsWithin is encodeDocs with the size limit as a parameter, so a test can
 // reach it without a gigabyte of input.
 func encodeDocsWithin(resp DocsResponse, limit int) ([]byte, error) {
+	enc, err := newEncodedDocs(resp, limit)
+	if err != nil {
+		return nil, err
+	}
+	return enc.join(), nil
+}
+
+// encodedDocs is a response encoded one module at a time and not yet joined. The
+// parts are the pieces of the same bytes json.Marshal(resp) returns.
+type encodedDocs struct {
+	// head is the response up to the first module, without the closing "]}".
+	head   []byte
+	chunks [][]byte
+	// length is the length of the joined bytes.
+	length int
+}
+
+// newEncodedDocs encodes resp one module at a time, and releases each module once
+// encoded. It returns errEncodedDocsTooLarge if the joined bytes would pass limit.
+func newEncodedDocs(resp DocsResponse, limit int) (*encodedDocs, error) {
 	modules := resp.Modules
 	resp.Modules = []DocModule{}
 	head, err := json.Marshal(resp)
@@ -643,17 +731,53 @@ func encodeDocsWithin(resp DocsResponse, limit int) ([]byte, error) {
 		size += len(chunk)
 		modules[i] = DocModule{}
 	}
+	// size counts one comma per module, and the joined bytes have one fewer.
+	length := size
+	if len(modules) > 0 {
+		length--
+	}
+	return &encodedDocs{head: head, chunks: chunks, length: length}, nil
+}
 
-	out := make([]byte, 0, size)
-	out = append(out, head...)
-	for i, chunk := range chunks {
+// join returns the joined bytes, and releases each chunk as soon as it is copied.
+func (e *encodedDocs) join() []byte {
+	out := make([]byte, 0, e.length)
+	out = append(out, e.head...)
+	for i, chunk := range e.chunks {
 		if i > 0 {
 			out = append(out, ',')
 		}
 		out = append(out, chunk...)
+		e.chunks[i] = nil
+	}
+	e.head, e.chunks = nil, nil
+	return append(out, "]}"...)
+}
+
+// writeTo writes the joined bytes to w, and releases each chunk as soon as it is
+// written. Joining them first would hold a second copy of the whole.
+func (e *encodedDocs) writeTo(w io.Writer) error {
+	head, chunks := e.head, e.chunks
+	e.head, e.chunks = nil, nil
+	write := func(p []byte) error {
+		_, err := w.Write(p)
+		return err
+	}
+	if err := write(head); err != nil {
+		return err
+	}
+	for i, chunk := range chunks {
+		if i > 0 {
+			if err := write([]byte{','}); err != nil {
+				return err
+			}
+		}
+		if err := write(chunk); err != nil {
+			return err
+		}
 		chunks[i] = nil
 	}
-	return append(out, "]}"...), nil
+	return write([]byte("]}"))
 }
 
 // docsFailureReason returns the Reason for an extraction failure that will repeat

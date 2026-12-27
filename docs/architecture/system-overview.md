@@ -10,7 +10,7 @@ graph LR
     CF -->|Cache miss| Caddy
 
     subgraph VPS ["DigitalOcean Droplet"]
-        Caddy -->|"/api/*"| API["Go API\n:8080\n(+ goopy in-process)"]
+        Caddy -->|"/api/*"| API["Go API\n:8080\n(+ goopy worker processes)"]
         Caddy -->|"/*"| Nuxt["Nuxt SSR\n:3000"]
         API -->|SQLite files| DB[("SQLite\npypx.db\npypx.db-search")]
     end
@@ -45,8 +45,19 @@ The presentation layer. It:
 - Hydrates in the browser and fires parallel non-blocking requests for secondary data (changelog, security, docs, extras)
 - Serves a Vue 3 SPA after hydration
 
-### goopy (in-process)
-API doc extraction runs in-process within the Go API using the goopy library. Given a package name and version, goopy downloads the wheel from PyPI and parses Python source with a recursive-descent parser to extract modules, classes, functions, docstrings, and type annotations, returning structured JSON. Results are cached indefinitely per version. Anyone can publish a wheel, so every stage has a bound on its work. A release whose archive, import resolution or memory weight passes its bound is stored as a `too_large` result and not retried; a source file that passes the parser's bound is read up to that point. See [goopy's limits](../../goopy/README.md#limits).
+### goopy (child process)
+API doc extraction uses the goopy library, and each extraction runs in a child process of the Go API. Given a package name and version, goopy downloads the wheel from PyPI and parses Python source with a recursive-descent parser to extract modules, classes, functions, docstrings, and type annotations, returning structured JSON. Results are cached indefinitely per version.
+
+Anyone can publish a wheel, so every stage has a bound on its work (see [goopy's limits](../../goopy/README.md#limits)), and a defect in a bound must not take the site down. The API therefore starts its own binary as `pypx-api goopy-worker -memory 448 -cpu 40s -- name version` and reads the encoded docs from the worker's stdout. The worker puts a memory limit and a processor limit on itself before it reads anything, and the API kills it when the 60-second work timeout ends. The memory budget still admits extractions: each holds its weight, at least 16 MiB, until its worker ends. The worker receives no environment other than proxy and certificate settings, so no token of the API reaches it.
+
+| How the worker ended | What the API stores | What a visitor sees |
+|---|---|---|
+| Docs written | The docs, indefinitely | The docs |
+| Memory or processor limit reached, killed by a signal, or wrote more than any docs | A `too_large` result, indefinitely | "This release is too large for pypx to read." |
+| Failed, crashed (stack overflow, panic) or did not finish in 60 seconds | A `docs-err` row for 5 minutes | An error. Repeats are refused until the row expires, without starting a worker |
+| PyPI has no such release | Nothing | Not found |
+
+A worker adds about 0.15 to 0.3 seconds to an extraction that is not cached. A cached release never starts one. The memory limit is `RLIMIT_DATA` on Linux. macOS refuses that limit, so the worker also stops itself when its memory nears the limit, which holds on both. The processor limit is `RLIMIT_CPU`, which macOS does not enforce, so it holds on Linux only, as does the kernel's preference for ending a worker before the API.
 
 ### SQLite
 Two separate database files:

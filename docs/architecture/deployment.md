@@ -11,7 +11,7 @@ graph LR
 
     subgraph DO["DigitalOcean Droplet"]
         Caddy["Caddy :80/:443\nTLS termination\nReverse proxy"]
-        API["Go API :8080\n512 MB limit\n(+ goopy in-process)"]
+        API["Go API :8080\n512 MB limit\n(+ goopy worker processes)"]
         Nuxt["Nuxt SSR :3000\n256 MB limit"]
         Vol[("Named volumes\ncaddy_data\ncaddy_config\napi_data")]
 
@@ -41,7 +41,7 @@ ports: [8080 (internal)]
 memory: 512M
 volumes: [api_data:/data]
 ```
-SQLite databases stored in the `api_data` named volume (persists across container restarts/redeploys). goopy runs in-process for wheel download and API doc extraction.
+SQLite databases stored in the `api_data` named volume (persists across container restarts/redeploys). The API starts its own binary as a child process for each wheel download and API doc extraction, and the 512 MB limit covers the API and every worker running together (see [goopy worker processes](system-overview.md#goopy-child-process)).
 
 ### web
 ```yaml

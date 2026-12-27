@@ -126,7 +126,7 @@ The full data model lives in [`model/`](./model). Highlights: `Module`, `Class`,
 
 ### Limits
 
-goopy reads packages anyone can publish, in the caller's process, so every stage has a bound that no real package comes near. A stage that passes its bound stops with an error, or leaves out the part past it, and never crashes or runs on.
+goopy reads packages anyone can publish, so every stage has a bound that no real package comes near. A stage that passes its bound stops with an error, or leaves out the part past it, and never crashes or runs on.
 
 | Stage | Bound | When it is passed |
 |---|---|---|
@@ -135,7 +135,7 @@ goopy reads packages anyone can publish, in the caller's process, so every stage
 | Resolver | 5,000,000 steps and 500,000 aliases per package | `ExtractPackage` returns an empty package; `ExtractFromWheel` returns an error wrapping `wheel.ErrTooLarge` |
 | Archive | 120,000 entries, a 16 MiB central directory, names of 1,024 bytes and 32 segments, a 64 KiB `top_level.txt`, 200 MiB of sources | An error wrapping `wheel.ErrTooLarge`, or `wheel.ErrNoArtifact` for a name |
 
-A caller that must also bound memory weighs a release first with `WeighFromPyPI` and refuses what it cannot hold.
+A caller that must also bound memory weighs a release first with `WeighFromPyPI` and refuses what it cannot hold. A caller that must survive a defect in any bound runs goopy in a child process with memory and processor limits, as pypx's API does (see [the system overview](../docs/architecture/system-overview.md#goopy-child-process)).
 
 ## Layout
 

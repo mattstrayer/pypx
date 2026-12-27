@@ -1,11 +1,18 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/pypx/api/internal/cache"
+	"github.com/pypx/api/internal/handler"
 )
 
 // Source: the cache-refresh audit. The Invalidate Cache workflow deleted rows
@@ -44,5 +51,39 @@ func TestSIGHUPClearsTheMemoryTier(t *testing.T) {
 			t.Fatal("the purged row is still served after SIGHUP")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Source: docs extraction in a child process. The server starts its own binary as
+// a worker, so the binary must answer goopy-worker before it reads its
+// configuration or opens its database: a worker that opened the database would
+// hold it beside the server.
+func TestServerBinaryRunsAsDocsWorker(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pypx-api")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Env = append(os.Environ(), "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+
+	db := filepath.Join(dir, "pypx.db")
+	// No limits are given, so the worker refuses before it extracts anything.
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, handler.DocsWorkerCommand, "requests", "2.32.3")
+	cmd.Env = []string{"SQLITE_PATH=" + db, "API_PORT=0"}
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 64 {
+		t.Fatalf("exit = %v, want status 64 (usage)\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "usage: goopy-worker") {
+		t.Errorf("output = %q, want the worker's usage line", out)
+	}
+	if matches, _ := filepath.Glob(db + "*"); len(matches) != 0 {
+		t.Errorf("the worker created %v: it opened the database", matches)
 	}
 }

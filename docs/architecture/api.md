@@ -8,7 +8,7 @@ The Go API is the data layer of pypx. It is a lightweight chi-based HTTP server 
 
 ## Routing
 
-All routes have a **30-second timeout** except `/api/packages/{name}/docs` which has **60 seconds** (to accommodate wheel download and goopy parse time).
+All routes have a **30-second timeout** except `/api/packages/{name}/docs` which has **60 seconds** (to accommodate wheel download, goopy parse time and starting its worker process).
 
 ```mermaid
 graph TD

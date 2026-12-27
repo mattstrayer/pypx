@@ -77,9 +77,11 @@ Both are optional. Without `GITHUB_TOKEN`, GitHub API is rate-limited to 60 req/
 
 ## goopy (Python Doc Extraction)
 
-The Go API extracts Python API documentation in-process using the `goopy` library (`goopy/` directory). goopy downloads wheels from PyPI, parses Python source with a recursive-descent parser, and extracts structured documentation (functions, classes, parameters, docstrings, type annotations).
+The Go API extracts Python API documentation using the `goopy` library (`goopy/` directory), each extraction in a child process (below). goopy downloads wheels from PyPI, parses Python source with a recursive-descent parser, and extracts structured documentation (functions, classes, parameters, docstrings, type annotations).
 
 The `/api/packages/{name}/docs` route has a **60-second timeout** (vs. 30s for all other routes) to accommodate wheel download + goopy parse time.
+
+Each extraction runs in a child process: the API re-executes its own binary as `goopy-worker -memory MiB -cpu DURATION -- name version` (`api/internal/handler/docsworker.go`; the process plumbing and limits are in `api/internal/isolate`). The worker limits itself, resolves stubs and writes the encoded docs, framed by their length, to stdout; it gets no environment beyond proxy and certificate variables. `main` must answer `goopy-worker` before it reads config or opens a database. The API kills the worker when the work context ends. A limit hit or kill by signal is stored as a `too_large` result; any other worker failure writes a `docs-err` row, so repeats are refused for its 5 minutes. The extraction budget still admits work, and `minExtractionCost` (16 MiB) is the least a worker holds.
 
 ## External Services
 
