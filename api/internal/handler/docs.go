@@ -362,14 +362,19 @@ func DocsErrKey(name, version string) string {
 	return fmt.Sprintf("docs-err:v%d:%s:%s", goopy.ExtractorVersion, pypi.NormalizeName(name), version)
 }
 
+// DiffFormatVersion is bumped when the way a diff section is computed changes,
+// because diffs are cached forever and would otherwise keep the old answer.
+// Version 2: dependency changes ignore extras and keep environment markers.
+const DiffFormatVersion = 2
+
 // DiffTextKey and DiffJSONKey return cache keys for rendered diffs. Diffs derive
-// from docs, so they carry the same extractor version.
+// from docs, so they carry the same extractor version, and DiffFormatVersion.
 func DiffTextKey(name, from, to string) string {
-	return fmt.Sprintf("diff:v%d:%s:%s:%s", goopy.ExtractorVersion, pypi.NormalizeName(name), from, to)
+	return fmt.Sprintf("diff:v%d:f%d:%s:%s:%s", goopy.ExtractorVersion, DiffFormatVersion, pypi.NormalizeName(name), from, to)
 }
 
 func DiffJSONKey(name, from, to string) string {
-	return fmt.Sprintf("diffjson:v%d:%s:%s:%s", goopy.ExtractorVersion, pypi.NormalizeName(name), from, to)
+	return fmt.Sprintf("diffjson:v%d:f%d:%s:%s:%s", goopy.ExtractorVersion, DiffFormatVersion, pypi.NormalizeName(name), from, to)
 }
 
 const (

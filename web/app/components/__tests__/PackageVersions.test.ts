@@ -41,3 +41,37 @@ describe("PackageVersions", () => {
     expect(fetchVersions).toHaveBeenCalledTimes(2);
   });
 });
+
+// requests 2.32.0 is yanked on PyPI with this reason; 2.32.3 is not.
+describe("PackageVersions yanked releases", () => {
+  it("tags a yanked release with its reason and leaves other releases alone", async () => {
+    fetchVersions.mockResolvedValueOnce([
+      {
+        version: "2.32.3",
+        install_size: 63000,
+        module_format: "py3-none-any",
+        upload_time: "2024-05-29T15:37:47Z",
+        files: [],
+      },
+      {
+        version: "2.32.0",
+        install_size: 63695,
+        module_format: "py3-none-any",
+        upload_time: "2024-05-20T16:08:19Z",
+        files: [],
+        yanked: true,
+        yanked_reason: "Yanked due to conflicts with CVE-2024-35195 mitigation",
+      },
+    ]);
+    const wrapper = await mountSuspended(PackageVersions, { props: { name: "requests-yank" } });
+
+    await vi.waitFor(() => {
+      expect(wrapper.findAll("tbody tr")).toHaveLength(2);
+    });
+    const rows = wrapper.findAll("tbody tr");
+    expect(rows[0]!.find('[data-testid="yanked-tag"]').exists()).toBe(false);
+    const tag = rows[1]!.find('[data-testid="yanked-tag"]');
+    expect(tag.text()).toBe("yanked");
+    expect(tag.attributes("title")).toBe("Yanked due to conflicts with CVE-2024-35195 mitigation");
+  });
+});

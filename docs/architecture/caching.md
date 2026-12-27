@@ -82,7 +82,7 @@ sequenceDiagram
 
 - **One build per key.** Concurrent misses for a key, and a stale refresh running at the same time, share one fetch (`singleflight`). Twenty visitors at a cold cache cost one upstream call.
 - **The build outlives the request.** It runs on a context detached from the request, with its own 30-second timeout, so a visitor who closes the tab does not cancel the fetch for the others waiting on it or leave a half-built answer behind. The request's own context only bounds how long that caller waits.
-- **A failure is never stored.** A fetch that returns an error stores nothing; a stale value stays and is served. A fetch that returns a `Partial` value (a rate-limited GitHub, a pypistats 429, a conda-forge outage) is served to the waiting requests with `Cache-Control: public, max-age=60`, but it is not stored and never replaces a stale value, so the next request asks the upstream again.
+- **A failure is never stored.** A fetch that returns an error stores nothing; a stale value stays and is served. A fetch that returns a `Partial` value (a rate-limited GitHub, one failed pypistats call, a conda-forge or Simple API outage) is served to the waiting requests with `Cache-Control: public, max-age=60`, but it is not stored and never replaces a stale value, so the next request asks the upstream again.
 - **`RefetchStale()`** makes `Load` wait for a fresh build instead of serving stale. The package page uses it so `pkg:{name}` is never stamped fresh from a stale `raw:{name}`.
 
 `pkg:{name}` has its own stale path in `PackageHandler.Get`, built on `cache.RefreshInBackground`, which shares the same per-key build group.
@@ -125,6 +125,8 @@ The API also sets `Cache-Control` headers on responses. Browsers follow them, an
 | Diff | `public, max-age=31536000, immutable` (1 year, versioned) | `public, max-age=300`, when a section failed and the diff was not stored |
 | Search | `public, max-age=300` (5 minutes) | |
 | Docs (`/docs`, `/docs/status`, `/docs.txt`, `/docs/{symbol}`, `/symbols.txt`) | `public, max-age=3600` (1 hour; the URLs name no version, so they follow the latest release) | |
+
+When every pypistats call fails and no value is cached, the stats endpoints answer `502` with `Cache-Control: no-store`, so the page can say the numbers are unavailable instead of drawing empty charts.
 
 With the cache rules in `docs/cloudflare-setup.md`, Cloudflare serves repeat requests for the package page (`/api/packages/{name}` and `/api/packages/{name}.txt`) and `/api/popular` from its edge for the time in the API's header, 1 hour and 6 hours when fresh (`cf-cache-status: HIT`), so the Go API is not hit for them. Without those rules every response is `DYNAMIC`, because Cloudflare does not cache JSON by default. The routes under a package, search, HTML pages and error responses are not cached at the edge.
 

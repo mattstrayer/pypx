@@ -17,6 +17,17 @@ import (
 	"github.com/pypx/api/internal/stats"
 )
 
+// A fixed ISO week keeps the aggregation tests independent of the day they
+// run: Monday 2026-12-07 through Sunday 2026-12-13. The handler derives its
+// weeks from the dates in the data, never from the clock, so data that ends on
+// this Sunday always holds one complete week.
+const (
+	fixtureWeekMonday   = "2026-12-07"
+	fixtureWeekTuesday  = "2026-12-08"
+	fixtureWeekSaturday = "2026-12-12"
+	fixtureWeekSunday   = "2026-12-13"
+)
+
 // generateDailyData builds mock pypistats daily entries spanning the given
 // number of days back from today for the specified categories.
 func generateDailyData(categories []string, days int, downloadsPerDay int64) string {
@@ -74,12 +85,7 @@ func mockPypiStatsNarrow(t *testing.T) (*httptest.Server, *[]string) {
 	t.Helper()
 	var requestPaths []string
 
-	// Use dates within the last 28 days so they always pass a 4w filter.
-	now := time.Now().UTC().Truncate(24 * time.Hour)
-	d1 := now.AddDate(0, 0, -10).Format("2006-01-02")
-	d2 := now.AddDate(0, 0, -9).Format("2006-01-02")
-	d3 := now.AddDate(0, 0, -3).Format("2006-01-02")
-	d4 := now.AddDate(0, 0, -2).Format("2006-01-02")
+	d1, d2, d3, d4 := fixtureWeekMonday, fixtureWeekTuesday, fixtureWeekSaturday, fixtureWeekSunday
 
 	overallResp := fmt.Sprintf(`{
 		"package": "django", "type": "overall_downloads",
@@ -297,10 +303,9 @@ func TestStatsDoesNotCacheEmptyResults(t *testing.T) {
 			return
 		}
 
-		now := time.Now().UTC().Format("2006-01-02")
 		resp := fmt.Sprintf(`{"package":"test","type":"test","data":[
 			{"category":"Linux","date":"%s","downloads":100}
-		]}`, now)
+		]}`, fixtureWeekSunday)
 		w.Write([]byte(resp)) //nolint:errcheck
 	}))
 	defer srv.Close()
@@ -471,8 +476,7 @@ func TestStatsDateRangeInResponse(t *testing.T) {
 // stale, it is served immediately (stale-while-revalidate) and the background
 // goroutine refreshes the cache with fresh upstream data.
 func TestStatsSWRStaleHitRefreshes(t *testing.T) {
-	now := time.Now().UTC().Truncate(24 * time.Hour)
-	today := now.Format("2006-01-02")
+	today := fixtureWeekSunday
 
 	// v1 mock: returns Linux downloads=100 per day.
 	v1Response := fmt.Sprintf(`{"package":"django","type":"system","data":[

@@ -1,6 +1,9 @@
 package enrichment
 
 import (
+	"encoding/json"
+	"os"
+	"reflect"
 	"testing"
 )
 
@@ -174,5 +177,155 @@ func TestParseDependenciesInlineWithMarker(t *testing.T) {
 	}
 	if len(tree.Extras) != 0 {
 		t.Errorf("expected 0 extras groups, got %d", len(tree.Extras))
+	}
+}
+
+type requiresDistFixture struct {
+	Version      string   `json:"version"`
+	RequiresDist []string `json:"requires_dist"`
+}
+
+// loadRequiresDist reads requires_dist lists saved from PyPI's JSON API
+// (requests 2.31.0 and 2.32.3, tqdm, pandas, cryptography).
+func loadRequiresDist(t *testing.T, key string) []string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/requires_dist.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all map[string]requiresDistFixture
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := all[key]
+	if !ok {
+		t.Fatalf("fixture %q missing", key)
+	}
+	return f.RequiresDist
+}
+
+func depNames(deps []Dependency) []string {
+	out := make([]string, len(deps))
+	for i, d := range deps {
+		out[i] = d.Name
+	}
+	return out
+}
+
+// Regression: requests 2.31.0 writes its extras with single quotes,
+// which the old double-quote regex missed, so PySocks and chardet showed as
+// required.
+func TestParseDependencies_SingleQuotedExtrasAndPEP685Names(t *testing.T) {
+	tree := ParseDependencies(loadRequiresDist(t, "requests-2.31.0"))
+
+	if got, want := depNames(tree.Required), []string{"charset-normalizer", "idna", "urllib3", "certifi"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("required = %v, want %v", got, want)
+	}
+	if got := depNames(tree.Extras["socks"]); !reflect.DeepEqual(got, []string{"PySocks"}) {
+		t.Errorf("socks extra = %v, want [PySocks]", got)
+	}
+	// 2.31.0 spells the extra use_chardet_on_py3, 2.32.3 use-chardet-on-py3:
+	// PEP 685 makes them one name.
+	if got := depNames(tree.Extras["use-chardet-on-py3"]); !reflect.DeepEqual(got, []string{"chardet"}) {
+		t.Errorf("use-chardet-on-py3 extra = %v, want [chardet]", got)
+	}
+	if _, ok := tree.Extras["use_chardet_on_py3"]; ok {
+		t.Error("extra name was not normalized: use_chardet_on_py3 present")
+	}
+
+	newer := ParseDependencies(loadRequiresDist(t, "requests-2.32.3"))
+	if !reflect.DeepEqual(depNames(newer.Required), depNames(tree.Required)) {
+		t.Errorf("2.32.3 required %v differs from 2.31.0 required %v", depNames(newer.Required), depNames(tree.Required))
+	}
+}
+
+// Regression: pandas listed numpy and tzdata twice and tqdm showed
+// colorama as required everywhere, with no hint that each is conditional.
+func TestParseDependencies_KeepsEnvironmentMarkers(t *testing.T) {
+	pandas := ParseDependencies(loadRequiresDist(t, "pandas"))
+	want := []Dependency{
+		{Name: "numpy", Constraint: ">=2.0.2", Marker: `python_version < "3.14"`},
+		{Name: "numpy", Constraint: ">=2.3.3", Marker: `python_version >= "3.14"`},
+		{Name: "python-dateutil", Constraint: ">=2.9.0"},
+		{Name: "tzdata", Marker: `sys_platform == "win32"`},
+		{Name: "tzdata", Marker: `sys_platform == "emscripten"`},
+	}
+	if !reflect.DeepEqual(pandas.Required, want) {
+		t.Errorf("pandas required =\n %+v\nwant\n %+v", pandas.Required, want)
+	}
+	if got := pandas.RequiredCount(); got != 3 {
+		t.Errorf("pandas RequiredCount = %d, want 3 (numpy, python-dateutil, tzdata)", got)
+	}
+
+	tqdm := ParseDependencies(loadRequiresDist(t, "tqdm"))
+	if !reflect.DeepEqual(tqdm.Required, []Dependency{{Name: "colorama", Marker: `platform_system == "Windows"`}}) {
+		t.Errorf("tqdm required = %+v", tqdm.Required)
+	}
+
+	crypto := ParseDependencies(loadRequiresDist(t, "cryptography"))
+	if got := crypto.Required[2]; got != (Dependency{Name: "typing-extensions", Constraint: ">=4.13.2", Marker: `python_full_version < "3.11"`}) {
+		t.Errorf("cryptography typing-extensions = %+v", got)
+	}
+	if got := crypto.Required[1].Marker; got != `python_full_version >= "3.15" and platform_python_implementation != "PyPy"` {
+		t.Errorf("cryptography second cffi marker = %q", got)
+	}
+}
+
+// Regression: setuptools-built metadata writes several extras as one
+// or-joined marker and may combine an extra with an environment marker.
+func TestParseDependencies_ExtraMarkerForms(t *testing.T) {
+	cases := []struct {
+		name        string
+		requirement string
+		wantExtras  map[string]string // extra -> marker kept on the dependency
+		wantMarker  string            // marker when the dependency stays required
+	}{
+		{"or-joined extras", `foo>=1; extra == "a" or extra == "b"`, map[string]string{"a": "", "b": ""}, ""},
+		{"or-joined, mixed quotes", `foo; extra == 'a' or extra == "Dev_Tools"`, map[string]string{"a": "", "dev-tools": ""}, ""},
+		{"marker then extra", `foo; (python_version < "3.8") and extra == 'testing'`, map[string]string{"testing": `python_version < "3.8"`}, ""},
+		{"extra then marker", `foo; extra == "win" and sys_platform == "win32"`, map[string]string{"win": `sys_platform == "win32"`}, ""},
+		{"grouped extras and marker", `foo; (extra == "a" or extra == "b") and python_version >= "3.10"`, map[string]string{"a": `python_version >= "3.10"`, "b": `python_version >= "3.10"`}, ""},
+		{"reversed comparison", `foo; "socks" == extra`, map[string]string{"socks": ""}, ""},
+		{"extra or environment keeps it required", `foo; extra == "a" or sys_platform == "win32"`, nil, `extra == "a" or sys_platform == "win32"`},
+		{"environment only", `foo; python_version<'3.9' and os_name=="nt"`, nil, `python_version < "3.9" and os_name == "nt"`},
+		{"unparseable marker kept verbatim", `foo; python_version <`, nil, `python_version <`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := ParseDependencies([]string{tc.requirement})
+			if tc.wantExtras == nil {
+				if len(tree.Extras) != 0 || len(tree.Required) != 1 || tree.Required[0].Marker != tc.wantMarker {
+					t.Fatalf("got required %+v extras %+v, want one required dep with marker %q", tree.Required, tree.Extras, tc.wantMarker)
+				}
+				return
+			}
+			if len(tree.Required) != 0 {
+				t.Errorf("required = %+v, want none", tree.Required)
+			}
+			got := map[string]string{}
+			for extra, deps := range tree.Extras {
+				if len(deps) != 1 || deps[0].Name != "foo" {
+					t.Errorf("extra %q deps = %+v", extra, deps)
+					continue
+				}
+				got[extra] = deps[0].Marker
+			}
+			if !reflect.DeepEqual(got, tc.wantExtras) {
+				t.Errorf("extras = %v, want %v", got, tc.wantExtras)
+			}
+		})
+	}
+}
+
+func TestNormalizeName(t *testing.T) {
+	for in, want := range map[string]string{
+		"use_chardet_on_py3": "use-chardet-on-py3",
+		"Dev.Tools":          "dev-tools",
+		"a__b--c..d":         "a-b-c-d",
+		"PySocks":            "pysocks",
+	} {
+		if got := NormalizeName(in); got != want {
+			t.Errorf("NormalizeName(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

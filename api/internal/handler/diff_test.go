@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -427,5 +428,80 @@ func TestDiffHandler_GetJSON_BadInputs(t *testing.T) {
 				t.Errorf("status = %d, want %d", w.Code, tc.wantCode)
 			}
 		})
+	}
+}
+
+// Regression: diffing requests 2.31.0 against 2.32.3 reported
+// "removed: chardet" and "removed: pysocks" although both are extras in both
+// versions, and could not tell apart two entries for one project that differ
+// by marker. The requires_dist lists are real PyPI metadata, served here under
+// the httpx name whose docs the shared setup seeds.
+func TestDiffHandler_DependencyChanges(t *testing.T) {
+	raw, err := os.ReadFile("../enrichment/testdata/requires_dist.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures map[string]struct {
+		RequiresDist []string `json:"requires_dist"`
+	}
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	metadata := func(version string, requires []string) string {
+		b, _ := json.Marshal(map[string]any{
+			"info":     map[string]any{"name": "httpx", "version": version, "requires_dist": requires},
+			"urls":     []any{},
+			"releases": map[string]any{},
+		})
+		return string(b)
+	}
+	// 0.28.1 adds a Windows-only and a Python 3.14-only requirement, and moves
+	// numpy between two markers, on top of the real requests 2.32.3 list.
+	to := append([]string{
+		`colorama; platform_system == "Windows"`,
+		`numpy>=2.0.2; python_version < "3.14"`,
+		`numpy>=2.3.3; python_version >= "3.14"`,
+	}, fixtures["requests-2.32.3"].RequiresDist...)
+	from := append([]string{`numpy>=1.26; python_version < "3.14"`}, fixtures["requests-2.31.0"].RequiresDist...)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/pypi/httpx/json":
+			fmt.Fprint(w, `{"info":{"name":"httpx","version":"0.28.1"},"urls":[],"releases":{"0.26.0":[{}],"0.28.1":[{}]}}`)
+		case "/pypi/httpx/0.26.0/json":
+			fmt.Fprint(w, metadata("0.26.0", from))
+		case "/pypi/httpx/0.28.1/json":
+			fmt.Fprint(w, metadata("0.28.1", to))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	r, _, cleanup := setupDiffHandler(t, srv.URL)
+	defer cleanup()
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/packages/httpx/diff.txt?from=0.26.0&to=0.28.1", nil))
+	if w.Code != 200 {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	section := w.Body.String()
+	section = section[strings.Index(section, "## dependency changes"):]
+	section = section[:strings.Index(section, "## api changes")]
+
+	for _, want := range []string{
+		"+ added: colorama ; platform_system == \"Windows\"",
+		"+ added: numpy ; python_version >= \"3.14\"",
+		"~ bumped: numpy ; python_version < \"3.14\" (>=1.26 → >=2.0.2)",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("dependency changes missing %q:\n%s", want, section)
+		}
+	}
+	for _, unwanted := range []string{"chardet", "pysocks", "removed"} {
+		if strings.Contains(strings.ToLower(section), unwanted) {
+			t.Errorf("dependency changes report %q, but chardet and PySocks are extras in both versions:\n%s", unwanted, section)
+		}
 	}
 }

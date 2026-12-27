@@ -263,8 +263,8 @@ func TestCompare_PanickingGoroutinesDoNotEndTheProcess(t *testing.T) {
 	})
 }
 
-// Each of the extras fan-out's three goroutines gets its own failing
-// dependency; the response still arrives, without that goroutine's data.
+// Each of the extras fan-out's goroutines gets its own failing dependency; the
+// response still arrives, without that goroutine's data.
 func TestExtras_PanickingGoroutineDoesNotEndTheProcess(t *testing.T) {
 	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/pypi/evilpkg/json" {
@@ -287,11 +287,13 @@ func TestExtras_PanickingGoroutineDoesNotEndTheProcess(t *testing.T) {
 		conda     *conda.Client
 		gh        *gh.Client
 		wantConda bool // conda_forge present: its goroutine did not panic
+		wantPanic int  // goroutines that read the failing dependency
 	}{
-		{"conda goroutine panics", pypiClient, nil, nil, false},
-		{"type support goroutine panics", nil, condaClient, nil, true},
+		{"conda goroutine panics", pypiClient, nil, nil, false, 1},
+		// The type support and project status goroutines share the PyPI client.
+		{"PyPI goroutines panic", nil, condaClient, nil, true, 2},
 		// A zero Client has no circuit breaker, so its first call panics.
-		{"repository goroutine panics", pypiClient, condaClient, &gh.Client{}, true},
+		{"repository goroutine panics", pypiClient, condaClient, &gh.Client{}, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := safego.Panics()
@@ -311,8 +313,8 @@ func TestExtras_PanickingGoroutineDoesNotEndTheProcess(t *testing.T) {
 				t.Fatalf("status = %d: %s", w.Code, w.Body.String())
 			}
 			safego.Wait() // a goroutine counts its panic after its own deferred Done
-			if got := safego.Panics() - before; got != 1 {
-				t.Errorf("recovered %d panics, want 1", got)
+			if got := safego.Panics() - before; got != int64(tc.wantPanic) {
+				t.Errorf("recovered %d panics, want %d", got, tc.wantPanic)
 			}
 			var out struct {
 				CondaForge  *conda.CondaForgeInfo `json:"conda_forge"`

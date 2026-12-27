@@ -348,6 +348,9 @@
           "constraint": {
             "type": "string"
           },
+          "marker": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           }
@@ -775,6 +778,16 @@
           "package": {
             "type": "string"
           },
+          "project_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "repo_info": {
             "anyOf": [
               {
@@ -1006,6 +1019,17 @@
         ],
         "type": "object"
       },
+      "ProjectStatus": {
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "PythonVersionInfo": {
         "properties": {
           "constraint": {
@@ -1198,6 +1222,12 @@
             "type": "string"
           },
           "version": {
+            "type": "string"
+          },
+          "yanked": {
+            "type": "boolean"
+          },
+          "yanked_reason": {
             "type": "string"
           }
         },

@@ -170,7 +170,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 		ModuleFormat:     pkg.ModuleFormat,
 		LastReleasedDate: dateOnly(pkg.ReleaseCadence.LastReleasedAt),
 		ReleasesLast12Mo: pkg.ReleaseCadence.ReleasesLast12Mo,
-		DepCount:         len(pkg.Dependencies.Required),
+		DepCount:         pkg.Dependencies.RequiredCount(),
 		RepoURL:          extractRepoURL(pkg.ProjectURLs),
 		DocURL:           pkg.DocURL,
 	}
@@ -197,6 +197,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 	safego.Go("compare.typed", func() {
 		defer sg.Done()
 		ts, _ := pypi.CheckTypeSupport(ctx2, h.pypi, name) // compare shows a best-effort column and caches nothing
+		ts, _ = withPyTyped(ctx2, h.pypi, h.pkg.cache, name, resp, ts)
 		switch ts.Status {
 		case "typed":
 			row.Typed = "yes"

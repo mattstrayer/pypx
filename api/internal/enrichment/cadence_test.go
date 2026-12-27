@@ -53,3 +53,29 @@ func TestComputeReleaseCadenceSingleRelease(t *testing.T) {
 		t.Errorf("single release: avg days should be 0, got %f", cadence.AvgDaysBetweenReleases)
 	}
 }
+
+// Regression: requests 2.32.0 and 2.32.1 were yanked, and their upload
+// dates still counted as releases and as the last release.
+func TestComputeReleaseCadenceSkipsYankedReleases(t *testing.T) {
+	yanked := func(at string) []pypi.ReleaseFile {
+		return []pypi.ReleaseFile{{UploadTime: at, Yanked: true, YankedReason: "broken"}, {UploadTime: at, Yanked: true}}
+	}
+	releases := map[string][]pypi.ReleaseFile{
+		"2.31.0": {{UploadTime: "2023-05-22T15:12:42.313790Z"}},
+		"2.32.0": yanked("2024-05-20T16:08:19.530618Z"),
+		"2.32.1": yanked("2024-05-20T22:08:45.850542Z"),
+	}
+	cadence := enrichment.ComputeReleaseCadence(releases)
+	if cadence.LastReleasedAt != "2023-05-22T15:12:42Z" {
+		t.Errorf("LastReleasedAt = %q, want the last release that is not yanked", cadence.LastReleasedAt)
+	}
+	if cadence.AvgDaysBetweenReleases != 0 {
+		t.Errorf("AvgDaysBetweenReleases = %v, want 0 with a single release", cadence.AvgDaysBetweenReleases)
+	}
+
+	// A release with one yanked file and one live file is still a release.
+	releases["2.31.1"] = []pypi.ReleaseFile{{UploadTime: "2023-06-01T00:00:00Z", Yanked: true}, {UploadTime: "2023-06-01T00:00:01Z"}}
+	if got := enrichment.ComputeReleaseCadence(releases).LastReleasedAt; got != "2023-06-01T00:00:00Z" {
+		t.Errorf("partly yanked release dropped: LastReleasedAt = %q", got)
+	}
+}

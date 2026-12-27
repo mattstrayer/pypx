@@ -10,6 +10,7 @@ import (
 
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/changelog"
+	"github.com/pypx/api/internal/enrichment"
 	gh "github.com/pypx/api/internal/github"
 	"github.com/pypx/api/internal/gitlab"
 	"github.com/pypx/api/internal/markdown"
@@ -195,8 +196,8 @@ func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, pr
 const changelogFetchError = "fetch error"
 
 // fetchChangelogSlice returns changelog entries for the package whose version
-// falls in (from, to]. Versions are compared with compareVersions (defined in
-// stubs.go). Returns (entries, "") on success or (nil, reason) on failure.
+// falls in (from, to]. Versions are compared in PEP 440 order. Returns
+// (entries, "") on success or (nil, reason) on failure.
 //
 // Reasons:
 //   - "no changelog source"   — no GitHub/GitLab repo or registry returned no entries
@@ -219,10 +220,10 @@ func (h *ChangelogHandler) fetchChangelogSlice(ctx context.Context, name, from, 
 			continue
 		}
 		// Include if from < e.Version <= to.
-		if compareVersions(e.Version, from) <= 0 {
+		if enrichment.Compare(e.Version, from) <= 0 {
 			continue
 		}
-		if compareVersions(e.Version, to) > 0 {
+		if enrichment.Compare(e.Version, to) > 0 {
 			continue
 		}
 		out = append(out, e)
@@ -234,7 +235,7 @@ func (h *ChangelogHandler) fetchChangelogSlice(ctx context.Context, name, from, 
 	// newest-first by published date in the typical case; this re-sort makes
 	// the ordering explicit and resilient to source-specific quirks.
 	sort.Slice(out, func(i, j int) bool {
-		return compareVersions(out[i].Version, out[j].Version) > 0
+		return enrichment.Compare(out[i].Version, out[j].Version) > 0
 	})
 	return out, ""
 }

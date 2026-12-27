@@ -87,6 +87,10 @@ type VersionInfo struct {
 	ModuleFormat string     `json:"module_format"`
 	UploadTime   string     `json:"upload_time"`
 	Files        []FileInfo `json:"files"`
+	// Yanked is set when PyPI marked every file of the release yanked (PEP 592);
+	// YankedReason is the maintainer's reason, when they gave one.
+	Yanked       bool   `json:"yanked,omitempty"`
+	YankedReason string `json:"yanked_reason,omitempty"`
 }
 
 // fetchPackage retrieves a PyPIResponse, using the raw cache to avoid redundant
@@ -311,12 +315,15 @@ func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		yanked, yankedReason := pypi.YankStatus(releaseFiles)
 		versions = append(versions, VersionInfo{
 			Version:      version,
 			InstallSize:  enrichment.ExtractInstallSize(releaseFiles),
 			ModuleFormat: enrichment.ExtractModuleFormat(releaseFiles),
 			UploadTime:   uploadTime,
 			Files:        files,
+			Yanked:       yanked,
+			YankedReason: yankedReason,
 		})
 	}
 
