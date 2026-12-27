@@ -41,8 +41,11 @@ jobs:
           fi
           exit 0
       # trusted_proxies in the Caddyfile and the DigitalOcean firewall both use
-      # Cloudflare's ranges; a range Cloudflare adds must reach both.
+      # Cloudflare's ranges; a range Cloudflare adds must reach both. It runs
+      # after a failed canary too, since a range the firewall blocks is one
+      # reason the canary fails.
       - name: Caddyfile matches Cloudflare's published ranges
+        if: ${{ !cancelled() }}
         run: |
           set +e
           ./scripts/check-cloudflare-ranges.sh
