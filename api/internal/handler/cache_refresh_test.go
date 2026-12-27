@@ -270,8 +270,9 @@ func TestStatsGet_StaleRowIsServedThenRefreshed(t *testing.T) {
 	eventually(t, "the refreshed row", func() bool { return string(c.Row("stats:django:4w")) != old })
 }
 
-// A pypistats rate limit makes an answer with empty charts. It is shown but kept
-// for a minute at most, and never stored as the day's answer.
+// A pypistats rate limit on every call leaves nothing to chart. The API says the
+// numbers are unavailable, which no browser or cache keeps, and stores nothing,
+// so the next request asks pypistats again.
 func TestStatsGet_RateLimitedAnswerIsNotStored(t *testing.T) {
 	var calls, status atomic.Int32
 	status.Store(http.StatusTooManyRequests)
@@ -282,11 +283,11 @@ func TestStatsGet_RateLimitedAnswerIsNotStored(t *testing.T) {
 	r := statsRouter(srv.URL, c)
 
 	rec := serve(r, "/api/packages/django/stats")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=60" {
-		t.Errorf("Cache-Control = %q, want public, max-age=60", got)
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
 	}
 	if c.Wrote("stats:django:4w") {
 		t.Fatal("the rate-limited answer was stored")

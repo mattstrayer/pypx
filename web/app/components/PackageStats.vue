@@ -152,6 +152,13 @@ const sparklineXLabels = computed(() => {
     <FetchError v-else-if="error" message="Couldn't load download stats." @retry="refresh()" />
 
     <div v-else-if="stats" class="space-y-8">
+      <p
+        v-if="!overallTrend.length && !pythonVersions.length && !systems.length"
+        data-testid="stats-empty"
+        class="py-12 text-center text-sm text-muted"
+      >
+        No complete week of download data yet. Charts start once pypistats.org has a full week.
+      </p>
       <!-- Hero stats row -->
       <div v-if="overallTrend.length" class="mb-6 grid grid-cols-3 gap-3">
         <div class="rounded-lg border border-subtle bg-surface px-4 py-3">

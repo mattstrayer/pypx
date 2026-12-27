@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"sort"
@@ -67,7 +68,8 @@ func NewStatsHandler(statsClient *stats.Client, c cache.Cacher) *StatsHandler {
 // once and rebuilt in the background; a miss is fetched once however many
 // visitors ask for it. It returns the decoded CombinedStats, the encoded JSON
 // (needed by Get to avoid a redundant re-encode) and whether the answer is fresh;
-// ok is false if fetching failed.
+// ok is false when there is no answer, which is when every pypistats call failed
+// and nothing is cached.
 func (h *StatsHandler) resolveStats(r *http.Request, name string) (combined CombinedStats, encoded []byte, fresh, ok bool) {
 	period, cfg := parsePeriod(r.URL.Query().Get("period"))
 	cacheKey := "stats:" + pypi.NormalizeName(name) + ":" + period
@@ -83,8 +85,8 @@ func (h *StatsHandler) resolveStats(r *http.Request, name string) (combined Comb
 }
 
 // statsCacheControl lets a client keep a fresh answer for the full TTL and a
-// stale or partial one for a minute, so an empty chart caused by one failed
-// pypistats call is not kept for a day.
+// stale or partial one for a minute, so a chart missing a breakdown, or a
+// package pypistats has not processed yet, is not kept for a day.
 func statsCacheControl(fresh bool) string {
 	if fresh {
 		return "public, max-age=86400"
@@ -100,7 +102,7 @@ func (h *StatsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	_, encoded, fresh, ok := h.resolveStats(r, name)
 	if !ok {
-		http.Error(w, "failed to encode response", http.StatusInternalServerError)
+		statsUnavailable(w)
 		return
 	}
 
@@ -117,7 +119,7 @@ func (h *StatsHandler) GetText(w http.ResponseWriter, r *http.Request) {
 	}
 	combined, _, fresh, ok := h.resolveStats(r, name)
 	if !ok {
-		http.Error(w, "failed to fetch stats", http.StatusInternalServerError)
+		statsUnavailable(w)
 		return
 	}
 
@@ -140,6 +142,15 @@ func (h *StatsHandler) GetText(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(body)) //nolint:errcheck
 }
 
+// statsUnavailable answers a request that has no download statistics to give.
+// The status is 502 so the page can say the numbers are unavailable instead of
+// drawing empty charts, and no-store keeps a browser or edge cache from
+// holding on to the failure.
+func statsUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "download statistics are unavailable", http.StatusBadGateway)
+}
+
 // toStatPoints maps stats.DataPoint (Category label) to textfmt.StatPoint.
 func toStatPoints(points []stats.DataPoint) []textfmt.StatPoint {
 	if len(points) == 0 {
@@ -152,87 +163,118 @@ func toStatPoints(points []stats.DataPoint) []textfmt.StatPoint {
 	return out
 }
 
-// filterByDate removes data points whose date falls outside the window.
-func filterByDate(data []stats.DataPoint, cutoff time.Time) []stats.DataPoint {
+const dateLayout = "2006-01-02"
+
+// completeWeeks returns the Mondays of the last maxWeeks ISO weeks that the
+// data covers from Monday through Sunday, oldest first. The week holding the
+// newest date is left out unless that date is its Sunday: pypistats data runs
+// up to a day behind, so the current week is almost always unfinished and
+// would show as a sharp drop. dates are every date seen in any series.
+func completeWeeks(dates []time.Time, maxWeeks int) []time.Time {
+	if len(dates) == 0 || maxWeeks < 1 {
+		return nil
+	}
+	minDate, maxDate := dates[0], dates[0]
+	for _, d := range dates[1:] {
+		if d.Before(minDate) {
+			minDate = d
+		}
+		if d.After(maxDate) {
+			maxDate = d
+		}
+	}
+
+	lastSunday := maxDate
+	if maxDate.Weekday() != time.Sunday {
+		lastSunday = mondayOf(maxDate).AddDate(0, 0, -1)
+	}
+	lastMonday := lastSunday.AddDate(0, 0, -6)
+	firstMonday := mondayOf(minDate)
+	if lastMonday.Before(firstMonday) {
+		return nil
+	}
+	if earliest := lastMonday.AddDate(0, 0, -7*(maxWeeks-1)); earliest.After(firstMonday) {
+		firstMonday = earliest
+	}
+
+	var weeks []time.Time
+	for m := firstMonday; !m.After(lastMonday); m = m.AddDate(0, 0, 7) {
+		weeks = append(weeks, m)
+	}
+	return weeks
+}
+
+// mondayOf returns the Monday of the ISO week containing t.
+func mondayOf(t time.Time) time.Time {
+	offset := (int(t.Weekday()) + 6) % 7 // Monday is 0
+	return t.AddDate(0, 0, -offset)
+}
+
+// parseDates returns the parseable dates of the data points.
+func parseDates(slices ...[]stats.DataPoint) []time.Time {
+	var out []time.Time
+	for _, data := range slices {
+		for _, d := range data {
+			if t, err := time.Parse(dateLayout, d.Date); err == nil {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// filterToWeeks keeps the data points dated within the weeks, which are
+// consecutive Mondays.
+func filterToWeeks(data []stats.DataPoint, weeks []time.Time) []stats.DataPoint {
+	if len(weeks) == 0 {
+		return nil
+	}
+	start := weeks[0]
+	end := weeks[len(weeks)-1].AddDate(0, 0, 7) // exclusive
 	filtered := make([]stats.DataPoint, 0, len(data))
 	for _, d := range data {
-		t, err := time.Parse("2006-01-02", d.Date)
+		t, err := time.Parse(dateLayout, d.Date)
 		if err != nil {
 			continue
 		}
-		if !t.Before(cutoff) {
+		if !t.Before(start) && t.Before(end) {
 			filtered = append(filtered, d)
 		}
 	}
 	return filtered
 }
 
-// computeDateRange returns the min and max dates found in any of the provided
-// data slices.
-func computeDateRange(slices ...[]stats.DataPoint) *DateRange {
-	var minDate, maxDate string
-	for _, data := range slices {
-		for _, d := range data {
-			if d.Date == "" {
-				continue
-			}
-			if minDate == "" || d.Date < minDate {
-				minDate = d.Date
-			}
-			if maxDate == "" || d.Date > maxDate {
-				maxDate = d.Date
-			}
-		}
-	}
-	if minDate == "" {
+// weekRange returns the first Monday through last Sunday of the weeks.
+func weekRange(weeks []time.Time) *DateRange {
+	if len(weeks) == 0 {
 		return nil
 	}
-	return &DateRange{From: minDate, To: maxDate}
+	return &DateRange{
+		From: weeks[0].Format(dateLayout),
+		To:   weeks[len(weeks)-1].AddDate(0, 0, 6).Format(dateLayout),
+	}
 }
 
-// aggregateByWeek groups daily data points into ISO-week buckets, keeping only
-// the "without_mirrors" category and returning the last maxWeeks weeks.
-func aggregateByWeek(data []stats.DataPoint, maxWeeks int) []stats.DataPoint {
-	type weekKey struct {
-		year int
-		week int
-	}
-
-	totals := make(map[weekKey]int64)
+// aggregateByWeek sums the "without_mirrors" downloads of each week in weeks
+// (Mondays, oldest first), labelling each bucket with its Monday.
+func aggregateByWeek(data []stats.DataPoint, weeks []time.Time) []stats.DataPoint {
+	totals := make(map[string]int64, len(weeks))
 	for _, d := range data {
 		if d.Category != "without_mirrors" {
 			continue
 		}
-		t, err := time.Parse("2006-01-02", d.Date)
+		t, err := time.Parse(dateLayout, d.Date)
 		if err != nil {
 			continue
 		}
-		y, w := t.ISOWeek()
-		totals[weekKey{y, w}] += d.Downloads
+		totals[mondayOf(t).Format(dateLayout)] += d.Downloads
 	}
 
-	keys := make([]weekKey, 0, len(totals))
-	for k := range totals {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].year != keys[j].year {
-			return keys[i].year < keys[j].year
-		}
-		return keys[i].week < keys[j].week
-	})
-
-	if len(keys) > maxWeeks {
-		keys = keys[len(keys)-maxWeeks:]
-	}
-
-	result := make([]stats.DataPoint, 0, len(keys))
-	for _, k := range keys {
-		label := time.Date(k.year, 1, 1, 0, 0, 0, 0, time.UTC).
-			AddDate(0, 0, (k.week-1)*7).Format("Jan 02")
+	result := make([]stats.DataPoint, 0, len(weeks))
+	for _, monday := range weeks {
 		result = append(result, stats.DataPoint{
-			Category:  label,
-			Downloads: totals[k],
+			Category:  monday.Format("Jan 02"),
+			Downloads: totals[monday.Format(dateLayout)],
 		})
 	}
 	return result
@@ -263,55 +305,56 @@ func aggregateByCategory(data []stats.DataPoint, topN int) []stats.DataPoint {
 	return result
 }
 
-// fetchStats fetches all stat types from pypistats.org, filters by period and
-// aggregates them. partial is true when any call failed (pypistats answers 429
-// past 60 requests a minute) or nothing came back: a chart drawn from what was
-// left would look final, and an empty one is the usual sign of an upstream
-// error.
+// errStatsUnavailable is the failure of a build for which every pypistats call
+// failed, so nothing was learned about the package.
+var errStatsUnavailable = errors.New("every pypistats call failed")
+
+// fetchStats fetches all stat types from pypistats.org, keeps the last complete
+// weeks the period asks for and aggregates them. partial is true when some
+// calls failed or pypistats has no complete week yet: a chart drawn from what
+// was left would look final, so the answer is served but not stored. A 404 is
+// no data rather than a failure, which is how pypistats answers a package it
+// has not processed yet.
 func (h *StatsHandler) fetchStats(ctx context.Context, name, period string, cfg periodConfig) (combined CombinedStats, partial bool, err error) {
 	lower := pypi.NormalizeName(name)
-	cutoff := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -cfg.days)
 
 	var rawOverall, rawPython, rawSystem []stats.DataPoint
+	failed := 0
+	note := func(label string, err error) {
+		if errors.Is(err, stats.ErrNotFound) {
+			return
+		}
+		failed++
+		log.Printf("stats: %s(%q) error: %v", label, name, err)
+	}
 
 	if resp, err := h.stats.FetchOverall(ctx, lower); err != nil {
-		log.Printf("stats: FetchOverall(%q) error: %v", name, err)
-		partial = true
+		note("FetchOverall", err)
 	} else {
 		rawOverall = resp.Data
 	}
 	if resp, err := h.stats.FetchPythonVersions(ctx, lower); err != nil {
-		log.Printf("stats: FetchPythonVersions(%q) error: %v", name, err)
-		partial = true
+		note("FetchPythonVersions", err)
 	} else {
 		rawPython = resp.Data
 	}
 	if resp, err := h.stats.FetchSystem(ctx, lower); err != nil {
-		log.Printf("stats: FetchSystem(%q) error: %v", name, err)
-		partial = true
+		note("FetchSystem", err)
 	} else {
 		rawSystem = resp.Data
 	}
+	if failed == 3 {
+		return CombinedStats{}, false, errStatsUnavailable
+	}
 
-	// Filter by date window before aggregating.
-	filteredOverall := filterByDate(rawOverall, cutoff)
-	filteredPython := filterByDate(rawPython, cutoff)
-	filteredSystem := filterByDate(rawSystem, cutoff)
-
-	overall := aggregateByWeek(filteredOverall, cfg.maxWeeks)
-	pythonVersions := aggregateByCategory(filteredPython, cfg.pythonTopN)
-	systems := aggregateByCategory(filteredSystem, 0)
-
+	weeks := completeWeeks(parseDates(rawOverall, rawPython, rawSystem), cfg.maxWeeks)
 	combined = CombinedStats{
 		Package:        name,
 		Period:         period,
-		DateRange:      computeDateRange(filteredOverall, filteredPython, filteredSystem),
-		Overall:        overall,
-		PythonVersions: pythonVersions,
-		Systems:        systems,
+		DateRange:      weekRange(weeks),
+		Overall:        aggregateByWeek(filterToWeeks(rawOverall, weeks), weeks),
+		PythonVersions: aggregateByCategory(filterToWeeks(rawPython, weeks), cfg.pythonTopN),
+		Systems:        aggregateByCategory(filterToWeeks(rawSystem, weeks), 0),
 	}
-	if len(overall) == 0 && len(pythonVersions) == 0 && len(systems) == 0 {
-		partial = true
-	}
-	return combined, partial, nil
+	return combined, failed > 0 || len(weeks) == 0, nil
 }

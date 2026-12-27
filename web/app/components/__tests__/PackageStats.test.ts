@@ -47,3 +47,13 @@ describe("PackageStats", () => {
     expect(fetchStats).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("PackageStats before the first complete week", () => {
+  it("says there is no complete week yet when pypistats answered with nothing", async () => {
+    const wrapper = await mountSuspended(PackageStats, { props: { name: "brand-new-pkg" } });
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="stats-empty"]').exists()).toBe(true);
+    });
+  });
+});

@@ -3,10 +3,15 @@ package stats
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 )
+
+// ErrNotFound is returned when pypistats.org has no statistics for a package,
+// which is not an outage: a package it has not processed yet answers 404.
+var ErrNotFound = errors.New("pypistats: no statistics for package")
 
 // DataPoint represents a single download count entry.
 type DataPoint struct {
@@ -65,7 +70,7 @@ func (c *Client) fetch(ctx context.Context, url string) (*StatsResponse, error) 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("pypistats: resource not found: %s", url)
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, url)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("pypistats: unexpected status %d for %s", resp.StatusCode, url)
