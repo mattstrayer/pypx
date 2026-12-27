@@ -122,7 +122,7 @@ The full data model lives in [`model/`](./model). Highlights: `Module`, `Class`,
 
 ### Extractor version
 
-`goopy.ExtractorVersion` is a constant that names the current extraction output. Callers that cache results should include it in the cache key. Any change that alters extraction output must raise it, so cached results regenerate.
+`goopy.ExtractorVersion` is a constant that names the current extraction output. Callers that cache results should include it in the cache key. Any change that alters extraction output must raise it, so cached results regenerate. `TestExtractionOutputMatchesExtractorVersion` extracts a fixed corpus (`internal/testdata/extraction`) and fails when its output changes under the same version; it prints the digest to add to `extractionDigests` beside the new version.
 
 ## Layout
 
