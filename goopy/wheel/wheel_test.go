@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,21 +43,28 @@ func TestNormalizeName(t *testing.T) {
 	}
 }
 
-func TestParseTopLevelTxt(t *testing.T) {
+func TestListedNames(t *testing.T) {
+	provided := map[string]struct{}{"requests": {}, "pkg1": {}, "pkg2": {}, "spaced": {}, "foo": {}}
 	tests := []struct {
 		content string
-		want    int
+		want    []string
 	}{
-		{"requests\n", 1},
-		{"pkg1\npkg2\n", 2},
-		{"  spaced  \n", 1},
-		{"", 0},
-		{"\n\n", 0},
+		{"requests\n", []string{"requests"}},
+		{"pkg1\npkg2\n", []string{"pkg1", "pkg2"}},
+		{"  spaced  \n", []string{"spaced"}},
+		{"", nil},
+		{"\n\n", nil},
+		{"foo-stubs\n", []string{"foo"}},
+		{"-stubs\n", nil},
+		{"pkg1\npkg1\n", []string{"pkg1"}},
+		{"absent\npkg2\n", []string{"pkg2"}},
 	}
 	for _, tt := range tests {
-		got := parseTopLevelTxt(tt.content)
-		if len(got) != tt.want {
-			t.Errorf("parseTopLevelTxt(%q) = %v (len %d), want len %d", tt.content, got, len(got), tt.want)
+		into := map[string]struct{}{}
+		listedNames(tt.content, provided, into)
+		got := slices.Sorted(maps.Keys(into))
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("listedNames(%q) = %v, want %v", tt.content, got, tt.want)
 		}
 	}
 }

@@ -9,6 +9,7 @@
 package parser
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -31,7 +32,27 @@ func (e Error) Error() string {
 // deeply-nested input from overflowing the goroutine stack (a fatal,
 // non-recoverable Go runtime error). 1000 is far below the crash threshold
 // (~hundreds of thousands of frames) yet far above any real Python source.
+//
+// It also bounds the links of one left-grouped chain (a + b + c, a.b.c, f()()).
+// A chain does not nest in the source, but it nests in the tree the parser builds,
+// and a walker that recurses pays a stack frame per link. An elif ladder is not
+// capped: it nests in the tree the same way, but the extractor walks it with a loop.
 const maxExprDepth = 1000
+
+// maxParseNodes bounds the work one file may ask of the parser, in nodes: atoms,
+// operator links, statements, parameters and imported names. Memory follows it
+// at about 150 bytes a node however dense the source is, where bytes of source do
+// not: a megabyte of "1," holds 70 times its size, a megabyte of prose holds a
+// fraction of it. The largest real file measured (a 16 MiB generated module) holds
+// about 660,000 nodes. The parser stops at the budget and the module keeps
+// everything before it.
+const maxParseNodes = 1_000_000
+
+// maxLiteralElts is how many elements of one literal or argument list the parser
+// models. Past it the rest of the list stays as one source-text element, so a data
+// table does not cost a node per number. The largest real __all__ has a few
+// thousand names.
+const maxLiteralElts = 20_000
 
 // Parser holds the state for parsing a Python source file.
 type Parser struct {
@@ -43,16 +64,31 @@ type Parser struct {
 
 	prev     token.Type // type of the most recently consumed token
 	consumed int        // number of tokens consumed, used to detect a stalled loop
+
+	ctx context.Context
+	// cost counts the nodes the parser has built, against maxCost.
+	cost, maxCost int
+	// halted is set once the parser stops reading: the budget ran out or ctx ended.
+	// tok then stays at EOF, so every loop in the parser ends where it stands.
+	halted bool
 }
 
 // New creates a parser for the given Python source bytes.
 // It initializes the lexer and primes the first lookahead token.
 func New(src []byte) *Parser {
+	return NewContext(context.Background(), src)
+}
+
+// NewContext is New for a parser that stops reading when ctx ends. The partial
+// module it returns holds what was parsed before that, and Errors says why it ended.
+func NewContext(ctx context.Context, src []byte) *Parser {
 	// The parser slices src by token offsets, so it must hold what the lexer reads.
 	src = lexer.DecodeSource(src)
 	p := &Parser{
-		lex: lexer.New(src),
-		src: src,
+		lex:     lexer.New(src),
+		src:     src,
+		ctx:     ctx,
+		maxCost: maxParseNodes,
 	}
 	p.next() // prime the lookahead
 	return p
@@ -91,11 +127,40 @@ func (p *Parser) Parse() *ast.Module {
 // Token helpers
 // ---------------------------------------------------------------------------
 
+// ctxCheckMask sets how often next looks at ctx: once per 4096 tokens, which keeps
+// the check off the hot path and still ends a runaway parse within milliseconds.
+const ctxCheckMask = 1<<12 - 1
+
 // next advances to the next token.
 func (p *Parser) next() {
 	p.prev = p.tok.Type
 	p.consumed++
+	if p.halted {
+		return
+	}
+	if p.consumed&ctxCheckMask == 0 && p.ctx.Err() != nil {
+		p.halt("parsing stopped: " + p.ctx.Err().Error())
+		return
+	}
 	p.tok = p.lex.Next()
+}
+
+// spend charges n nodes to the file's budget and halts the parser when it is used up.
+func (p *Parser) spend(n int) {
+	p.cost += n
+	if p.cost > p.maxCost && !p.halted {
+		p.halt(fmt.Sprintf("file too complex (more than %d nodes)", p.maxCost))
+	}
+}
+
+// halt ends the parse where it stands. The token becomes EOF and stays EOF.
+func (p *Parser) halt(msg string) {
+	if p.halted {
+		return
+	}
+	p.errorf("%s", msg)
+	p.halted = true
+	p.tok = token.Token{Type: token.EOF, Pos: p.tok.Pos}
 }
 
 // atLineEnd returns true at a token that ends the logical line or changes block
@@ -242,6 +307,7 @@ func (p *Parser) skipHeader() {
 // an error it drops the rest of the logical line, so that the block continues. It
 // also guarantees progress, so that the statement loops always end.
 func (p *Parser) parseStmtRecovering() ast.Stmt {
+	p.spend(1)
 	errs, consumed := len(p.errors), p.consumed
 	stmt := p.parseStmt()
 	if len(p.errors) > errs && !p.atStmtBoundary() {
@@ -631,12 +697,20 @@ func (p *Parser) parseDottedAsName() *ast.ImportAlias {
 
 // parseDottedName parses "NAME ('.' NAME)*" and returns the joined string.
 func (p *Parser) parseDottedName() string {
-	name := p.expectName()
+	first := p.expectName()
+	if p.tok.Type != token.DOT {
+		return first
+	}
+	// Appending to a string would copy it once per part: quadratic in the length
+	// of a name that a line of source can make as long as it likes.
+	var b strings.Builder
+	b.WriteString(first)
 	for p.tok.Type == token.DOT {
 		p.next()
-		name += "." + p.expectName()
+		b.WriteByte('.')
+		b.WriteString(p.expectName())
 	}
-	return name
+	return b.String()
 }
 
 // parseImportFrom parses 'from ... import ...'.
@@ -701,6 +775,7 @@ func (p *Parser) parseImportNames() []*ast.ImportAlias {
 		if p.tok.Type == token.RPAREN || p.tok.Type == token.NEWLINE || p.tok.Type == token.EOF {
 			break
 		}
+		p.spend(1)
 		name := p.expectName()
 		alias := ""
 		if p.tok.Type == token.AS {
@@ -1049,6 +1124,7 @@ func (p *Parser) parseParameters() *ast.Arguments {
 			p.errorf("unclosed parenthesis in parameter list")
 			break
 		}
+		p.spend(1)
 
 		if p.tok.Type == token.SLASH {
 			// Positional-only separator.

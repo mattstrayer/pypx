@@ -27,6 +27,18 @@ jobs:
           - module: goopy
             pkg: ./parser
             target: FuzzParse
+          - module: goopy
+            pkg: .
+            target: FuzzExtractModule
+          - module: goopy
+            pkg: .
+            target: FuzzExtractPackage
+          - module: goopy
+            pkg: ./wheel
+            target: FuzzZipArchives
+          - module: goopy
+            pkg: ./wheel
+            target: FuzzSdistTarGz
           # The API renders and parses text that any PyPI package author controls.
           - module: api
             pkg: ./internal/rst

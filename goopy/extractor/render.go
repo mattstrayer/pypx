@@ -43,24 +43,55 @@ func exprToString(expr ast.Expr) string {
 	if n, ok := expr.(*ast.Name); ok {
 		return n.Name
 	}
-	var b strings.Builder
-	writeExpr(&b, expr, precTest)
-	return b.String()
+	var w writer
+	writeExpr(&w, expr, precTest)
+	return w.String()
+}
+
+// writer is the output of a rendering. With spans set it also records where each
+// expression landed, so that a caller can cut the text of every part out of one
+// rendering, as substrings that share its memory, instead of rendering each part again.
+type writer struct {
+	strings.Builder
+	spans map[ast.Expr]textSpan
+}
+
+// textSpan locates an expression in a rendering. [start, end) is its own text.
+// [outerStart, outerEnd) adds the parentheses its parent wrote around it, if any.
+type textSpan struct {
+	start, end           int
+	outerStart, outerEnd int
+	parenthesized        bool
+}
+
+// renderSpans renders expr as exprToString does and records the span of every
+// expression in it.
+func renderSpans(expr ast.Expr) (string, map[ast.Expr]textSpan) {
+	w := writer{spans: map[ast.Expr]textSpan{}}
+	writeExpr(&w, expr, precTest)
+	return w.String(), w.spans
 }
 
 // writeExpr writes expr where the context needs at least atLeast, with parentheses if
 // expr binds looser than that. A nil expr writes nothing.
-func writeExpr(b *strings.Builder, expr ast.Expr, atLeast precedence) {
+func writeExpr(b *writer, expr ast.Expr, atLeast precedence) {
 	if expr == nil {
 		return
 	}
-	if exprPrecedence(expr) < atLeast {
+	outer := b.Len()
+	paren := exprPrecedence(expr) < atLeast
+	if paren {
 		b.WriteByte('(')
-		writeBare(b, expr)
-		b.WriteByte(')')
-		return
 	}
+	start := b.Len()
 	writeBare(b, expr)
+	end := b.Len()
+	if paren {
+		b.WriteByte(')')
+	}
+	if b.spans != nil {
+		b.spans[expr] = textSpan{start: start, end: end, outerStart: outer, outerEnd: b.Len(), parenthesized: paren}
+	}
 }
 
 // exprPrecedence returns how tightly expr binds on its own.
@@ -117,30 +148,16 @@ func binOpPrecedence(op token.Type) precedence {
 }
 
 // writeBare writes expr with no parentheses around the whole of it.
-func writeBare(b *strings.Builder, expr ast.Expr) {
+func writeBare(b *writer, expr ast.Expr) {
 	switch e := expr.(type) {
 	case *ast.Name:
 		b.WriteString(e.Name)
 	case *ast.Constant:
 		b.WriteString(e.Lit)
-	case *ast.Attribute:
-		if c, ok := e.Value.(*ast.Constant); ok && c.Kind == "int" {
-			// "1.real" reads as a float followed by a name.
-			b.WriteString("(" + c.Lit + ")")
-		} else {
-			writeExpr(b, e.Value, precAtom)
-		}
-		b.WriteString("." + e.Attr)
-	case *ast.Subscript:
-		writeExpr(b, e.Value, precAtom)
-		b.WriteByte('[')
-		// A tuple of subscripts needs no parentheses: Dict[str, int].
-		if t, ok := e.Slice.(*ast.Tuple); ok && len(t.Elts) > 0 {
-			writeTupleItems(b, t.Elts)
-		} else {
-			writeExpr(b, e.Slice, precTest)
-		}
-		b.WriteByte(']')
+	case *ast.SourceText:
+		b.WriteString(e.Text)
+	case *ast.Attribute, *ast.Subscript, *ast.BinOp, *ast.Call:
+		writeSpine(b, e)
 	case *ast.Slice:
 		writeExpr(b, e.Lower, precTest)
 		b.WriteByte(':')
@@ -156,8 +173,6 @@ func writeBare(b *strings.Builder, expr ast.Expr) {
 		}
 		b.WriteString(": ")
 		writeExpr(b, e.Body, precTest)
-	case *ast.BinOp:
-		writeBinOp(b, e)
 	case *ast.UnaryOp:
 		b.WriteString(operatorString(e.Op))
 		writeExpr(b, e.Operand, exprPrecedence(e))
@@ -204,8 +219,6 @@ func writeBare(b *strings.Builder, expr ast.Expr) {
 		b.WriteByte('(')
 		writeGenerator(b, e)
 		b.WriteByte(')')
-	case *ast.Call:
-		writeCall(b, e)
 	case *ast.Starred:
 		b.WriteByte('*')
 		writeExpr(b, e.Value, precBitOr)
@@ -236,27 +249,132 @@ func writeBare(b *strings.Builder, expr ast.Expr) {
 	}
 }
 
-// writeBinOp writes a binary operator, a comparison or a boolean operator. Every
-// one but ** groups to the left, so its right operand needs a tighter binding.
-func writeBinOp(b *strings.Builder, e *ast.BinOp) {
-	prec := binOpPrecedence(e.Op)
-	left, right := prec, prec+1
-	switch prec {
-	case precOr, precAnd, precCmp:
-		// These form runs rather than nest, so a left operand of the same kind
-		// continues the run only if the parser says so.
-		if !e.Chained {
-			left = prec + 1
+// leftOperand returns the operand that e extends to its left, and how tightly the
+// context binds it, or nil for an expression that extends nothing. A binary operator,
+// an attribute, a subscript and a call each wrap their left operand, so a chain of
+// them is a spine down the left side of the tree.
+func leftOperand(e ast.Expr) (operand ast.Expr, atLeast precedence) {
+	switch e := e.(type) {
+	case *ast.BinOp:
+		// Every operator but ** groups to the left, so its right operand needs a
+		// tighter binding, and its left a loose one.
+		prec := binOpPrecedence(e.Op)
+		switch prec {
+		case precOr, precAnd, precCmp:
+			// These form runs rather than nest, so a left operand of the same kind
+			// continues the run only if the parser says so.
+			if !e.Chained {
+				return e.Left, prec + 1
+			}
+		case precPower:
+			return e.Left, prec + 1
 		}
-	case precPower:
-		// The right side of ** may be a unary operator: 10 ** -6.
-		left, right = prec+1, precFactor
+		return e.Left, prec
+	case *ast.Attribute:
+		return e.Value, precAtom
+	case *ast.Subscript:
+		return e.Value, precAtom
+	case *ast.Call:
+		return e.Func, precAtom
 	}
-	writeExpr(b, e.Left, left)
-	b.WriteByte(' ')
-	b.WriteString(binOpString(e))
-	b.WriteByte(' ')
-	writeExpr(b, e.Right, right)
+	return nil, 0
+}
+
+// writeSpine writes a binary operator, attribute, subscript or call together with
+// the spine of such expressions to its left. It walks the spine with a loop, because
+// the parser builds a chain of a thousand links in one expression and a recursion
+// would spend a stack frame on each of them, in every walker of the tree.
+func writeSpine(b *writer, top ast.Expr) {
+	type link struct {
+		node  ast.Expr
+		outer int  // where the node starts, parentheses included
+		start int  // where the node's own text starts
+		paren bool // the operand below it is written in parentheses
+	}
+	var spine []link
+	cur, outer, start := top, b.Len(), b.Len()
+	for {
+		operand, atLeast := leftOperand(cur)
+		if !isSpine(operand) {
+			spine = append(spine, link{node: cur, outer: outer, start: start})
+			writeLeftBase(b, cur, operand, atLeast)
+			break
+		}
+		paren := exprPrecedence(operand) < atLeast
+		spine = append(spine, link{node: cur, outer: outer, start: start, paren: paren})
+		outer = b.Len()
+		if paren {
+			b.WriteByte('(')
+		}
+		cur, start = operand, b.Len()
+	}
+	for i := len(spine) - 1; i >= 0; i-- {
+		l := spine[i]
+		if l.paren {
+			b.WriteByte(')')
+		}
+		writeSuffix(b, l.node)
+		if b.spans != nil && i > 0 {
+			// The top node's span is recorded by writeExpr, which wraps this call.
+			end := b.Len()
+			outerEnd := end
+			if spine[i-1].paren {
+				outerEnd++ // the ")" the node below writes after this one
+			}
+			b.spans[l.node] = textSpan{start: l.start, end: end, outerStart: l.outer, outerEnd: outerEnd, parenthesized: spine[i-1].paren}
+		}
+	}
+}
+
+// isSpine reports whether e is an expression that writeSpine writes.
+func isSpine(e ast.Expr) bool {
+	switch e.(type) {
+	case *ast.BinOp, *ast.Attribute, *ast.Subscript, *ast.Call:
+		return true
+	}
+	return false
+}
+
+// writeLeftBase writes the operand at the bottom of a spine: the one that is not
+// itself part of it.
+func writeLeftBase(b *writer, parent, operand ast.Expr, atLeast precedence) {
+	if a, ok := parent.(*ast.Attribute); ok {
+		if c, ok := a.Value.(*ast.Constant); ok && c.Kind == "int" {
+			// "1.real" reads as a float followed by a name.
+			b.WriteString("(" + c.Lit + ")")
+			return
+		}
+	}
+	writeExpr(b, operand, atLeast)
+}
+
+// writeSuffix writes what a spine node adds after its left operand.
+func writeSuffix(b *writer, e ast.Expr) {
+	switch e := e.(type) {
+	case *ast.BinOp:
+		right := binOpPrecedence(e.Op) + 1
+		if e.Op == token.DSTAR {
+			// The right side of ** may be a unary operator: 10 ** -6.
+			right = precFactor
+		}
+		b.WriteByte(' ')
+		b.WriteString(binOpString(e))
+		b.WriteByte(' ')
+		writeExpr(b, e.Right, right)
+	case *ast.Attribute:
+		b.WriteString("." + e.Attr)
+	case *ast.Subscript:
+		b.WriteByte('[')
+		// A tuple of subscripts needs no parentheses: Dict[str, int].
+		if t, ok := e.Slice.(*ast.Tuple); ok && len(t.Elts) > 0 {
+			writeTupleItems(b, t.Elts)
+		} else {
+			writeExpr(b, e.Slice, precTest)
+		}
+		b.WriteByte(']')
+	case *ast.Call:
+		writeCallArgs(b, e)
+	}
 }
 
 func binOpString(e *ast.BinOp) string {
@@ -269,10 +387,9 @@ func binOpString(e *ast.BinOp) string {
 	return operatorString(e.Op)
 }
 
-// writeCall writes a call. A generator expression as the only argument shares the
-// parentheses of the call.
-func writeCall(b *strings.Builder, e *ast.Call) {
-	writeExpr(b, e.Func, precAtom)
+// writeCallArgs writes the parenthesized arguments of a call. A generator expression
+// as the only argument shares the parentheses of the call.
+func writeCallArgs(b *writer, e *ast.Call) {
 	b.WriteByte('(')
 	if g, ok := soleGenerator(e); ok {
 		writeGenerator(b, g)
@@ -302,13 +419,13 @@ func soleGenerator(e *ast.Call) (*ast.GeneratorExp, bool) {
 	return g, ok
 }
 
-func writeGenerator(b *strings.Builder, g *ast.GeneratorExp) {
+func writeGenerator(b *writer, g *ast.GeneratorExp) {
 	writeExpr(b, g.Elt, precTest)
 	writeComprehensions(b, g.Generators)
 }
 
 // writeComprehensions writes the clauses that follow the element of a comprehension.
-func writeComprehensions(b *strings.Builder, gens []*ast.Comprehension) {
+func writeComprehensions(b *writer, gens []*ast.Comprehension) {
 	for _, c := range gens {
 		if c.IsAsync {
 			b.WriteString(" async")
@@ -325,19 +442,23 @@ func writeComprehensions(b *strings.Builder, gens []*ast.Comprehension) {
 }
 
 // writeDictEntry writes "key: value", or "**value" for a nil key.
-func writeDictEntry(b *strings.Builder, key, value ast.Expr) {
+func writeDictEntry(b *writer, key, value ast.Expr) {
 	if key == nil {
 		b.WriteString("**")
 		writeExpr(b, value, precBitOr)
 		return
 	}
 	writeExpr(b, key, precTest)
+	if _, ok := key.(*ast.SourceText); ok && value == nil {
+		// The parser keeps the rest of an oversized dict as one piece of source text.
+		return
+	}
 	b.WriteString(": ")
 	writeExpr(b, value, precTest)
 }
 
 // writeItems writes a comma-separated list of expressions.
-func writeItems(b *strings.Builder, items []ast.Expr) {
+func writeItems(b *writer, items []ast.Expr) {
 	for i, item := range items {
 		if i > 0 {
 			b.WriteString(", ")
@@ -348,7 +469,7 @@ func writeItems(b *strings.Builder, items []ast.Expr) {
 
 // writeTupleItems writes the items of a tuple. A single item keeps its comma, which
 // is what makes it a tuple.
-func writeTupleItems(b *strings.Builder, items []ast.Expr) {
+func writeTupleItems(b *writer, items []ast.Expr) {
 	writeItems(b, items)
 	if len(items) == 1 {
 		b.WriteByte(',')

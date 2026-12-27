@@ -124,6 +124,19 @@ The full data model lives in [`model/`](./model). Highlights: `Module`, `Class`,
 
 `goopy.ExtractorVersion` is a constant that names the current extraction output. Callers that cache results should include it in the cache key. Any change that alters extraction output must raise it, so cached results regenerate. `TestExtractionOutputMatchesExtractorVersion` extracts a fixed corpus (`internal/testdata/extraction`) and fails when its output changes under the same version; it prints the digest to add to `extractionDigests` beside the new version.
 
+### Limits
+
+goopy reads packages anyone can publish, in the caller's process, so every stage has a bound that no real package comes near. A stage that passes its bound stops with an error, or leaves out the part past it, and never crashes or runs on.
+
+| Stage | Bound | When it is passed |
+|---|---|---|
+| Parser | 1,000,000 syntax nodes per file, 1,000 nesting levels, 1,000 links in one chain of operators, calls, attributes or subscripts | The file is cut off there and reports a parse error; what came before is kept |
+| Literals | 20,000 elements | The rest is kept as source text, so a list that long as `__all__` is dynamic |
+| Resolver | 5,000,000 steps and 500,000 aliases per package | `ExtractPackage` returns an empty package; `ExtractFromWheel` returns an error wrapping `wheel.ErrTooLarge` |
+| Archive | 120,000 entries, a 16 MiB central directory, names of 1,024 bytes and 32 segments, a 64 KiB `top_level.txt`, 200 MiB of sources | An error wrapping `wheel.ErrTooLarge`, or `wheel.ErrNoArtifact` for a name |
+
+A caller that must also bound memory weighs a release first with `WeighFromPyPI` and refuses what it cannot hold.
+
 ## Layout
 
 ```

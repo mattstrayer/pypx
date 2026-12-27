@@ -43,6 +43,7 @@ func parseSphinx(raw string) *model.Docstring {
 	lastKind := kindNone
 	var lastParam *model.DocParam
 	var lastRaises *model.DocRaises
+	var descriptions descriptionBuffer
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -52,28 +53,16 @@ func parseSphinx(raw string) *model.Docstring {
 			switch lastKind {
 			case kindParam:
 				if lastParam != nil {
-					if lastParam.Description == "" {
-						lastParam.Description = trimmed
-					} else {
-						lastParam.Description += " " + trimmed
-					}
+					descriptions.add(&lastParam.Description, trimmed)
 				}
 			case kindReturns:
 				if doc.Returns == nil {
 					doc.Returns = &model.DocReturn{}
 				}
-				if doc.Returns.Description == "" {
-					doc.Returns.Description = trimmed
-				} else {
-					doc.Returns.Description += " " + trimmed
-				}
+				descriptions.add(&doc.Returns.Description, trimmed)
 			case kindRaises:
 				if lastRaises != nil {
-					if lastRaises.Description == "" {
-						lastRaises.Description = trimmed
-					} else {
-						lastRaises.Description += " " + trimmed
-					}
+					descriptions.add(&lastRaises.Description, trimmed)
 				}
 			}
 			continue
@@ -118,11 +107,7 @@ func parseSphinx(raw string) *model.Docstring {
 				p.Type = typ
 			}
 			if description != "" {
-				if p.Description == "" {
-					p.Description = description
-				} else {
-					p.Description += " " + description
-				}
+				descriptions.add(&p.Description, description)
 			}
 			// Append to doc.Params only on first encounter.
 			if _, exists := paramsByName[name]; !exists {
@@ -148,11 +133,7 @@ func parseSphinx(raw string) *model.Docstring {
 				doc.Returns = &model.DocReturn{}
 			}
 			if description != "" {
-				if doc.Returns.Description == "" {
-					doc.Returns.Description = description
-				} else {
-					doc.Returns.Description += " " + description
-				}
+				descriptions.add(&doc.Returns.Description, description)
 			}
 			lastKind = kindReturns
 			lastParam = nil
@@ -181,6 +162,7 @@ func parseSphinx(raw string) *model.Docstring {
 		}
 	}
 
+	descriptions.flush()
 	return doc
 }
 

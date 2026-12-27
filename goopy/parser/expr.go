@@ -47,7 +47,7 @@ func (p *Parser) parseExpr() ast.Expr {
 
 // depthError records that an expression nests too deep and drops the line.
 func (p *Parser) depthError() ast.Expr {
-	p.errorf("expression nesting too deep (max %d)", maxExprDepth)
+	p.errorf("expression too deeply nested or too long a chain (max %d)", maxExprDepth)
 	p.syncStmt()
 	pos := p.tok.Pos
 	return &ast.Constant{
@@ -59,9 +59,23 @@ func (p *Parser) depthError() ast.Expr {
 	}
 }
 
+// chainLink charges one link of a left-grouped chain and reports whether the chain
+// has passed maxExprDepth links, counting from zero. The caller drops the statement
+// then, as it does for nesting that is too deep.
+func (p *Parser) chainLink(links int) bool {
+	if links >= maxExprDepth {
+		return true
+	}
+	p.spend(1)
+	return false
+}
+
 func (p *Parser) parseOrExpr() ast.Expr {
 	left := p.parseAndExpr()
-	for chained := false; p.tok.Type == token.OR; chained = true {
+	for links := 0; p.tok.Type == token.OR; links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op := p.tok.Type
 		p.next()
 		right := p.parseAndExpr()
@@ -71,7 +85,7 @@ func (p *Parser) parseOrExpr() ast.Expr {
 			Left:     left,
 			Op:       op,
 			Right:    right,
-			Chained:  chained,
+			Chained:  links > 0,
 		}
 	}
 	return left
@@ -79,7 +93,10 @@ func (p *Parser) parseOrExpr() ast.Expr {
 
 func (p *Parser) parseAndExpr() ast.Expr {
 	left := p.parseNotExpr()
-	for chained := false; p.tok.Type == token.AND; chained = true {
+	for links := 0; p.tok.Type == token.AND; links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op := p.tok.Type
 		p.next()
 		right := p.parseNotExpr()
@@ -89,7 +106,7 @@ func (p *Parser) parseAndExpr() ast.Expr {
 			Left:     left,
 			Op:       op,
 			Right:    right,
-			Chained:  chained,
+			Chained:  links > 0,
 		}
 	}
 	return left
@@ -117,7 +134,10 @@ func (p *Parser) parseNotExpr() ast.Expr {
 
 func (p *Parser) parseComparison() ast.Expr {
 	left := p.parseBitOrExpr()
-	for chained := false; p.isCompOp(); chained = true {
+	for links := 0; p.isCompOp(); links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op, negated := p.consumeCompOp()
 		right := p.parseBitOrExpr()
 		left = &ast.BinOp{
@@ -127,7 +147,7 @@ func (p *Parser) parseComparison() ast.Expr {
 			Op:       op,
 			Negated:  negated,
 			Right:    right,
-			Chained:  chained,
+			Chained:  links > 0,
 		}
 	}
 	return left
@@ -169,7 +189,10 @@ func (p *Parser) consumeCompOp() (op token.Type, negated bool) {
 
 func (p *Parser) parseBitOrExpr() ast.Expr {
 	left := p.parseBitXorExpr()
-	for p.tok.Type == token.PIPE {
+	for links := 0; p.tok.Type == token.PIPE; links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op := p.tok.Type
 		p.next()
 		right := p.parseBitXorExpr()
@@ -186,7 +209,10 @@ func (p *Parser) parseBitOrExpr() ast.Expr {
 
 func (p *Parser) parseBitXorExpr() ast.Expr {
 	left := p.parseBitAndExpr()
-	for p.tok.Type == token.CARET {
+	for links := 0; p.tok.Type == token.CARET; links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op := p.tok.Type
 		p.next()
 		right := p.parseBitAndExpr()
@@ -203,7 +229,10 @@ func (p *Parser) parseBitXorExpr() ast.Expr {
 
 func (p *Parser) parseBitAndExpr() ast.Expr {
 	left := p.parseShiftExpr()
-	for p.tok.Type == token.AMPER {
+	for links := 0; p.tok.Type == token.AMPER; links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op := p.tok.Type
 		p.next()
 		right := p.parseShiftExpr()
@@ -220,7 +249,10 @@ func (p *Parser) parseBitAndExpr() ast.Expr {
 
 func (p *Parser) parseShiftExpr() ast.Expr {
 	left := p.parseArithExpr()
-	for p.tok.Type == token.LSHIFT || p.tok.Type == token.RSHIFT {
+	for links := 0; p.tok.Type == token.LSHIFT || p.tok.Type == token.RSHIFT; links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op := p.tok.Type
 		p.next()
 		right := p.parseArithExpr()
@@ -237,7 +269,10 @@ func (p *Parser) parseShiftExpr() ast.Expr {
 
 func (p *Parser) parseArithExpr() ast.Expr {
 	left := p.parseTerm()
-	for p.tok.Type == token.PLUS || p.tok.Type == token.MINUS {
+	for links := 0; p.tok.Type == token.PLUS || p.tok.Type == token.MINUS; links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op := p.tok.Type
 		p.next()
 		right := p.parseTerm()
@@ -254,7 +289,10 @@ func (p *Parser) parseArithExpr() ast.Expr {
 
 func (p *Parser) parseTerm() ast.Expr {
 	left := p.parseUnary()
-	for p.at(token.STAR, token.SLASH, token.DSLASH, token.PERCENT, token.AT) {
+	for links := 0; p.at(token.STAR, token.SLASH, token.DSLASH, token.PERCENT, token.AT); links++ {
+		if p.chainLink(links) {
+			return p.depthError()
+		}
 		op := p.tok.Type
 		p.next()
 		right := p.parseUnary()
@@ -330,7 +368,13 @@ func (p *Parser) parseAtomExpr() ast.Expr {
 
 // parseTrailers parses trailing '.attr', '(args)', and '[subscript]' on an expression.
 func (p *Parser) parseTrailers(expr ast.Expr) ast.Expr {
-	for {
+	for links := 0; ; links++ {
+		switch p.tok.Type {
+		case token.DOT, token.LPAREN, token.LBRACK:
+			if p.chainLink(links) {
+				return p.depthError()
+			}
+		}
 		switch p.tok.Type {
 		case token.DOT:
 			p.next()
@@ -380,6 +424,34 @@ func (p *Parser) parseCallTrailer(fn ast.Expr) ast.Expr {
 	}
 }
 
+// restAsSource reads the rest of a list of elements as source text, up to the token
+// that ends the list at this bracket level, and returns it as one element. The
+// tokens are read but no node is built for them.
+func (p *Parser) restAsSource() ast.Expr {
+	start := p.tok.Pos
+	depth := 0
+loop:
+	for !p.atLineEnd() {
+		switch p.tok.Type {
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			depth++
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			if depth == 0 {
+				break loop
+			}
+			depth--
+		case token.SEMI, token.ASSIGN, token.COLON:
+			if depth == 0 {
+				break loop
+			}
+		}
+		p.next()
+	}
+	end := p.tok.Pos
+	text := strings.TrimRight(string(p.src[start.Offset:max(start.Offset, end.Offset)]), " \t\r\n\f\\,")
+	return &ast.SourceText{Position: start, EndPos: end, Text: text}
+}
+
 // parseArgList parses the arguments of a call or a class definition, up to the
 // closing parenthesis. Each argument is a full expression, a keyword argument, a
 // * or ** unpack, or a generator expression, which holds the parentheses of the call.
@@ -390,6 +462,10 @@ func (p *Parser) parseArgList() ([]ast.Expr, []*ast.Keyword) {
 	for p.tok.Type != token.RPAREN && !p.atLineEnd() {
 		// Bail out if we hit a statement keyword: the paren was never closed.
 		if p.isStmtStart() {
+			break
+		}
+		if len(args)+len(keywords) >= maxLiteralElts {
+			args = append(args, p.restAsSource())
 			break
 		}
 
@@ -503,6 +579,10 @@ func (p *Parser) parseExprList() ast.Expr {
 		if p.atLineEnd() || p.at(token.ASSIGN, token.SEMI, token.COLON, token.RPAREN, token.RBRACK, token.RBRACE) {
 			break
 		}
+		if len(elts) >= maxLiteralElts {
+			elts = append(elts, p.restAsSource())
+			break
+		}
 		elts = append(elts, p.parseExpr())
 	}
 	return &ast.Tuple{Position: first.Pos(), EndPos: elts[len(elts)-1].End(), Elts: elts}
@@ -520,6 +600,10 @@ func (p *Parser) parseSubscriptContents() ast.Expr {
 	for p.tok.Type == token.COMMA {
 		p.next()
 		if p.tok.Type == token.RBRACK {
+			break
+		}
+		if len(elts) >= maxLiteralElts {
+			elts = append(elts, p.restAsSource())
 			break
 		}
 		elts = append(elts, p.parseSliceItem())
@@ -567,6 +651,7 @@ func (p *Parser) atSliceItemEnd() bool {
 // ---------------------------------------------------------------------------
 
 func (p *Parser) parseAtom() ast.Expr {
+	p.spend(1)
 	switch p.tok.Type {
 	case token.NAME, token.TYPE, token.MATCH, token.CASE:
 		// TYPE, MATCH, CASE are soft keywords in Python 3.12+ — they can
@@ -662,14 +747,22 @@ func (p *Parser) parseString() ast.Expr {
 	kind := stringKind(lit)
 
 	// Concatenate adjacent strings. One f-string makes the whole expression an
-	// f-string, as in CPython.
-	for p.tok.Type == token.STRING {
-		lit += " " + p.tok.Lit
-		value += stringValue(p.tok.Lit)
-		if k := stringKind(p.tok.Lit); k == "fstr" {
-			kind = k
+	// f-string, as in CPython. A run of them is joined once, at the end, because
+	// a += per part copies everything joined so far.
+	if p.tok.Type == token.STRING {
+		var litB, valueB strings.Builder
+		litB.WriteString(lit)
+		valueB.WriteString(value)
+		for p.tok.Type == token.STRING {
+			litB.WriteString(" ")
+			litB.WriteString(p.tok.Lit)
+			valueB.WriteString(stringValue(p.tok.Lit))
+			if k := stringKind(p.tok.Lit); k == "fstr" {
+				kind = k
+			}
+			p.next()
 		}
-		p.next()
+		lit, value = litB.String(), valueB.String()
 	}
 
 	return &ast.Constant{
@@ -788,6 +881,10 @@ func (p *Parser) parseParenExpr() ast.Expr {
 			if p.tok.Type == token.RPAREN {
 				break
 			}
+			if len(elts) >= maxLiteralElts {
+				elts = append(elts, p.restAsSource())
+				break
+			}
 			elts = append(elts, p.parseNamedExpr())
 		}
 		endPos := p.tok.Pos
@@ -830,6 +927,10 @@ func (p *Parser) parseListExpr() ast.Expr {
 	for p.tok.Type == token.COMMA {
 		p.next()
 		if p.tok.Type == token.RBRACK {
+			break
+		}
+		if len(elts) >= maxLiteralElts {
+			elts = append(elts, p.restAsSource())
 			break
 		}
 		elts = append(elts, p.parseNamedExpr())
@@ -897,6 +998,10 @@ func (p *Parser) parseDictOrSetExpr() ast.Expr {
 		if p.tok.Type == token.RBRACE {
 			break
 		}
+		if len(elts) >= maxLiteralElts {
+			elts = append(elts, p.restAsSource())
+			break
+		}
 		elts = append(elts, p.parseNamedExpr())
 	}
 	endPos := p.tok.Pos
@@ -924,6 +1029,12 @@ func (p *Parser) parseDictItems(pos token.Pos, firstKey, firstVal ast.Expr) ast.
 	for p.tok.Type == token.COMMA {
 		p.next()
 		if p.tok.Type == token.RBRACE {
+			break
+		}
+		if len(keys) >= maxLiteralElts {
+			// A SourceText key stands for the rest of the entries, values included.
+			keys = append(keys, p.restAsSource())
+			vals = append(vals, nil)
 			break
 		}
 		if p.tok.Type == token.DSTAR {

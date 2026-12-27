@@ -20,6 +20,7 @@ import (
 // you bump it, and never edit an older one.
 var extractionDigests = map[int]string{
 	5: "db495119dd1619d6a363ca1b21152b3cb2bc6b5d3b82899e439abb8abcf47415",
+	6: "db495119dd1619d6a363ca1b21152b3cb2bc6b5d3b82899e439abb8abcf47415",
 }
 
 const extractionCorpus = "internal/testdata/extraction"

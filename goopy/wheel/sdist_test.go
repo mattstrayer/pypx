@@ -28,7 +28,7 @@ type tarEntry struct {
 
 func reg(name, body string) tarEntry { return tarEntry{name: name, body: body} }
 
-func buildTarGz(t *testing.T, entries []tarEntry) []byte {
+func buildTarGz(t testing.TB, entries []tarEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
