@@ -13,10 +13,9 @@ import (
 	"github.com/pypx/api/internal/search"
 )
 
-// TestHealthReadiness covers the readiness requirement from the deploy audit
-// (ops-03): /api/health must answer 503 when a database cannot write, the
-// search index is empty or the data volume is nearly full, and name which check
-// failed, because production once served 200 from a full disk.
+// TestHealthReadiness: /api/health must answer 503, and name the check that
+// failed, when a database cannot write, the search index is empty or the data
+// volume is nearly full.
 func TestHealthReadiness(t *testing.T) {
 	tests := []struct {
 		name       string

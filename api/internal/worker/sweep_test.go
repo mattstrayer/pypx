@@ -16,9 +16,8 @@ import (
 	"github.com/pypx/api/internal/search"
 )
 
-// TestStartSweepsTheCache covers the daily cache sweep from the deploy audit
-// (ops-04): a started worker must delete a docs error older than a day from the
-// SQLite cache and keep a fresh package row.
+// TestStartSweepsTheCache: a started worker deletes a docs error older than a
+// day from the SQLite cache and keeps a fresh package row.
 func TestStartSweepsTheCache(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pypx.db")
 	c, err := cache.New(path)
@@ -86,9 +85,9 @@ func (p *panickingSweeper) Sweep(context.Context, time.Time) (cache.SweepResult,
 	return cache.SweepResult{}, nil
 }
 
-// TestSweepLoopSurvivesAPanic follows the AGENTS.md rule that goroutines start
-// with safego.Go: a panic in one sweep must be recovered and counted, and the
-// next scheduled sweep must still run, not take the API process down.
+// TestSweepLoopSurvivesAPanic: a panic in one sweep must be recovered and
+// counted, and the next scheduled sweep must still run, because a panic in a
+// goroutine outside the request path would end the API process.
 func TestSweepLoopSurvivesAPanic(t *testing.T) {
 	sweeper := &panickingSweeper{}
 	w := New(pypi.NewClient(), nil, nil, Config{

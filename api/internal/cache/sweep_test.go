@@ -64,10 +64,9 @@ func keysOf(t *testing.T, db *sql.DB) []string {
 	return keys
 }
 
-// TestSweepDeletesOnlyRowsPastRetention is the sweep requirement from the deploy
-// audit (ops-04): rows well past each family's TTL go, docs-err after a day,
-// diff rows not read in 30 days; fresh rows, rows still being read and families
-// without an expiry stay.
+// TestSweepDeletesOnlyRowsPastRetention: rows well past each family's TTL go,
+// docs-err after a day and diff rows not read in 30 days; fresh rows, rows
+// still being read and families without an expiry stay.
 func TestSweepDeletesOnlyRowsPastRetention(t *testing.T) {
 	c, _ := newFileCache(t)
 	const (
