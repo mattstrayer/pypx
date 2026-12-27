@@ -175,7 +175,12 @@ func (h *PackageHandler) fetchPackageForce(ctx context.Context, name string) (*p
 // one upstream fetch. An invalid name gets a 400 and ok false; the caller
 // returns at once.
 func packageName(w http.ResponseWriter, r *http.Request) (name string, ok bool) {
-	raw := chi.URLParam(r, "name")
+	return normalizedPackageName(w, chi.URLParam(r, "name"))
+}
+
+// normalizedPackageName is packageName for a name already read from the route,
+// such as the one left after Serve cuts the ".txt" suffix.
+func normalizedPackageName(w http.ResponseWriter, raw string) (name string, ok bool) {
 	if !validateName(w, raw) {
 		return "", false
 	}
@@ -193,9 +198,27 @@ func validateName(w http.ResponseWriter, name string) bool {
 	return true
 }
 
+// Serve handles GET /api/packages/{name} and its plain-text twin,
+// GET /api/packages/{name}.txt. chi cannot match a "{name}.txt" pattern when
+// the name has a dot: zope.interface.txt reaches "{name}" whole. So the route
+// is registered once and the suffix is read here. No PyPI project name ends in
+// ".txt", so the suffix never belongs to the name.
+func (h *PackageHandler) Serve(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	if base, ok := strings.CutSuffix(name, ".txt"); ok {
+		h.getText(w, r, base)
+		return
+	}
+	h.get(w, r, name)
+}
+
 // Get handles GET /api/packages/{name}.
 func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
-	name, ok := packageName(w, r)
+	h.get(w, r, chi.URLParam(r, "name"))
+}
+
+func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string) {
+	name, ok := normalizedPackageName(w, raw)
 	if !ok {
 		return
 	}
@@ -589,7 +612,11 @@ func looksLikeRST(desc string) bool {
 // GetText handles GET /api/packages/{name}.txt — same data as Get but rendered
 // as agent-friendly plain text via textfmt.
 func (h *PackageHandler) GetText(w http.ResponseWriter, r *http.Request) {
-	name, ok := packageName(w, r)
+	h.getText(w, r, chi.URLParam(r, "name"))
+}
+
+func (h *PackageHandler) getText(w http.ResponseWriter, r *http.Request, raw string) {
+	name, ok := normalizedPackageName(w, raw)
 	if !ok {
 		return
 	}

@@ -9,10 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/go-chi/cors"
-
 	mw "github.com/pypx/api/internal/middleware"
 
 	"github.com/pypx/api/internal/cache"
@@ -141,65 +137,26 @@ func main() {
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	bgWorker.Start(workerCtx)
 
-	r := chi.NewRouter()
-
-	r.Use(middleware.Logger)
-	r.Use(middleware.Recoverer)
-	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{"http://localhost:3000", "https://pypx.app"},
-		AllowedMethods:   []string{"GET", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Content-Type"},
-		AllowCredentials: false,
-		MaxAge:           300,
-	}))
-
 	limiter := mw.NewRateLimiter(30, 60) // 30 req/s sustained, burst of 60
-	r.Use(limiter.Limit)
-	r.Use(mw.NegotiateText)
-
-	// Most routes get a 30s timeout.
-	r.Group(func(r chi.Router) {
-		r.Use(middleware.Timeout(30 * time.Second))
-		r.Get("/api", handler.APIRoot)
-		r.Get("/api/", handler.APIRoot)
-		r.Get("/api/health", handler.Health)
-		r.Get("/api/openapi.json", handler.OpenAPI)
-		r.Get("/api/packages/{name}", pkgHandler.Get)
-		r.Get("/api/packages/{name}.txt", pkgHandler.GetText)
-		r.Get("/api/packages/{name}/versions", pkgHandler.GetVersions)
-		r.Get("/api/packages/{name}/dependencies", pkgHandler.GetDependencies)
-		r.Get("/api/packages/{name}/changelog", changelogHandler.Get)
-		r.Get("/api/packages/{name}/changelog.txt", changelogHandler.GetText)
-		r.Get("/api/packages/{name}/stats", statsHandler.Get)
-		r.Get("/api/packages/{name}/stats.txt", statsHandler.GetText)
-		r.Get("/api/packages/{name}/security", securityHandler.Get)
-		r.Get("/api/packages/{name}/security.txt", securityHandler.GetText)
-		r.Get("/api/packages/{name}/summary.txt", summaryHandler.Get)
-		r.Get("/api/packages/{name}/extras", extrasHandler.Get)
-		r.Get("/api/packages/{name}/extras.txt", extrasHandler.GetText)
-		r.Get("/api/search", searchHandler.Search)
-		r.Get("/api/search.txt", searchHandler.SearchText)
-		r.Get("/api/compare", compareHandler.GetJSON)
-		r.Get("/api/compare.txt", compareHandler.Get)
-		r.Get("/api/popular", popularHandler.Get)
-		r.Get("/api/popular.txt", popularHandler.GetText)
-		r.Get("/api/sitemap/popular", sitemapHandler.Popular)
-		r.Get("/api/sitemap/cached", sitemapHandler.Cached)
-		r.Get("/llms.txt", llmsHandler.ServeHTTP)
-	})
-
-	// Docs route needs extended timeout: goopy downloads + parses a wheel (typically <2s, but large packages can take longer).
-	r.With(middleware.Timeout(60 * time.Second)).Get("/api/packages/{name}/docs", docsHandler.Get)
-	r.With(middleware.Timeout(60 * time.Second)).Get("/api/packages/{name}/docs/status", docsHandler.GetStatus)
-	r.With(middleware.Timeout(60 * time.Second)).Get("/api/packages/{name}/docs.txt", docsHandler.GetText)
-	r.With(middleware.Timeout(60 * time.Second)).Get("/api/packages/{name}/docs/{symbol}", docsHandler.GetSymbol)
-	r.With(middleware.Timeout(60 * time.Second)).Get("/api/packages/{name}/symbols.txt", docsHandler.GetSymbols)
-	r.With(middleware.Timeout(60 * time.Second)).Get("/api/packages/{name}/diff", diffHandler.GetJSON)
-	r.With(middleware.Timeout(60 * time.Second)).Get("/api/packages/{name}/diff.txt", diffHandler.Get)
+	r := newRouter(apiHandlers{
+		Package:   pkgHandler,
+		Changelog: changelogHandler,
+		Stats:     statsHandler,
+		Security:  securityHandler,
+		Summary:   summaryHandler,
+		Extras:    extrasHandler,
+		Docs:      docsHandler,
+		Search:    searchHandler,
+		Popular:   popularHandler,
+		Sitemap:   sitemapHandler,
+		LLMS:      llmsHandler,
+		Compare:   compareHandler,
+		Diff:      diffHandler,
+	}, limiter.Limit)
 
 	srv := &http.Server{
-		Addr:           ":" + port,
-		Handler:        r,
+		Addr:        ":" + port,
+		Handler:     r,
 		ReadTimeout: 15 * time.Second,
 		// Must exceed the 60s docs/diff handler timeout above (its clock starts
 		// on header-read, same as this one) — and Caddyfile's edge write timeout

@@ -3,7 +3,7 @@
 The Go API is the data layer of pypx. It is a lightweight chi-based HTTP server that fetches from multiple external sources, enriches raw data, caches results, and serves JSON.
 
 **Source:** `api/`  
-**Entry point:** `api/cmd/server/main.go`  
+**Entry point:** `api/cmd/server/main.go` (routes: `api/cmd/server/router.go`)  
 **Listen port:** `8080`
 
 ## Routing

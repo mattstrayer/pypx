@@ -162,7 +162,7 @@ func TestHasTxtTwin(t *testing.T) {
 		{"/api/packages/httpx/stats", true},
 		{"/api/packages/httpx/docs", true},
 		{"/api/packages/httpx/diff", true},
-		// No .txt twin: main.go registers only the JSON /docs/{symbol} route.
+		// No .txt twin: router.go registers only the JSON /docs/{symbol} route.
 		{"/api/packages/httpx/docs/Client", false},
 		{"/api/search", true},
 		{"/api/compare", true},

@@ -1,11 +1,11 @@
 package main
 
 // routes declares the HTTP surface of the API for OpenAPI generation. It
-// mirrors the chi router in api/cmd/server/main.go one-for-one: every route
+// mirrors the chi router in api/cmd/server/router.go one-for-one: every route
 // registered there has exactly one entry here, except ".txt" twins, which are
 // derived from the JSON entry via TextTwin (see openapi.go).
 //
-// Keep this table in sync with main.go. The generated document is committed
+// Keep this table in sync with router.go. The generated document is committed
 // (api/internal/handler/openapi.gen.json), so a drift shows up as a diff.
 
 // paramDef describes a single path or query parameter.

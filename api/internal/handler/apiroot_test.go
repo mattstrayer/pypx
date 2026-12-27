@@ -36,7 +36,7 @@ func TestAPIRoot(t *testing.T) {
 }
 
 // TestAPIRootRouting mounts both the bare "/api" and trailing-slash "/api/"
-// routes on a chi router, mirroring main.go's registration, to prove that
+// routes on a chi router, mirroring router.go's registration, to prove that
 // Caddy's "/api" exact-path proxy target (which forwards the request
 // unmodified) reaches the handler either way requests are shaped.
 func TestAPIRootRouting(t *testing.T) {
