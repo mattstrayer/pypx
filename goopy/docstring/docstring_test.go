@@ -1,6 +1,7 @@
 package docstring
 
 import (
+	"regexp"
 	"testing"
 
 	"github.com/pypx/goopy/model"
@@ -103,4 +104,68 @@ func TestParseSphinxRoleKeptInProse(t *testing.T) {
 	if doc.Style != model.DocstringSphinx {
 		t.Fatalf("Style = %q", doc.Style)
 	}
+}
+
+// googleSectionRegexp is the matcher containsGoogleSections replaced. It is the
+// oracle for the scan that took its place: the output of Detect must not change.
+var googleSectionRegexp = regexp.MustCompile(
+	`(?m)^\s*(Args|Arguments|Returns|Return|Raises|Yields|Yield|Examples|Example|Note|Notes|Attributes|Todo|References|Parameters|Params):\s*$`,
+)
+
+var googleSectionCases = []string{
+	"",
+	"Args:",
+	"Args:\n",
+	"Short summary.\n\nArgs:\n    x: description",
+	"Summary.\n\n\n   Returns:   \n   int",
+	"Summary.\r\n\r\nArgs:\r\n  x: y\r\n",
+	"Summary.\n\tRaises:\t\n",
+	"Summary.\n\fNote:\f\nbody",
+	"Summary.\n\vNote:\nbody",
+	"Summary.\n\u00a0Note:\nbody",
+	"Summary.\nNote:\u00a0\nbody",
+	"Summary.\nArgs: x\n",
+	"Summary.\nSee Args:\n",
+	"Call f(Args=1) to configure the thing.",
+	"args:\nbody",
+	"ARGS:\nbody",
+	"Args :\nbody",
+	"Args::\nbody",
+	"Argsx:\nbody",
+	"xArgs:\nbody",
+	"Summary.\nArgs:\x00\n",
+	"Summary.\nReferences:",
+	"Summary.\nTodo:\n\n",
+	"Parameters:\n  a: b",
+	"Params:",
+	"Example:\n    >>> f()\nExamples:\n",
+	"Summary\n   \n   \nYield:\n",
+	"Summary\n\n:\n",
+	"Notes:\r",
+	"\rNotes:",
+	"a\rNotes:\nb",
+	"a\nNotes:\rb",
+	"Raises:\n\n\n",
+	"Raise:\nbody",
+}
+
+// TestContainsGoogleSectionsMatchesRegexp checks that the line scan accepts exactly
+// what the regular expression it replaced accepted.
+func TestContainsGoogleSectionsMatchesRegexp(t *testing.T) {
+	for _, raw := range googleSectionCases {
+		if got, want := containsGoogleSections(raw), googleSectionRegexp.MatchString(raw); got != want {
+			t.Errorf("containsGoogleSections(%q) = %t, regexp says %t", raw, got, want)
+		}
+	}
+}
+
+func FuzzContainsGoogleSections(f *testing.F) {
+	for _, raw := range googleSectionCases {
+		f.Add(raw)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		if got, want := containsGoogleSections(raw), googleSectionRegexp.MatchString(raw); got != want {
+			t.Fatalf("containsGoogleSections(%q) = %t, regexp says %t", raw, got, want)
+		}
+	})
 }

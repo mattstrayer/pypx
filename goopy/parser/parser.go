@@ -54,12 +54,22 @@ const maxParseNodes = 1_000_000
 // thousand names.
 const maxLiteralElts = 20_000
 
+// Options tune what a Parser builds.
+type Options struct {
+	// SkipFunctionBodies parses only the first statement of a function body,
+	// which is where a docstring sits, and skips the rest by block structure. A
+	// parse error in a skipped statement is not reported. The body of __init__ is
+	// always parsed whole, since callers read its "self.x = ..." assignments.
+	SkipFunctionBodies bool
+}
+
 // Parser holds the state for parsing a Python source file.
 type Parser struct {
 	lex    *lexer.Lexer
 	tok    token.Token // current (lookahead) token
 	errors []Error
 	src    []byte
+	opts   Options
 	depth  int // current expression-recursion depth (guards against stack overflow)
 
 	prev     token.Type // type of the most recently consumed token
@@ -82,11 +92,17 @@ func New(src []byte) *Parser {
 // NewContext is New for a parser that stops reading when ctx ends. The partial
 // module it returns holds what was parsed before that, and Errors says why it ended.
 func NewContext(ctx context.Context, src []byte) *Parser {
+	return NewContextWithOptions(ctx, src, Options{})
+}
+
+// NewContextWithOptions is NewContext with options.
+func NewContextWithOptions(ctx context.Context, src []byte, opts Options) *Parser {
 	// The parser slices src by token offsets, so it must hold what the lexer reads.
 	src = lexer.DecodeSource(src)
 	p := &Parser{
 		lex:     lexer.New(src),
 		src:     src,
+		opts:    opts,
 		ctx:     ctx,
 		maxCost: maxParseNodes,
 	}
@@ -511,7 +527,12 @@ func (p *Parser) parseFuncDef(decorators []ast.Expr) ast.Stmt {
 	}
 
 	p.expectColon()
-	body := p.parseBlock()
+	var body []ast.Stmt
+	if p.opts.SkipFunctionBodies && name != "__init__" {
+		body = p.parseBlockHead()
+	} else {
+		body = p.parseBlock()
+	}
 
 	endPos := pos
 	if len(body) > 0 {
@@ -607,6 +628,64 @@ func (p *Parser) parseBlock() []ast.Stmt {
 		return nil
 	}
 	return p.parseIndentedBody()
+}
+
+// parseBlockHead is parseBlock for a body of which only the first statement is
+// kept. It consumes the same tokens, so the statement after the block parses as
+// it would otherwise. The kept statement is the first one parseBlock would return,
+// so a statement that fails to parse does not take the docstring's place.
+func (p *Parser) parseBlockHead() []ast.Stmt {
+	var body []ast.Stmt
+	if p.tok.Type != token.NEWLINE {
+		// Single-line block: "def f(): 'doc'; x = 1".
+		for {
+			if stmt := p.parseSmallStmt(); stmt != nil {
+				body = append(body, stmt)
+			}
+			if p.prev != token.SEMI || p.atLineEnd() {
+				return body
+			}
+			if len(body) > 0 {
+				// The rest of the line, up to the NEWLINE that endSimpleStmt would eat.
+				for !p.atLineEnd() {
+					p.next()
+				}
+				if p.tok.Type == token.NEWLINE {
+					p.next()
+				}
+				return body
+			}
+		}
+	}
+
+	p.next() // consume NEWLINE
+	p.skipNewlines()
+	if p.tok.Type != token.INDENT {
+		return nil
+	}
+	p.next() // consume INDENT
+
+	for len(body) == 0 && p.tok.Type != token.DEDENT && p.tok.Type != token.EOF {
+		if stmt := p.parseStmtRecovering(); stmt != nil {
+			body = append(body, stmt)
+		}
+		p.skipNewlines()
+	}
+
+	// The lexer emits an INDENT and a DEDENT in pairs, so the block ends at the
+	// first DEDENT that has no INDENT of its own after this point.
+	for nested := 0; p.tok.Type != token.EOF; p.next() {
+		if p.tok.Type == token.INDENT {
+			nested++
+		} else if p.tok.Type == token.DEDENT {
+			if nested == 0 {
+				p.next()
+				break
+			}
+			nested--
+		}
+	}
+	return body
 }
 
 // parseIndentedBody parses INDENT stmt+ DEDENT. The caller stands at the INDENT.

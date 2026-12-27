@@ -42,9 +42,13 @@ func TestWeigh_LargeWheelCountsSourcesNotTheWheel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A ranged read holds each wanted entry's local header, data and data
+	// descriptor, and the few bytes of small entries between them, and every
+	// directory record.
 	source, compressed, entries := compressedSources(t, data)
-	if want := source + compressed + entries*entryWeight; got != want {
-		t.Errorf("Weigh = %d, want %d", got, want)
+	base := source + compressed + entries*entryWeight
+	if lo, hi := base, base+1024; got < lo || got >= hi {
+		t.Errorf("Weigh = %d, want from %d to %d: the sources, their compressed bytes and the directory records, not the %d byte wheel", got, lo, hi, len(data))
 	}
 	if _, _, served, _ := rs.stats(); served > int64(len(data))/4 {
 		t.Errorf("transferred %d of %d bytes, want only the central directory", served, len(data))

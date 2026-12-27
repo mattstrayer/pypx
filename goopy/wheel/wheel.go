@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"net/http"
 	neturl "net/url"
@@ -31,9 +32,10 @@ const (
 	pypiBaseURL = "https://pypi.org"
 
 	// MaxDecompressedTotal caps the cumulative inflated size of all extracted
-	// .py and .pyi sources, guarding against zip bombs. Generous vs. real
-	// packages. It does not protect a 512 MB container: parsing a package near this
-	// cap holds far more than its source, so the caller must limit extractions too.
+	// .py and .pyi sources, guarding against zip bombs. Test code is never inflated,
+	// so it does not count. Generous vs. real packages. It does not protect a 512 MB
+	// container: parsing a package near this cap holds far more than its source, so
+	// the caller must limit extractions too.
 	MaxDecompressedTotal = 200 * 1024 * 1024 // 200 MB
 
 	// MaxDecompressedFile caps a single inflated .py or .pyi entry.
@@ -89,6 +91,8 @@ type Source struct {
 	// MaxRangeSize caps wheels read by range request; 0 means DefaultMaxRangeSize.
 	MaxRangeSize int64
 	BaseURL      string // PyPI base URL, defaults to https://pypi.org
+	// Handoff, when set, lets a Fetch reuse what a Weigh of the same release read.
+	Handoff *Handoff
 }
 
 // NewSource creates a new wheel Source with defaults.
@@ -98,6 +102,7 @@ func NewSource() *Source {
 		MaxSize:      DefaultMaxSize,
 		MaxRangeSize: DefaultMaxRangeSize,
 		BaseURL:      pypiBaseURL,
+		Handoff:      sharedHandoff,
 	}
 }
 
@@ -107,30 +112,43 @@ var _ Fetcher = (*Source)(nil)
 // Fetch returns the .py and .pyi file contents of the given package and version. It
 // reads a wheel, or the sdist if the release has no wheel.
 func (s *Source) Fetch(ctx context.Context, name, version string) (*WheelContents, error) {
-	wheels, sdists, resolved, err := s.fetchRelease(ctx, name, version)
+	rel, seed, err := s.releaseForFetch(ctx, name, version)
 	if err != nil {
 		return nil, fmt.Errorf("fetching file URLs: %w", err)
 	}
 	var contents *WheelContents
 	switch {
-	case len(wheels) > 0:
-		contents, err = s.fetchWheel(ctx, selectWheel(wheels), name)
-	case len(sdists) > 0:
-		contents, err = s.fetchSdist(ctx, selectSdist(sdists), name)
+	case len(rel.wheels) > 0:
+		contents, err = s.fetchWheel(ctx, selectWheel(rel.wheels), name, seed)
+	case len(rel.sdists) > 0:
+		contents, err = s.fetchSdist(ctx, selectSdist(rel.sdists), name)
 	default:
-		err = fmt.Errorf("%s==%s (no wheel or sdist): %w", name, resolved, ErrNoArtifact)
+		err = fmt.Errorf("%s==%s (no wheel or sdist): %w", name, rel.resolved, ErrNoArtifact)
 	}
 	if err != nil {
 		return nil, err
 	}
-	contents.Version = resolved
+	contents.Version = rel.resolved
 	return contents, nil
+}
+
+// releaseForFetch returns the release's listing, and the tail of its wheel if a
+// Weigh of it already read that. A Weigh hands over what it read only to the one
+// Fetch that follows it.
+func (s *Source) releaseForFetch(ctx context.Context, name, version string) (release, *rangeSeed, error) {
+	if s.Handoff != nil {
+		if e, ok := s.Handoff.take(handoffKey(s.BaseURL, name, version)); ok {
+			return e.release, e.seed, nil
+		}
+	}
+	wheels, sdists, resolved, err := s.fetchRelease(ctx, name, version)
+	return release{wheels, sdists, resolved}, nil, err
 }
 
 // fetchWheel reads one wheel. Wheels above rangeThreshold are read with HTTP
 // range requests, so only the central directory and the .py and .pyi entries
 // cross the network. If the server refuses ranges, it falls back to a whole download.
-func (s *Source) fetchWheel(ctx context.Context, w WheelFile, name string) (*WheelContents, error) {
+func (s *Source) fetchWheel(ctx context.Context, w WheelFile, name string, seed *rangeSeed) (*WheelContents, error) {
 	if w.Size <= rangeThreshold {
 		return s.fetchWhole(ctx, w, name)
 	}
@@ -141,10 +159,10 @@ func (s *Source) fetchWheel(ctx context.Context, w WheelFile, name string) (*Whe
 	if w.Size > limit {
 		return nil, fmt.Errorf("%d bytes (max %d): %w", w.Size, limit, ErrTooLarge)
 	}
-	ra, err := newHTTPReaderAt(ctx, s.HTTPClient, w.URL, w.Size)
+	ra, err := openHTTPReaderAt(ctx, s.HTTPClient, w.URL, w.Size, seed)
 	if err == nil {
 		var contents *WheelContents
-		contents, err = extractPyFiles(ra, w.Size, name)
+		contents, err = extractRanged(ra, w.Size, name)
 		if err == nil {
 			return contents, nil
 		}
@@ -263,8 +281,52 @@ func (s *Source) download(ctx context.Context, url string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return io.ReadAll(io.LimitReader(resp.Body, s.MaxSize+1))
+	// The client returns at most ContentLength bytes of body, so it is a safe size
+	// for the buffer, within the cap.
+	return readSized(resp.Body, resp.ContentLength, s.MaxSize+1)
 }
+
+// readSized reads r to EOF, but at most limit bytes, into a buffer that holds size
+// bytes and one more, so a read of exactly size bytes allocates once and needs no
+// copy. io.ReadAll grows by doubling and copies into a right-sized slice at the end,
+// which allocated about twice the data. A size that is wrong or below zero only
+// costs the growth that ReadAll would have paid: size never exceeds limit.
+func readSized(r io.Reader, size, limit int64) ([]byte, error) {
+	buf := make([]byte, 0, max(min(size, limit-1), 0)+1)
+	r = io.LimitReader(r, limit)
+	for {
+		if len(buf) == cap(buf) {
+			buf = slices.Grow(buf, 512)
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			return buf, err
+		}
+	}
+}
+
+// entryReadHint sizes the buffer for one zip entry from its header. The header is
+// untrusted: an archive/zip reader fails an entry whose real size differs from it,
+// but only after the read, so a lie must not cost more than a plausible entry. The
+// hint stays within the caps that apply to the entry, and within entryMaxRatio times
+// its compressed size. Source text deflates about 4 to 5 times (sympy and
+// transformers); a stream above entryMaxRatio only pays for growing its buffer.
+func entryReadHint(f *zip.File, totalSoFar int64) int64 {
+	hint := min(int64(f.UncompressedSize64), MaxDecompressedFile, MaxDecompressedTotal-totalSoFar)
+	return max(min(hint, int64(f.CompressedSize64)*entryMaxRatio+entryMinHint), 0)
+}
+
+const (
+	// entryMaxRatio bounds the buffer an entry's header can ask for.
+	entryMaxRatio = 32
+	// entryMinHint lets a tiny entry, such as an empty __init__.py, size its buffer
+	// from the header at any ratio.
+	entryMinHint = 1024
+)
 
 // isEntryCorrupt reports whether err means one zip entry holds bad data. Such
 // an entry is skipped. Any other error (network failure, timeout, a server
@@ -281,22 +343,63 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 	if err != nil {
 		return nil, err
 	}
+	return extractEntries(r, pkgName, nil)
+}
 
+// extractRanged is extractPyFiles over a ranged read. It fetches the planned spans
+// first, in parallel, and drops each as the entries inside it are read.
+func extractRanged(ra *httpReaderAt, size int64, pkgName string) (*WheelContents, error) {
+	r, err := openZip(ra, size)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := ra.plan(r)
+	if errors.Is(err, ErrTooLarge) {
+		return nil, fmt.Errorf("wheel sources exceed the total decompression budget (%d bytes): %w", MaxDecompressedTotal, err)
+	}
+	var before func(i int)
+	if err == nil {
+		if err := ra.prefetch(plan.spans); err != nil {
+			return nil, err
+		}
+		if plan.monotonic {
+			before = func(i int) {
+				if plan.starts[i] >= 0 {
+					ra.releaseBefore(plan.starts[i])
+				}
+			}
+		}
+	}
+	// Without a plan, entries read through the block cache as they always did.
+	return extractEntries(r, pkgName, before)
+}
+
+// extractEntries reads the sources of an opened archive. before, if set, runs with
+// the index of each entry about to be read.
+func extractEntries(r *zip.Reader, pkgName string, before func(i int)) (*WheelContents, error) {
 	contents := &WheelContents{
 		Files: make(map[string][]byte),
 	}
+
+	// The central directory names every source file, so test code is known before
+	// any entry is read. It is neither fetched, inflated, held nor counted against
+	// the decompression budget.
+	testDirs := TestDirs(sourceEntryNames(r.File))
+	// skipped holds the test files left unread. The rules that pick a package's
+	// top-level names still count them, as they did when the files were kept.
+	var skipped []string
 
 	// totalDecompressed counts the names of kept files with their bytes: a kept name
 	// is held as a map key.
 	var totalDecompressed int64
 	var topLevel string
 	haveTopLevel := false
-	for _, f := range r.File {
+	for i, f := range r.File {
 		if strings.Contains(f.Name, "__pycache__") {
 			continue
 		}
 
-		if len(contents.Files) >= maxFileCount {
+		if len(contents.Files)+len(skipped) >= maxFileCount {
 			return nil, fmt.Errorf("wheel has too many files (max %d): %w", maxFileCount, ErrTooLarge)
 		}
 
@@ -307,6 +410,9 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 			// would let a wheel with many of them cost a read apiece.
 			if haveTopLevel || strings.Count(f.Name, "/") != 1 {
 				continue
+			}
+			if before != nil {
+				before(i)
 			}
 			rc, err := f.Open()
 			if err != nil {
@@ -335,6 +441,13 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 			if !entryNameOK(f.Name) {
 				return nil, fmt.Errorf("wheel entry name is too long or too deep (%d bytes): %w", len(f.Name), ErrNoArtifact)
 			}
+			if IsTestModule(SourcePath(f.Name), testDirs) {
+				skipped = append(skipped, f.Name)
+				continue
+			}
+			if before != nil {
+				before(i)
+			}
 			rc, err := f.Open()
 			if err != nil {
 				if isEntryCorrupt(err) {
@@ -343,7 +456,7 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 				return nil, fmt.Errorf("opening %q: %w", f.Name, err)
 			}
 			// Read one byte past the per-file cap to detect an over-limit entry.
-			src, err := io.ReadAll(io.LimitReader(rc, MaxDecompressedFile+1))
+			src, err := readSized(rc, entryReadHint(f, totalDecompressed), MaxDecompressedFile+1)
 			_ = rc.Close()
 			if err != nil {
 				if isEntryCorrupt(err) {
@@ -362,16 +475,35 @@ func extractPyFiles(ra io.ReaderAt, size int64, pkgName string) (*WheelContents,
 		}
 	}
 
+	present := contents.Files
+	if len(skipped) > 0 {
+		present = maps.Clone(contents.Files)
+		for _, name := range skipped {
+			present[name] = nil
+		}
+	}
 	if topLevel != "" {
 		listed := map[string]struct{}{}
-		listedNames(topLevel, providedNames(contents.Files), listed)
+		listedNames(topLevel, providedNames(present), listed)
 		contents.TopLevelPkgs = slices.Sorted(maps.Keys(listed))
 	}
 	if len(contents.TopLevelPkgs) == 0 {
-		contents.TopLevelPkgs = inferTopLevel(contents.Files, pkgName)
+		contents.TopLevelPkgs = inferTopLevel(present, pkgName)
 	}
 
 	return contents, nil
+}
+
+// sourceEntryNames lists the names of the archive entries that Weigh and extractPyFiles
+// treat as sources.
+func sourceEntryNames(files []*zip.File) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, f := range files {
+			if isSourceEntry(f.Name) && !yield(f.Name) {
+				return
+			}
+		}
+	}
 }
 
 // listedNames adds to into the lines of a top_level.txt that name one of provided,

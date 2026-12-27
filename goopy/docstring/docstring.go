@@ -3,7 +3,6 @@
 package docstring
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/pypx/goopy/model"
@@ -78,15 +77,22 @@ var numpySectionNames = map[string]bool{
 	"examples": true, "attributes": true, "methods": true,
 }
 
-// googleSectionRe matches a Google-style section header at the start of a line
-// (with optional leading whitespace), followed only by optional trailing whitespace.
-// The (?m) flag makes ^ match the start of each line.
-var googleSectionRe = regexp.MustCompile(
-	`(?m)^\s*(Args|Arguments|Returns|Return|Raises|Yields|Yield|Examples|Example|Note|Notes|Attributes|Todo|References|Parameters|Params):\s*$`,
-)
-
+// containsGoogleSections reports whether a line holds only a Google-style section
+// header such as "Args:". Surrounding space is limited to spaces, tabs, form feeds
+// and carriage returns, as the regular expression (?m)^\s*Name:\s*$ read it: RE2's
+// \s has no vertical tab or Unicode space. A line scan with one map lookup per line
+// costs a fraction of that expression, which took most of Parse's time on
+// docstring-heavy packages.
 func containsGoogleSections(raw string) bool {
-	return googleSectionRe.MatchString(raw)
+	if !strings.Contains(raw, ":") {
+		return false
+	}
+	for line := range strings.Lines(raw) {
+		if googleHeaderSet[strings.Trim(line, " \t\f\r\n")] {
+			return true
+		}
+	}
+	return false
 }
 
 func allDashes(s string) bool {

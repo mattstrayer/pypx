@@ -13,8 +13,10 @@ const unreadInflateRatio = 5
 
 // Weigh estimates the bytes an extraction of this package holds in memory: the
 // inflated sources, the compressed bytes they are read from and the archive's
-// directory records. It transfers
-// the package metadata and the wheel's central directory, not the sources.
+// directory records. Test suites are left out of the sources, since extraction
+// never reads them. It transfers the package metadata and the wheel's central
+// directory, not the sources, and keeps both for the Fetch that follows when the
+// source has a Handoff.
 //
 // Wheel size alone does not predict this. pyarrow's wheel is 27.6 MiB with
 // 2.7 MiB of source, and sympy's is 6 MiB with 25 MiB of source.
@@ -25,9 +27,17 @@ const unreadInflateRatio = 5
 // Weigh returns an error only if the metadata cannot be read. A file that Fetch
 // would reject weighs nothing, because Fetch fails before it reads any data.
 func (s *Source) Weigh(ctx context.Context, name, version string) (int64, error) {
-	wheels, sdists, _, err := s.fetchRelease(ctx, name, version)
+	wheels, sdists, resolved, err := s.fetchRelease(ctx, name, version)
 	if err != nil {
 		return 0, fmt.Errorf("fetching file URLs: %w", err)
+	}
+	var seed *rangeSeed
+	if s.Handoff != nil {
+		// What was read here is for the Fetch that follows, which reads the same
+		// release and the tail of the same wheel.
+		defer func() {
+			s.Handoff.put(handoffKey(s.BaseURL, name, version), release{wheels, sdists, resolved}, seed)
+		}()
 	}
 	if len(wheels) == 0 {
 		if len(sdists) == 0 {
@@ -61,8 +71,9 @@ func (s *Source) Weigh(ctx context.Context, name, version string) (int64, error)
 	}
 
 	var source, compressed int64
+	testDirs := TestDirs(sourceEntryNames(r.File))
 	for _, f := range r.File {
-		if isSourceEntry(f.Name) {
+		if isSourceEntry(f.Name) && !IsTestModule(SourcePath(f.Name), testDirs) {
 			source += int64(f.UncompressedSize64)
 			compressed += int64(f.CompressedSize64)
 		}
@@ -73,7 +84,17 @@ func (s *Source) Weigh(ctx context.Context, name, version string) (int64, error)
 		// fetchWheel downloads a small wheel whole, so all of it is held.
 		return source + w.Size + held, nil
 	}
-	return source + compressed + held, nil
+	// A ranged read holds the spans it plans, which cover the compressed sources and
+	// the small gaps it joins them across, until the entries inside are read.
+	plan, err := ra.plan(r)
+	seed = ra.seed()
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		return 0, nil
+	case err != nil:
+		return source + compressed + held, nil
+	}
+	return source + plan.bytes + held, nil
 }
 
 // weighSdist estimates what fetchSdist holds in memory for f.
