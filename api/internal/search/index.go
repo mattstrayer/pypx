@@ -40,6 +40,10 @@ const (
 	pruneMaxFraction = 0.1
 	pruneMinCap      = 10
 	pruneBatch       = 500
+
+	// maxSearchResults caps how many rows one Search returns, whoever calls it,
+	// because Search allocates its result slice and dedupe map from the limit.
+	maxSearchResults = 100
 )
 
 // ErrListingTooSmall is returned by PruneAbsent when the listing covers too
@@ -646,6 +650,9 @@ const fillSQL = `
 func (idx *Index) Search(ctx context.Context, query string, limit int) ([]PackageEntry, error) {
 	if limit <= 0 {
 		limit = 10
+	}
+	if limit > maxSearchResults {
+		limit = maxSearchResults
 	}
 
 	// Sanitize user input before embedding in the FTS5 MATCH expression.

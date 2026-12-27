@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -198,6 +199,28 @@ func TestSearch_StopsWhenContextIsDone(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("%s query with a cancelled context: err = %v, want context.Canceled", name, err)
 		}
+	}
+}
+
+// TestSearch_CapsHowManyRowsItReturns covers the code-scanning finding that
+// Search sized its result slice from a caller's limit: a limit past the cap
+// returns the cap, not every match.
+func TestSearch_CapsHowManyRowsItReturns(t *testing.T) {
+	idx := mustNewIndex(t)
+	entries := make([]PackageEntry, 150)
+	for i := range entries {
+		entries[i] = PackageEntry{Name: fmt.Sprintf("pyfoo-%03d", i), Downloads: int64(1000 - i)}
+	}
+	if err := idx.UpsertBatch(entries); err != nil {
+		t.Fatalf("UpsertBatch: %v", err)
+	}
+
+	got, err := idx.Search(context.Background(), "pyfoo", 1_000_000)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(got) != maxSearchResults {
+		t.Errorf("Search with limit 1000000 returned %d rows, want %d", len(got), maxSearchResults)
 	}
 }
 
