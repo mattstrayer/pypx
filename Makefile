@@ -2,7 +2,7 @@
 # Web targets run pnpm through mise; override with `make PNPM=pnpm <target>`.
 PNPM ?= mise exec -- pnpm
 
-.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-goopy lint typecheck gentypes fmt
+.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-goopy bench-goopy lint typecheck gentypes fmt
 
 help: ## List available targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
@@ -32,6 +32,9 @@ test-web: ## Web unit tests (vitest)
 
 test-web-built: ## Build the web app, then check its pages, headers and server routes
 	cd web && $(PNPM) run build && $(PNPM) run test:e2e
+
+bench-goopy: ## Extract the heavy wheels that size goopy's memory limits (downloads from PyPI)
+	cd goopy && GOMEMLIMIT=300MiB go test -run '^$$' -bench HeavyWheels -benchtime 1x -benchmem -timeout 25m ./internal/benchmark/
 
 lint: ## go vet (api, goopy) + oxlint (web)
 	cd api && go vet ./...
