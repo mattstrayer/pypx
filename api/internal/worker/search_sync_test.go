@@ -348,9 +348,11 @@ func TestSyncTopSummaries_StopsWhenPyPIFailsAndResumes(t *testing.T) {
 	if err := w.SyncTopSummaries(ctx, 15000); err == nil {
 		t.Fatal("SyncTopSummaries returned nil with PyPI failing, want an error so the round retries it")
 	}
-	// Past the limit, only the requests already in flight may still fail.
+	// Past the limit, only the requests already in flight may still fail, and
+	// each success among them can restart the count of failures in a row. A
+	// backfill that ignored failures would log all 30 unread packages.
 	failed := strings.Count(logged.String(), "worker: summary fetch")
-	if limit := summaryMaxFailures + summaryConcurrency; failed > limit {
+	if limit := summaryMaxFailures + (summaryConcurrency-1)*(summaryMaxFailures-1); failed > limit {
 		t.Errorf("%d fetches failed before the run stopped, want at most %d; 30 packages were still unread", failed, limit)
 	}
 	read := 0
@@ -359,8 +361,10 @@ func TestSyncTopSummaries_StopsWhenPyPIFailsAndResumes(t *testing.T) {
 			read++
 		}
 	}
-	if read != 30 {
-		t.Fatalf("%d packages have a summary after the interrupted run, want the 30 PyPI answered", read)
+	// PyPI answered 30 requests; those still in flight when the run stopped are
+	// cut off with it, and the next run reads them again.
+	if read > 30 || read < 30-summaryConcurrency {
+		t.Fatalf("%d packages have a summary after the interrupted run, want between %d and 30", read, 30-summaryConcurrency)
 	}
 
 	healthy := &pypiFake{}
@@ -372,8 +376,8 @@ func TestSyncTopSummaries_StopsWhenPyPIFailsAndResumes(t *testing.T) {
 	if err := w2.SyncTopSummaries(ctx, 15000); err != nil {
 		t.Fatalf("resumed SyncTopSummaries: %v", err)
 	}
-	if n := healthy.total.Load(); n != 30 {
-		t.Errorf("the resumed run made %d requests, want only the 30 packages still unread", n)
+	if n, want := int(healthy.total.Load()), len(topPackages)-read; n != want {
+		t.Errorf("the resumed run made %d requests, want only the %d packages still unread", n, want)
 	}
 	for _, p := range topPackages {
 		if e, _, _ := idx.Lookup(context.Background(), p.name); e.Summary == "" {
