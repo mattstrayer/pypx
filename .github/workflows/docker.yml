@@ -165,9 +165,8 @@ jobs:
       # the file the droplet runs, so a path that stopped being writable under
       # read_only or cap_drop fails here instead of in production.
       - name: Production compose hardening
-        env:
-          COMPOSE_FILE: ''
-        run: scripts/prod-compose-smoke.sh
+        # An empty COMPOSE_FILE is a path to Compose, not an unset override.
+        run: env -u COMPOSE_FILE scripts/prod-compose-smoke.sh
 
   trivy:
     name: trivy (${{ matrix.service }})
