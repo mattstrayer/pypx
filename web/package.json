@@ -15,6 +15,7 @@
   },
   "scripts": {
     "build": "nuxt build",
+    "test:e2e": "node --test __tests__/built-app.mjs",
     "dev": "nuxt dev",
     "fmt": "oxfmt app/",
     "fmt:check": "oxfmt --check app/",
@@ -23,6 +24,7 @@
     "postinstall": "nuxt prepare",
     "preview": "nuxt preview",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "typecheck": "nuxi typecheck"
   },
@@ -44,6 +46,7 @@
   "devDependencies": {
     "@nuxt/test-utils": "4.5.0",
     "@takumi-rs/core": "2.23.2",
+    "@vitest/coverage-v8": "5.1.2",
     "@vue/test-utils": "2.6.0",
     "@vueuse/core": "15.1.0",
     "happy-dom": "21.0.4",

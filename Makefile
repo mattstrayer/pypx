@@ -2,7 +2,7 @@
 # Web targets run pnpm through mise; override with `make PNPM=pnpm <target>`.
 PNPM ?= mise exec -- pnpm
 
-.PHONY: help install dev dev-api dev-web test test-api test-web test-goopy lint typecheck gentypes fmt
+.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-goopy bench-goopy lint typecheck gentypes fmt
 
 help: ## List available targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
@@ -21,14 +21,20 @@ dev-web: ## Run Nuxt dev server on :3000 (proxies /api/* to :8080)
 
 test: test-api test-goopy test-web ## Run all test suites
 
-test-api: ## Go API tests
-	cd api && go test ./...
+test-api: ## Go API tests with the race detector
+	cd api && go test -race ./...
 
-test-goopy: ## goopy tests (-short skips the scheduled ecosystem suite)
-	cd goopy && go test -short ./...
+test-goopy: ## goopy tests with the race detector (-short skips the scheduled ecosystem suite)
+	cd goopy && go test -race -short -timeout 20m ./...
 
 test-web: ## Web unit tests (vitest)
 	cd web && $(PNPM) run test
+
+test-web-built: ## Build the web app, then check its pages, headers and server routes
+	cd web && $(PNPM) run build && $(PNPM) run test:e2e
+
+bench-goopy: ## Extract the heavy wheels that size goopy's memory limits (downloads from PyPI)
+	cd goopy && GOMEMLIMIT=300MiB go test -run '^$$' -bench HeavyWheels -benchtime 1x -benchmem -timeout 25m ./internal/benchmark/
 
 lint: ## go vet (api, goopy) + oxlint (web)
 	cd api && go vet ./...

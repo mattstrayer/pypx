@@ -143,12 +143,14 @@ goopy/
 ## Tests
 
 ```bash
-go test -short ./...
+go test -race -short ./...
 ```
 
 A separate slow ecosystem suite in `internal/ecosystem` downloads real wheels for popular packages (numpy, pandas, requests, and others) and checks extraction against griffe and the CPython AST. These tests call `testing.Short()`, so `go test -short ./...` skips them. Run them without `-short` and with a long `-timeout`, for example `go test ./internal/ecosystem/ -run TestASTConformance -count=1 -timeout 1200s`. The `goopy-ecosystem.yml` GitHub Actions workflow runs the suite on a schedule.
 
 `internal/benchmark` times goopy on a fixed list of packages. Run it with `go test ./internal/benchmark/ -v -count=1 -timeout 600s`.
+
+`BenchmarkExtractDocsHeavyWheels` in the same package extracts the packages that size goopy's memory limits (pulumi-aws, transformers, sympy, scipy) the way the API's docs route does, and reports the most memory the Go runtime held, next to time and allocations. Run it with `GOMEMLIMIT=300MiB go test -run '^$' -bench HeavyWheels -benchtime 1x -benchmem -timeout 25m ./internal/benchmark/`, or `make bench-goopy`. The `goopy-memory.yml` workflow runs it weekly and publishes the results in the job summary.
 
 ## License
 

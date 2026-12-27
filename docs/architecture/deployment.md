@@ -126,6 +126,10 @@ docker compose logs -f web
 curl https://pypx.app/api/health
 ```
 
+### Production deploys
+
+The Deploy workflow does not build images. It resolves the `sha-<short commit>` images that the Docker workflow built, scanned and pushed on `main` for the commit being deployed, and passes their digests to the Droplet as `PYPX_API_IMAGE` and `PYPX_WEB_IMAGE`, which `deploy/docker-compose.prod.yml` reads. A commit whose Docker run has not finished, or failed its scan, has no image, and the deploy stops before it touches production. After the images are pinned, the workflow tags them `v<version>`, and tags them `latest` once the health check passes.
+
 ## Data Persistence
 
 Only the Go API has persistent state — the `api_data` named volume contains:

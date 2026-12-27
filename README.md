@@ -234,7 +234,7 @@ Pull requests, bug reports, and feature ideas are all welcome. Start with [`CONT
 
 - File bugs or feature requests via [GitHub Issues](https://github.com/mattstrayer/pypx/issues)
 - Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`
-- One logical change per PR; run `go test ./...` and `pnpm run test` before pushing
+- One logical change per PR; run `go test -race ./...` and `pnpm run test` before pushing
 
 To report a security vulnerability, follow the disclosure process in [`SECURITY.md`](SECURITY.md) — please do **not** open a public issue.
 
