@@ -46,7 +46,7 @@ The presentation layer. It:
 - Serves a Vue 3 SPA after hydration
 
 ### goopy (in-process)
-API doc extraction runs in-process within the Go API using the goopy library. Given a package name and version, goopy downloads the wheel from PyPI and parses Python source with a recursive-descent parser to extract modules, classes, functions, docstrings, and type annotations, returning structured JSON. Results are cached indefinitely per version.
+API doc extraction runs in-process within the Go API using the goopy library. Given a package name and version, goopy downloads the wheel from PyPI and parses Python source with a recursive-descent parser to extract modules, classes, functions, docstrings, and type annotations, returning structured JSON. Results are cached indefinitely per version. Anyone can publish a wheel, so every stage has a bound on its work. A release whose archive, import resolution or memory weight passes its bound is stored as a `too_large` result and not retried; a source file that passes the parser's bound is read up to that point. See [goopy's limits](../../goopy/README.md#limits).
 
 ### SQLite
 Two separate database files:
