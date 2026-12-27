@@ -5,7 +5,9 @@
 #
 # It first rebuilds the state a production volume is in when this change ships:
 # an api_data volume written by the old root API. That makes the one-time
-# ownership step and the non-root API run against realistic data.
+# ownership step and the non-root API run against realistic data. Once the stack
+# serves, the step runs again beside the compose-managed API and must leave it
+# serving when it cannot start its one-off container or cannot chown.
 #
 # Environment: BUILD=0 uses API_IMAGE and WEB_IMAGE as they are instead of
 # building them from api/Dockerfile and web/Dockerfile.
@@ -178,9 +180,72 @@ type=$(curl_ok -o /dev/null -w '%{content_type}' "$BASE/${og#https://*/}") || fa
 expect "OG image content type" image/png "$type"
 
 # A write that fails on the read-only root or as the non-root user shows up in a log first.
-if dc logs 2>&1 | grep -Ei 'EROFS|EACCES|read-only file system|permission denied|unable to open database'; then
-  fail "a container logged a filesystem permission error"
+no_permission_errors() {
+  if dc logs 2>&1 | grep -Ei 'EROFS|EACCES|read-only file system|permission denied|unable to open database'; then
+    fail "a container logged a filesystem permission error"
+  fi
+  ok "no filesystem permission errors in any container log"
+}
+no_permission_errors
+
+# --- The ownership step while the compose-managed API runs ------------------------
+# A real deploy runs own-api-data.sh with the old API up. Removing the marker gives
+# the step work again, so each way it can end is shown against the running API.
+docker exec "$(dc ps -q api)" rm /data/.owned-by-10001
+# -a: the API is meant to be stopped at one point, and ps -q lists only running containers.
+api_running() { docker inspect --format '{{.State.Running}}' "$(dc ps -aq api)"; }
+api_started() { docker inspect --format '{{.State.StartedAt}}' "$(dc ps -aq api)"; }
+marker_present() { docker run --rm -v "$VOLUME:/data" --entrypoint /bin/sh "$API_IMAGE" -c 'test -e /data/.owned-by-10001'; }
+api_serves() {
+  for _ in $(seq 1 30); do
+    curl_ok -o /dev/null "$BASE/api/health" 2>/dev/null && return 0
+    sleep 2
+  done
+  return 1
+}
+FILES="-f docker-compose.yml -f docker-compose.override.yml"
+
+# One-off container cannot start: Compose exits 1, which must not read as "marker absent".
+cat > broken-image.yml <<EOF
+services:
+  api:
+    image: ${PROJECT}-missing/api:none
+    pull_policy: never
+EOF
+started_before=$(api_started)
+if COMPOSE="$COMPOSE $FILES -f broken-image.yml" sh ./own-api-data.sh >/dev/null 2>&1; then
+  fail "own-api-data.sh succeeded although its one-off container cannot start"
 fi
-ok "no filesystem permission errors in any container log"
+expect "api still running after a one-off container that cannot start" true "$(api_running)"
+expect "api not restarted by that failure" "$started_before" "$(api_started)"
+! marker_present || fail "marker written by a step that never ran"
+ok "a one-off container that cannot start leaves the API serving"
+
+# chown fails after the API was stopped: the old API must serve again.
+cat > readonly-data.yml <<EOF
+services:
+  api:
+    volumes:
+      - api_data:/data:ro
+EOF
+if COMPOSE="$COMPOSE $FILES -f readonly-data.yml" sh ./own-api-data.sh >/dev/null 2>&1; then
+  fail "own-api-data.sh succeeded on a read-only volume"
+fi
+expect "api running after a failed chown" true "$(api_running)"
+[ "$(api_started)" != "$started_before" ] || fail "api was not stopped and started again around the failed chown"
+api_serves || fail "api does not serve after a failed chown"
+! marker_present || fail "marker written by a failed chown"
+ok "a failed chown starts the API again"
+
+# The step that works: the API stops for it, the deploy's recreate brings it back.
+sh ./own-api-data.sh | grep -q "now belongs" || fail "own-api-data.sh did not hand the volume over"
+expect "api stopped while its data is handed over" false "$(api_running)"
+marker_present || fail "no marker after the ownership step"
+dc up -d --force-recreate --wait --wait-timeout 240
+owner=$(docker run --rm --user 0 -v "$VOLUME:/data" --entrypoint stat "$API_IMAGE" -c '%u' /data /data/pypx.db /data/.owned-by-10001 | tr '\n' ' ')
+expect "api_data owner after the step ran beside a running API (dir, db, marker)" "10001 10001 10001 " "$owner"
+api_serves || fail "api does not serve after the ownership step and recreate"
+ok "api serves after the ownership step and the recreate"
+no_permission_errors
 
 echo "prod compose smoke passed"
