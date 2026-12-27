@@ -186,7 +186,7 @@ describe('server routes', () => {
 describe('visitor address', () => {
   it('names the visitor to the API when it renders a package page', async () => {
     const response = await fetch(`${base}/packages/seven`, {
-      headers: { accept: 'text/html', 'cf-connecting-ip': '203.0.113.7' },
+      headers: { accept: 'text/html', 'x-real-ip': '203.0.113.7' },
     })
     assert.equal(response.status, 200)
     assert.equal(apiRequestHeaders.get('/api/packages/seven')['x-pypx-visitor-ip'], '203.0.113.7')

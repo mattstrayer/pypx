@@ -23,10 +23,10 @@
     }
 }
 
-# The API rate-limits on X-Real-IP, so only Caddy may set it: header_up replaces
-# a client-sent value, and CF-Connecting-IP is dropped because a peer outside
-# Cloudflare can forge it and Caddy has already folded the verified one into
-# {client_ip}.
+# The API rate-limits on X-Real-IP, and the web server forwards it to name the
+# visitor, so only Caddy may set it: header_up replaces a client-sent value, and
+# CF-Connecting-IP is dropped because a peer outside Cloudflare can forge it and
+# Caddy has already folded the verified one into {client_ip}.
 (client_ip) {
     header_up -CF-Connecting-IP
     header_up X-Real-IP {client_ip}
