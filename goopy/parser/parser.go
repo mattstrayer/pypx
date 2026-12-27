@@ -44,7 +44,7 @@ const maxExprDepth = 1000
 // at about 150 bytes a node however dense the source is, where bytes of source do
 // not: a megabyte of "1," holds 70 times its size, a megabyte of prose holds a
 // fraction of it. The largest real file measured (a 16 MiB generated module) holds
-// about 500,000 nodes. The parser stops at the budget and the module keeps
+// about 660,000 nodes. The parser stops at the budget and the module keeps
 // everything before it.
 const maxParseNodes = 1_000_000
 

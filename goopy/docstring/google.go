@@ -103,6 +103,7 @@ func parseGoogleParams(lines []string) []*model.DocParam {
 	}
 
 	var current *model.DocParam
+	var descriptions descriptionBuffer
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -118,16 +119,13 @@ func parseGoogleParams(lines []string) []*model.DocParam {
 			current = parseGoogleParamLine(content)
 		} else if indent > baseIndent && current != nil {
 			// Continuation of previous param description.
-			if current.Description == "" {
-				current.Description = content
-			} else {
-				current.Description += " " + content
-			}
+			descriptions.add(&current.Description, content)
 		}
 	}
 	if current != nil {
 		params = append(params, current)
 	}
+	descriptions.flush()
 	return params
 }
 
@@ -203,6 +201,7 @@ func parseGoogleRaises(lines []string) []*model.DocRaises {
 	}
 
 	var current *model.DocRaises
+	var descriptions descriptionBuffer
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -222,16 +221,13 @@ func parseGoogleRaises(lines []string) []*model.DocRaises {
 				current.Type = content
 			}
 		} else if indent > baseIndent && current != nil {
-			if current.Description == "" {
-				current.Description = content
-			} else {
-				current.Description += " " + content
-			}
+			descriptions.add(&current.Description, content)
 		}
 	}
 	if current != nil {
 		raises = append(raises, current)
 	}
+	descriptions.flush()
 	return raises
 }
 

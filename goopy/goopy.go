@@ -256,28 +256,36 @@ func collectWork(files map[string][]byte, topLevelPkgs []string) []work {
 	}
 	var cands []candidate
 	testDirs := testFileDirs(files)
+
+	// Files are grouped by package once. A wheel can name thousands of top-level
+	// packages, and a scan of every file for each would be that many passes.
+	type entry struct{ path, raw string }
+	inDir := map[string][]entry{}    // by the first directory of the import path
+	atRoot := map[string][]entry{}   // by import path, for files outside any directory
+	rawDirs := map[string]struct{}{} // first directories of the paths as stored
+	for raw := range files {
+		path := sourcePath(raw)
+		if first, _, nested := strings.Cut(path, "/"); nested {
+			inDir[first] = append(inDir[first], entry{path, raw})
+		} else {
+			atRoot[path] = append(atRoot[path], entry{path, raw})
+		}
+		if first, _, nested := strings.Cut(raw, "/"); nested {
+			rawDirs[first] = struct{}{}
+		}
+	}
 	for _, pkgName := range topLevelPkgs {
-		dirPrefix := pkgName + "/"
-		hasDir := false
-		for raw := range files {
-			if strings.HasPrefix(raw, dirPrefix) {
-				hasDir = true
-				break
+		for _, e := range inDir[pkgName] {
+			if !isTestModule(e.path, testDirs) {
+				cands = append(cands, candidate{pathToModuleName(e.path), e.path, e.raw})
 			}
 		}
-		for raw := range files {
-			path := sourcePath(raw)
-			switch {
-			case strings.HasPrefix(path, dirPrefix):
-				if isTestModule(path, testDirs) {
-					continue
-				}
-			case hasDir || path != pkgName+".py":
-				// Only a single-file module distribution (six.py) lives outside
-				// its package directory.
-				continue
+		// Only a single-file module distribution (six.py) lives outside its
+		// package directory.
+		if _, hasDir := rawDirs[pkgName]; !hasDir {
+			for _, e := range atRoot[pkgName+".py"] {
+				cands = append(cands, candidate{pathToModuleName(e.path), e.path, e.raw})
 			}
-			cands = append(cands, candidate{pathToModuleName(path), path, raw})
 		}
 	}
 

@@ -289,7 +289,7 @@ func (e *Extractor) extractClass(cd *ast.ClassDef, moduleExports map[string]stru
 	}
 
 	// Walk class body for methods and attributes.
-	e.extractClassStmts(cd.Body, cls, moduleExports)
+	e.extractClassStmts(cd.Body, cls, moduleExports, &classMembers{})
 
 	// One name is one member. __init__ goes through the same collapse, so the
 	// constructor is the implementation with its overloads attached.
@@ -307,8 +307,9 @@ func (e *Extractor) extractClass(cd *ast.ClassDef, moduleExports map[string]stru
 	cls.Dataclass = extractDataclass(cd)
 	if d := cls.Dataclass; d != nil {
 		if cls.Docstring != nil {
+			byName := docParamsByName(cls.Docstring)
 			for _, f := range d.Fields {
-				attachClassDocParam(f.Param, cls.Docstring)
+				attachClassDocParam(f.Param, byName)
 			}
 		}
 		// A real base may add fields, and only the package resolver can see it.
@@ -326,20 +327,26 @@ func (e *Extractor) extractClass(cd *ast.ClassDef, moduleExports map[string]stru
 // attachClassDocParams lets class docstring params fill gaps in the constructor's
 // parameters. The __init__ docstring wins.
 func attachClassDocParams(cls *model.Class) {
+	byName := docParamsByName(cls.Docstring)
 	for _, p := range cls.Constructor.Parameters {
-		attachClassDocParam(p, cls.Docstring)
+		attachClassDocParam(p, byName)
 	}
 }
 
-func attachClassDocParam(p *model.Parameter, doc *model.Docstring) {
-	if p.DocParam != nil {
-		return
+// docParamsByName indexes the params of a docstring by name. The first of a name
+// wins. A scan of the docstring for each parameter takes time quadratic in a class
+// with many.
+func docParamsByName(doc *model.Docstring) map[string]*model.DocParam {
+	byName := make(map[string]*model.DocParam, len(doc.Params))
+	for _, dp := range slices.Backward(doc.Params) {
+		byName[dp.Name] = dp
 	}
-	for _, dp := range doc.Params {
-		if dp.Name == p.Name {
-			p.DocParam = dp
-			return
-		}
+	return byName
+}
+
+func attachClassDocParam(p *model.Parameter, byName map[string]*model.DocParam) {
+	if p.DocParam == nil {
+		p.DocParam = byName[p.Name]
 	}
 }
 
@@ -361,7 +368,7 @@ func InheritConstructor(cls *model.Class, ctor *model.Function) {
 // extractClassStmts walks statements of a class body, populating cls. It recurses
 // into If and PassThrough bodies like extractStmts. __init__ lands in cls.Methods
 // until extractClass moves it to cls.Constructor.
-func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, moduleExports map[string]struct{}) {
+func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, moduleExports map[string]struct{}, members *classMembers) {
 	for i, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *ast.FunctionDef:
@@ -369,7 +376,7 @@ func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, module
 				continue
 			}
 			if accessor, ok := propertyAccessor(s.Decorators); ok {
-				e.applyPropertyAccessor(cls, s, accessor)
+				e.applyPropertyAccessor(cls, s, accessor, members)
 				continue
 			}
 			if slices.ContainsFunc(propertyDecorators, func(name string) bool { return hasDecorator(s.Decorators, name) }) {
@@ -414,13 +421,13 @@ func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, module
 			cls.Classes = append(cls.Classes, e.extractClass(s, moduleExports))
 
 		case *ast.PassThrough:
-			e.extractClassStmts(s.Body, cls, moduleExports)
+			e.extractClassStmts(s.Body, cls, moduleExports, members)
 
 		case *ast.If:
 			for ; s != nil; s = soleElif(s.Orelse) {
-				e.extractClassStmts(s.Body, cls, moduleExports)
+				e.extractClassStmts(s.Body, cls, moduleExports, members)
 				if soleElif(s.Orelse) == nil {
-					e.extractClassStmts(s.Orelse, cls, moduleExports)
+					e.extractClassStmts(s.Orelse, cls, moduleExports, members)
 				}
 			}
 		}
@@ -452,22 +459,44 @@ func propertyAccessor(decorators []ast.Expr) (string, bool) {
 	return "", false
 }
 
+// classMembers finds the members of a class under construction by name. An accessor
+// looks its attribute up, and a scan of the members for each of many accessors takes
+// time quadratic in the class body. Members are only appended while a body is walked
+// and keep their names, so the index extends from where it stopped.
+type classMembers struct {
+	attrs, methods int            // How many of cls.Attributes and cls.Methods are indexed.
+	lastAttr       map[string]int // The index of the last attribute of a name.
+	methodNames    map[string]struct{}
+}
+
+func (m *classMembers) sync(cls *model.Class) {
+	if m.lastAttr == nil {
+		m.lastAttr, m.methodNames = map[string]int{}, map[string]struct{}{}
+	}
+	for ; m.attrs < len(cls.Attributes); m.attrs++ {
+		m.lastAttr[cls.Attributes[m.attrs].Name] = m.attrs
+	}
+	for ; m.methods < len(cls.Methods); m.methods++ {
+		m.methodNames[cls.Methods[m.methods].Name] = struct{}{}
+	}
+}
+
 // applyPropertyAccessor records a @x.setter style method on cls. It never adds a
 // method: the accessor belongs to the attribute of the same name.
-func (e *Extractor) applyPropertyAccessor(cls *model.Class, fd *ast.FunctionDef, accessor string) {
-	for _, attr := range slices.Backward(cls.Attributes) {
-		if attr.Name == fd.Name {
-			attr.IsProperty = true
-			attr.Writable = attr.Writable || accessor == "setter"
-			// The accessor is a class-level definition, and __init__ only sets it.
-			if attr.Instance {
-				attr.Instance, attr.Value = false, ""
-			}
-			return
+func (e *Extractor) applyPropertyAccessor(cls *model.Class, fd *ast.FunctionDef, accessor string, members *classMembers) {
+	members.sync(cls)
+	if i, ok := members.lastAttr[fd.Name]; ok {
+		attr := cls.Attributes[i]
+		attr.IsProperty = true
+		attr.Writable = attr.Writable || accessor == "setter"
+		// The accessor is a class-level definition, and __init__ only sets it.
+		if attr.Instance {
+			attr.Instance, attr.Value = false, ""
 		}
+		return
 	}
 	// A custom descriptor such as @hybrid_property stays where it is, as a method.
-	if slices.ContainsFunc(cls.Methods, func(m *model.Function) bool { return m.Name == fd.Name }) {
+	if _, ok := members.methodNames[fd.Name]; ok {
 		return
 	}
 	// The property is not in this body, as in @Base.x.setter. The method still
