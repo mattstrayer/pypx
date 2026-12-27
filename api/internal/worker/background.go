@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pypx/api/internal/cache"
@@ -17,9 +18,15 @@ import (
 
 // Config holds configuration for the background worker.
 type Config struct {
-	SimpleAPIURL      string
-	TopPackagesURL    string
-	IndexSyncEvery    time.Duration
+	SimpleAPIURL   string
+	TopPackagesURL string
+	IndexSyncEvery time.Duration
+	// RetryBackoff is the wait before the first retry of a failed sync step. It
+	// doubles on each further retry.
+	RetryBackoff time.Duration
+	// RetryAttempts is how many times a sync step runs in one round, the first
+	// run included.
+	RetryAttempts int
 }
 
 // Worker periodically syncs the PyPI Simple API index into the search index.
@@ -33,7 +40,8 @@ type Worker struct {
 }
 
 // New creates a new Worker. Zero-value Config fields are filled with defaults:
-// SimpleAPIURL defaults to "https://pypi.org/simple/", IndexSyncEvery defaults to 6h.
+// SimpleAPIURL defaults to "https://pypi.org/simple/", IndexSyncEvery defaults to 6h,
+// RetryBackoff to 30s and RetryAttempts to 5.
 func New(pypiClient *pypi.Client, c cache.Cacher, idx *search.Index, cfg Config) *Worker {
 	if cfg.SimpleAPIURL == "" {
 		cfg.SimpleAPIURL = "https://pypi.org/simple/"
@@ -43,6 +51,14 @@ func New(pypiClient *pypi.Client, c cache.Cacher, idx *search.Index, cfg Config)
 	}
 	if cfg.IndexSyncEvery == 0 {
 		cfg.IndexSyncEvery = 6 * time.Hour
+	}
+	// 30s is also how long the PyPI client's circuit breaker stays open, so the
+	// first retry after a burst of failed fetches finds it closed again.
+	if cfg.RetryBackoff == 0 {
+		cfg.RetryBackoff = 30 * time.Second
+	}
+	if cfg.RetryAttempts == 0 {
+		cfg.RetryAttempts = 5
 	}
 	return &Worker{
 		pypi:       pypiClient,
@@ -241,6 +257,7 @@ func (w *Worker) SyncTopSummaries(ctx context.Context, topN int) error {
 	var mu sync.Mutex
 	updates := make([]search.PackageEntry, 0, len(top))
 	var wg sync.WaitGroup
+	var failed atomic.Int32
 
 	for _, entry := range top {
 		entry := entry
@@ -255,6 +272,7 @@ func (w *Worker) SyncTopSummaries(ctx context.Context, topN int) error {
 
 			resp, err := w.pypi.FetchPackage(fetchCtx, entry.Name)
 			if err != nil {
+				failed.Add(1)
 				log.Printf("worker: summary fetch %q: %v", entry.Name, err)
 				return
 			}
@@ -268,6 +286,12 @@ func (w *Worker) SyncTopSummaries(ctx context.Context, topN int) error {
 		}()
 	}
 	wg.Wait()
+
+	// Every fetch failing means PyPI is unreachable, not that these packages have
+	// no summary. Report it so the caller retries instead of waiting out the interval.
+	if int(failed.Load()) == len(top) {
+		return fmt.Errorf("worker: all %d summary fetches failed", len(top))
+	}
 
 	if err := w.index.UpdateSummariesBatch(updates); err != nil {
 		return fmt.Errorf("worker: update summaries: %w", err)
@@ -285,29 +309,16 @@ func (w *Worker) SyncTopSummaries(ctx context.Context, topN int) error {
 	return nil
 }
 
-// Start launches an initial SyncIndex in a goroutine and then re-syncs on
-// every IndexSyncEvery tick. It returns immediately; use the context to stop.
-// Call Wait after cancelling the context to ensure all in-flight DB writes complete.
+// Start runs a sync round at once, then another every IndexSyncEvery, in a
+// single goroutine so rounds never overlap. It returns immediately; use the
+// context to stop. Call Wait after cancelling the context to ensure all
+// in-flight DB writes complete.
 func (w *Worker) Start(ctx context.Context) {
-	w.wg.Add(2)
-
+	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
-		if err := w.SyncIndex(ctx); err != nil {
-			log.Printf("worker: initial sync error: %v", err)
-		}
-		// Run downloads sync after name sync so the meta rows exist.
-		if err := w.SyncDownloads(ctx); err != nil {
-			log.Printf("worker: initial downloads sync error: %v", err)
-		}
-		// Backfill summaries for top packages so the popular endpoint has them.
-		if err := w.SyncTopSummaries(ctx, 50); err != nil {
-			log.Printf("worker: initial summary sync error: %v", err)
-		}
-	}()
+		w.runRound(ctx, "initial")
 
-	go func() {
-		defer w.wg.Done()
 		ticker := time.NewTicker(w.config.IndexSyncEvery)
 		defer ticker.Stop()
 		for {
@@ -315,18 +326,60 @@ func (w *Worker) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := w.SyncIndex(ctx); err != nil {
-					log.Printf("worker: periodic sync error: %v", err)
-				}
-				if err := w.SyncDownloads(ctx); err != nil {
-					log.Printf("worker: periodic downloads sync error: %v", err)
-				}
-				if err := w.SyncTopSummaries(ctx, 50); err != nil {
-					log.Printf("worker: periodic summary sync error: %v", err)
-				}
+				w.runRound(ctx, "periodic")
 			}
 		}
 	}()
+}
+
+// runRound syncs the index, then the downloads (their rows must exist first),
+// then the summaries of the top packages. A step that fails is retried so a
+// PyPI or top-packages hiccup does not leave search and the popular list empty
+// until the next round. A step that keeps failing is given up on so the others
+// still run.
+func (w *Worker) runRound(ctx context.Context, round string) {
+	steps := []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"index sync", w.SyncIndex},
+		{"downloads sync", w.SyncDownloads},
+		{"summary sync", func(ctx context.Context) error { return w.SyncTopSummaries(ctx, 50) }},
+	}
+	for _, step := range steps {
+		if !w.runStep(ctx, round, step.name, step.run) {
+			return
+		}
+	}
+}
+
+// runStep runs one sync step up to RetryAttempts times, waiting RetryBackoff,
+// then twice that, and so on between attempts. It returns false when ctx ended
+// first and true otherwise, including when every attempt failed.
+func (w *Worker) runStep(ctx context.Context, round, name string, run func(context.Context) error) bool {
+	delay := w.config.RetryBackoff
+	for attempt := 1; ; attempt++ {
+		err := run(ctx)
+		if err == nil {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if attempt >= w.config.RetryAttempts {
+			log.Printf("worker: %s %s failed after %d attempts, next round retries: %v", round, name, attempt, err)
+			return true
+		}
+		log.Printf("worker: %s %s error (attempt %d of %d), retrying in %s: %v", round, name, attempt, w.config.RetryAttempts, delay, err)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+		delay *= 2
+	}
 }
 
 // Wait blocks until all goroutines started by Start have returned.
