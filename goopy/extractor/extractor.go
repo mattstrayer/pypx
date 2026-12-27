@@ -835,13 +835,17 @@ func attachDocParams(params []*model.Parameter, docParams []*model.DocParam) {
 	if len(docParams) == 0 {
 		return
 	}
-	byName := make(map[string]*model.DocParam, len(docParams))
 	for _, dp := range docParams {
-		byName[dp.Name] = dp
-	}
-	for _, p := range params {
-		if dp, ok := byName[p.Name]; ok {
+		name := strings.ReplaceAll(dp.Name, `\`, "")
+		stars := len(name) - len(strings.TrimLeft(name, "*"))
+		name = strings.TrimLeft(name, "*")
+		for _, p := range params {
+			if p.Name != name || (stars == 1 && p.Kind != model.ParamVarPositional) ||
+				(stars >= 2 && p.Kind != model.ParamVarKeyword) {
+				continue
+			}
 			p.DocParam = dp
+			break
 		}
 	}
 }

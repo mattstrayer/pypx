@@ -47,8 +47,13 @@ func parsePlain(raw string) *model.Docstring {
 }
 
 func containsSphinxFields(raw string) bool {
-	return strings.Contains(raw, ":param ") || strings.Contains(raw, ":type ") ||
-		strings.Contains(raw, ":returns:") || strings.Contains(raw, ":rtype:")
+	for _, field := range []string{"param", "parameter", "arg", "argument", "key", "keyword", "kwarg", "type"} {
+		if strings.Contains(raw, ":"+field+" ") {
+			return true
+		}
+	}
+	return strings.Contains(raw, ":return:") || strings.Contains(raw, ":returns:") ||
+		strings.Contains(raw, ":rtype:") || strings.Contains(raw, ":raises") || strings.Contains(raw, ":raise")
 }
 
 func containsNumpySections(raw string) bool {
