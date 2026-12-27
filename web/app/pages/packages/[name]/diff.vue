@@ -161,12 +161,12 @@ useSeoMeta({
     <template v-else-if="diffData">
       <DiffSection
         title="Changelog"
-        :unavailable="diffData.ChangelogUnavailable"
-        :empty="!diffData.Changelog?.length"
+        :unavailable="diffData.changelog_unavailable"
+        :empty="!diffData.changelog?.length"
         empty-message="No changelog entries in this range."
       >
         <div
-          v-for="entry in diffData.Changelog ?? []"
+          v-for="entry in diffData.changelog ?? []"
           :key="entry.version || entry.published_at"
           class="border-b border-subtle px-4 py-3 last:border-b-0"
         >
@@ -184,18 +184,18 @@ useSeoMeta({
 
       <DiffSection
         title="Dependency Changes"
-        :unavailable="diffData.DepChangesUnavailable"
+        :unavailable="diffData.dep_changes_unavailable"
         :empty="
-          !diffData.DepChanges?.Added?.length &&
-          !diffData.DepChanges?.Removed?.length &&
-          !diffData.DepChanges?.Bumped?.length
+          !diffData.dep_changes?.added?.length &&
+          !diffData.dep_changes?.removed?.length &&
+          !diffData.dep_changes?.bumped?.length
         "
         empty-message="No dependency changes."
         class="mt-4"
       >
         <div class="divide-y divide-subtle font-mono text-xs">
           <div
-            v-for="dep in diffData.DepChanges?.Added ?? []"
+            v-for="dep in diffData.dep_changes?.added ?? []"
             :key="`added-${dep}`"
             class="flex items-center gap-2 px-4 py-2"
           >
@@ -204,7 +204,7 @@ useSeoMeta({
             <span class="text-muted">added</span>
           </div>
           <div
-            v-for="dep in diffData.DepChanges?.Removed ?? []"
+            v-for="dep in diffData.dep_changes?.removed ?? []"
             :key="`removed-${dep}`"
             class="flex items-center gap-2 px-4 py-2"
           >
@@ -213,69 +213,75 @@ useSeoMeta({
             <span class="text-muted">removed</span>
           </div>
           <div
-            v-for="bump in diffData.DepChanges?.Bumped ?? []"
-            :key="`bumped-${bump.Name}`"
+            v-for="bump in diffData.dep_changes?.bumped ?? []"
+            :key="`bumped-${bump.name}`"
             class="flex flex-wrap items-center gap-2 px-4 py-2"
           >
             <span class="text-amber-600 dark:text-amber-400">~</span>
-            <span class="text-primary">{{ bump.Name }}</span>
-            <span class="text-muted">{{ bump.FromConstraint || "any" }}</span>
+            <span class="text-primary">{{ bump.name }}</span>
+            <span class="text-muted">{{ bump.from_constraint || "any" }}</span>
             <span class="text-muted">→</span>
-            <span class="text-primary">{{ bump.ToConstraint || "any" }}</span>
+            <span class="text-primary">{{ bump.to_constraint || "any" }}</span>
           </div>
         </div>
       </DiffSection>
 
       <DiffSection
         title="API Changes"
-        :unavailable="diffData.APIChangesUnavailable"
+        :unavailable="diffData.api_changes_unavailable"
         :empty="
-          !diffData.APIChanges?.Added?.length &&
-          !diffData.APIChanges?.Removed?.length &&
-          !diffData.APIChanges?.Changed?.length
+          !diffData.api_changes?.added?.length &&
+          !diffData.api_changes?.removed?.length &&
+          !diffData.api_changes?.changed?.length
         "
         empty-message="No API changes detected."
         class="mt-4"
       >
         <div class="divide-y divide-subtle font-mono text-xs">
           <div
-            v-for="sym in diffData.APIChanges?.Added ?? []"
+            v-for="sym in diffData.api_changes?.added ?? []"
             :key="`a-${sym}`"
             class="flex items-center gap-2 px-4 py-2"
           >
             <span class="text-green-600 dark:text-green-400">+</span>
             <span class="text-primary">{{ sym }}</span>
           </div>
-          <div v-if="(diffData.APIChanges?.AddedTruncated ?? 0) > 0" class="px-4 py-2 text-muted">
-            … and {{ diffData.APIChanges!.AddedTruncated }} more added
+          <div v-if="(diffData.api_changes?.added_truncated ?? 0) > 0" class="px-4 py-2 text-muted">
+            … and {{ diffData.api_changes!.added_truncated }} more added
           </div>
           <div
-            v-for="sym in diffData.APIChanges?.Removed ?? []"
+            v-for="sym in diffData.api_changes?.removed ?? []"
             :key="`r-${sym}`"
             class="flex items-center gap-2 px-4 py-2"
           >
             <span class="text-red-600 dark:text-red-400">−</span>
             <span class="text-primary">{{ sym }}</span>
           </div>
-          <div v-if="(diffData.APIChanges?.RemovedTruncated ?? 0) > 0" class="px-4 py-2 text-muted">
-            … and {{ diffData.APIChanges!.RemovedTruncated }} more removed
+          <div
+            v-if="(diffData.api_changes?.removed_truncated ?? 0) > 0"
+            class="px-4 py-2 text-muted"
+          >
+            … and {{ diffData.api_changes!.removed_truncated }} more removed
           </div>
           <div
-            v-for="change in diffData.APIChanges?.Changed ?? []"
-            :key="`c-${change.Path}`"
+            v-for="change in diffData.api_changes?.changed ?? []"
+            :key="`c-${change.path}`"
             class="px-4 py-2"
           >
             <div class="flex items-center gap-2">
               <span class="text-amber-600 dark:text-amber-400">~</span>
-              <span class="font-semibold text-primary">{{ change.Path }}</span>
+              <span class="font-semibold text-primary">{{ change.path }}</span>
             </div>
             <div class="mt-1 ml-4 text-muted">
-              <div>was: <span class="text-primary">{{ change.FromSig }}</span></div>
-              <div>now: <span class="text-primary">{{ change.ToSig }}</span></div>
+              <div>was: <span class="text-primary">{{ change.from_sig }}</span></div>
+              <div>now: <span class="text-primary">{{ change.to_sig }}</span></div>
             </div>
           </div>
-          <div v-if="(diffData.APIChanges?.ChangedTruncated ?? 0) > 0" class="px-4 py-2 text-muted">
-            … and {{ diffData.APIChanges!.ChangedTruncated }} more changed
+          <div
+            v-if="(diffData.api_changes?.changed_truncated ?? 0) > 0"
+            class="px-4 py-2 text-muted"
+          >
+            … and {{ diffData.api_changes!.changed_truncated }} more changed
           </div>
         </div>
       </DiffSection>

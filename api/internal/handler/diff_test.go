@@ -385,9 +385,9 @@ func TestDiffHandler_GetJSON_HappyPath(t *testing.T) {
 	}
 
 	var body struct {
-		Package string `json:"Package"`
-		From    string `json:"From"`
-		To      string `json:"To"`
+		Package string `json:"package"`
+		From    string `json:"from"`
+		To      string `json:"to"`
 	}
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
 		t.Fatalf("decode error: %v", err)

@@ -1,7 +1,8 @@
 // gentypes generates TypeScript interface definitions from Go response structs,
 // and (optionally) the OpenAPI 3.1 description of the HTTP surface.
-// Usage: go run ./cmd/gentypes -out ../web/app/types/api.gen.ts \
-//	-openapi internal/handler/openapi.gen.json
+//
+//	Usage: go run ./cmd/gentypes -out ../web/app/types/api.gen.ts \
+//		-openapi internal/handler/openapi.gen.json
 package main
 
 import (
@@ -21,7 +22,6 @@ import (
 	"github.com/pypx/api/internal/pypi"
 	"github.com/pypx/api/internal/search"
 	"github.com/pypx/api/internal/stats"
-	"github.com/pypx/api/internal/textfmt"
 )
 
 // contract is the ordered list of types to emit. Order matches api.ts.
@@ -61,16 +61,14 @@ var contract = []any{
 	handler.DocModule{},
 	handler.DocsResponse{},
 	handler.DocsStatusResponse{},
-	// Compare/diff JSON routes marshal the textfmt input structs directly
-	// (handler.CompareHandler.GetJSON, handler.DiffHandler.GetJSON).
-	textfmt.CompareInput{},
-	textfmt.SkippedPackage{},
-	textfmt.ComparePackageInput{},
-	textfmt.DiffInput{},
-	textfmt.DepDiff{},
-	textfmt.DepBump{},
-	textfmt.APIDiff{},
-	textfmt.APIChange{},
+	handler.CompareInput{},
+	handler.SkippedPackage{},
+	handler.ComparePackageInput{},
+	handler.DiffInput{},
+	handler.DepDiff{},
+	handler.DepBump{},
+	handler.APIDiff{},
+	handler.APIChange{},
 }
 
 // fieldTypeOverrides allows specific struct fields to use a hand-crafted TS

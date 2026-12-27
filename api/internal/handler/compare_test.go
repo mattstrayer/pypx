@@ -219,8 +219,8 @@ func TestCompareHandler_GetJSON_HappyPath(t *testing.T) {
 
 	var body struct {
 		Packages []struct {
-			Name string `json:"Name"`
-		} `json:"Packages"`
+			Name string `json:"name"`
+		} `json:"packages"`
 	}
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
 		t.Fatalf("decode error: %v", err)

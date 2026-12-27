@@ -17,8 +17,8 @@ import (
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/enrichment"
 	"github.com/pypx/api/internal/markdown"
-	"github.com/pypx/api/internal/rst"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/rst"
 	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/search"
 	"github.com/pypx/api/internal/textfmt"
@@ -43,28 +43,28 @@ type FileInfo struct {
 
 // PackageResponse is the flattened package metadata returned by the API.
 type PackageResponse struct {
-	Name           string                       `json:"name"`
-	Version        string                       `json:"version"`
-	Summary        string                       `json:"summary"`
-	Description    string                       `json:"description"`
-	DescType       string                       `json:"description_content_type"`
-	DescriptionHTML string                      `json:"description_html"`
-	License        string                       `json:"license"`
-	Author         string                       `json:"author"`
-	AuthorEmail    string                       `json:"author_email"`
-	HomePage       string                       `json:"home_page"`
-	RequiresPython string                       `json:"requires_python"`
-	RequiresDist   []string                     `json:"requires_dist"`
-	ProjectURLs    map[string]string            `json:"project_urls"`
-	Classifiers    []string                     `json:"classifiers"`
-	LatestFiles    []FileInfo                   `json:"latest_files"`
-	InstallSize    int64                        `json:"install_size"`
-	ModuleFormat   string                       `json:"module_format"`
-	PythonVersions  enrichment.PythonVersionInfo `json:"python_versions"`
-	Dependencies    enrichment.DependencyTree    `json:"dependencies"`
-	PlatformCoverage enrichment.PlatformCoverage `json:"platform_coverage"`
-	ReleaseCadence   enrichment.ReleaseCadence   `json:"release_cadence"`
-	Maintainers      []enrichment.Maintainer     `json:"maintainers"`
+	Name             string                       `json:"name"`
+	Version          string                       `json:"version"`
+	Summary          string                       `json:"summary"`
+	Description      string                       `json:"description"`
+	DescType         string                       `json:"description_content_type"`
+	DescriptionHTML  string                       `json:"description_html"`
+	License          string                       `json:"license"`
+	Author           string                       `json:"author"`
+	AuthorEmail      string                       `json:"author_email"`
+	HomePage         string                       `json:"home_page"`
+	RequiresPython   string                       `json:"requires_python"`
+	RequiresDist     []string                     `json:"requires_dist"`
+	ProjectURLs      map[string]string            `json:"project_urls"`
+	Classifiers      []string                     `json:"classifiers"`
+	LatestFiles      []FileInfo                   `json:"latest_files"`
+	InstallSize      int64                        `json:"install_size"`
+	ModuleFormat     string                       `json:"module_format"`
+	PythonVersions   enrichment.PythonVersionInfo `json:"python_versions"`
+	Dependencies     enrichment.DependencyTree    `json:"dependencies"`
+	PlatformCoverage enrichment.PlatformCoverage  `json:"platform_coverage"`
+	ReleaseCadence   enrichment.ReleaseCadence    `json:"release_cadence"`
+	Maintainers      []enrichment.Maintainer      `json:"maintainers"`
 	DocURL           string                       `json:"doc_url"`
 }
 
@@ -205,6 +205,10 @@ func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if data, fresh, err := h.cache.Get(cacheKey, packageTTL); err == nil && data != nil {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.Header().Set("Content-Type", "application/json")
+		var pkg PackageResponse
+		if json.Unmarshal(data, &pkg) == nil {
+			data, _ = json.Marshal(normalizePackageResponse(pkg))
+		}
 		w.Write(data) //nolint:errcheck
 
 		if !fresh {
@@ -500,21 +504,21 @@ func buildPackageMetadata(r *pypi.PyPIResponse) PackageResponse {
 		})
 	}
 
-	return PackageResponse{
-		Name:            info.Name,
-		Version:         info.Version,
-		Summary:         info.Summary,
-		Description:     info.Description,
-		DescType:        info.DescriptionType,
-		License:         normalizeLicense(info),
-		Author:         info.Author,
-		AuthorEmail:    info.AuthorEmail,
-		HomePage:       info.HomePage,
-		RequiresPython: info.RequiresPython,
-		RequiresDist:   info.RequiresDist,
-		ProjectURLs:    info.ProjectURLs,
-		Classifiers:    info.Classifiers,
-		LatestFiles:    files,
+	result := PackageResponse{
+		Name:             info.Name,
+		Version:          info.Version,
+		Summary:          info.Summary,
+		Description:      info.Description,
+		DescType:         info.DescriptionType,
+		License:          normalizeLicense(info),
+		Author:           info.Author,
+		AuthorEmail:      info.AuthorEmail,
+		HomePage:         info.HomePage,
+		RequiresPython:   info.RequiresPython,
+		RequiresDist:     info.RequiresDist,
+		ProjectURLs:      info.ProjectURLs,
+		Classifiers:      info.Classifiers,
+		LatestFiles:      files,
 		InstallSize:      enrichment.ExtractInstallSize(r.URLs),
 		ModuleFormat:     enrichment.ExtractModuleFormat(r.URLs),
 		PythonVersions:   enrichment.ExtractPythonVersions(info.RequiresPython),
@@ -524,6 +528,26 @@ func buildPackageMetadata(r *pypi.PyPIResponse) PackageResponse {
 		Maintainers:      enrichment.ParseMaintainers(info),
 		DocURL:           enrichment.ExtractDocURL(info.ProjectURLs),
 	}
+	return normalizePackageResponse(result)
+}
+
+func normalizePackageResponse(p PackageResponse) PackageResponse {
+	p.RequiresDist = nonNil(p.RequiresDist)
+	p.Classifiers = nonNil(p.Classifiers)
+	p.LatestFiles = nonNil(p.LatestFiles)
+	p.Maintainers = nonNil(p.Maintainers)
+	p.ReleaseCadence.QuarterlyCounts = nonNil(p.ReleaseCadence.QuarterlyCounts)
+	p.Dependencies.Required = nonNil(p.Dependencies.Required)
+	if p.Dependencies.Extras == nil {
+		p.Dependencies.Extras = map[string][]enrichment.Dependency{}
+	}
+	for k, v := range p.Dependencies.Extras {
+		p.Dependencies.Extras[k] = nonNil(v)
+	}
+	if p.ProjectURLs == nil {
+		p.ProjectURLs = map[string]string{}
+	}
+	return p
 }
 
 // packageInputFrom converts a PackageResponse (the JSON shape) into the

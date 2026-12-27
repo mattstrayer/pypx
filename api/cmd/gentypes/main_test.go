@@ -57,16 +57,15 @@ func TestGenerateGolden(t *testing.T) {
 	// CombinedStats.date_range is *DateRange — should be optional + nullable.
 	assertContains(t, out, "  date_range?: DateRange | null;")
 
-	// Compare/diff contract — textfmt structs have no json tags, so fields
-	// must render with Go's PascalCase names (matching encoding/json output).
+	// Compare and diff expose snake-case response DTOs.
 	assertContains(t, out, "export interface CompareInput {")
-	assertContains(t, out, "  Skipped: SkippedPackage[];")
-	assertContains(t, out, "  Packages: ComparePackageInput[];")
-	assertContains(t, out, "  InstallSize: number;")
+	assertContains(t, out, "  skipped: SkippedPackage[];")
+	assertContains(t, out, "  packages: ComparePackageInput[];")
+	assertContains(t, out, "  install_size: number;")
 	assertContains(t, out, "export interface DiffInput {")
-	assertContains(t, out, "  Changelog: Entry[];")
-	assertContains(t, out, "  DepChanges: DepDiff;")
-	assertContains(t, out, "  Changed: APIChange[];")
+	assertContains(t, out, "  changelog: Entry[];")
+	assertContains(t, out, "  dep_changes: DepDiff;")
+	assertContains(t, out, "  changed: APIChange[];")
 	assertNotContains(t, out, "  name: string; Reason")
 }
 

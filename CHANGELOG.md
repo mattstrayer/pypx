@@ -6,4 +6,6 @@ Per-release notes are generated automatically from [Conventional Commits](https:
 
 ## [Unreleased]
 
+- Breaking API change: compare and package diff JSON fields now use snake_case instead of PascalCase.
+
 Open-source readiness pass — community files, security workflows, and repository polish. See the [Releases page](https://github.com/mattstrayer/pypx/releases) for prior versions.

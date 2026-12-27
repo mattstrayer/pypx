@@ -20,7 +20,8 @@ var angleEmailRe = regexp.MustCompile(`^(.*?)\s*<([^>]+)>\s*$`)
 // fields name who looks after a package now and the author fields often name
 // whoever started it. A person listed in both appears once.
 func ParseMaintainers(info pypi.PackageInfo) []Maintainer {
-	var out []Maintainer
+	// An empty list, not nil: the API sends it as [] and the page reads it with .slice.
+	out := []Maintainer{}
 	for _, p := range append(
 		parsePeople(info.MaintainerEmail, info.Maintainer),
 		parsePeople(info.AuthorEmail, info.Author)...,

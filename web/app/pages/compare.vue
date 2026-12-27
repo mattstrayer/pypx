@@ -79,11 +79,11 @@ const loading = computed(
 );
 
 // Column order: successful packages first, then skipped
-const packages = computed(() => compareData.value?.Packages ?? []);
-const skipped = computed(() => compareData.value?.Skipped ?? []);
+const packages = computed(() => compareData.value?.packages ?? []);
+const skipped = computed(() => compareData.value?.skipped ?? []);
 
 const pkgTitle = computed(() => {
-  const names = packages.value.map((p) => p.Name);
+  const names = packages.value.map((p) => p.name);
   if (!names.length) return "Compare packages";
   return `Compare ${names.join(" vs ")}`;
 });
@@ -155,8 +155,8 @@ useSeoMeta({
       class="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm dark:border-amber-900 dark:bg-amber-950/30"
     >
       <span class="font-medium text-amber-800 dark:text-amber-300">Could not load:</span>
-      <span v-for="s in skipped" :key="s.Name" class="ml-2 text-amber-700 dark:text-amber-400">
-        {{ s.Name }} ({{ s.Reason }})
+      <span v-for="s in skipped" :key="s.name" class="ml-2 text-amber-700 dark:text-amber-400">
+        {{ s.name }} ({{ s.reason }})
       </span>
     </div>
 

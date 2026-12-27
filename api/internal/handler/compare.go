@@ -133,7 +133,7 @@ func (h *CompareHandler) GetJSON(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.Header().Set("Content-Type", "application/json")
-	if err := jsonEncode(w, in); err != nil {
+	if err := jsonEncode(w, compareResponse(in)); err != nil {
 		// Header already sent; nothing useful to do here.
 		_ = err
 	}
