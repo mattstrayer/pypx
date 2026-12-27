@@ -12,6 +12,7 @@ const {
   error: searchError,
   retry: retrySearch,
   onKeydown,
+  submit,
   navigateToResult,
   close,
 } = useSearchTypeahead();
@@ -20,14 +21,6 @@ const searchWrapper = ref<HTMLElement | null>(null);
 // Close dropdown when clicking outside the search wrapper
 function onClickOutside(e: MouseEvent) {
   if (searchWrapper.value && !searchWrapper.value.contains(e.target as Node)) {
-    close();
-  }
-}
-
-function onSubmit() {
-  const target = results.value[selectedIndex.value] ?? results.value[0];
-  if (target) {
-    navigateToResult(target);
     close();
   }
 }
@@ -57,7 +50,7 @@ onUnmounted(() => {
       </NuxtLink>
 
       <div v-if="!hideSearch" ref="searchWrapper" class="relative flex-1 max-w-md">
-        <form @submit.prevent="onSubmit">
+        <form @submit.prevent="submit">
           <div class="relative">
             <svg
               class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted"

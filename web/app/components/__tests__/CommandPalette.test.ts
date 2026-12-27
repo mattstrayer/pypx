@@ -3,8 +3,7 @@ import { mountSuspended, mockNuxtImport } from "@nuxt/test-utils/runtime";
 import { nextTick } from "vue";
 import CommandPalette from "../CommandPalette.vue";
 
-// Stub the search API. The palette never types in these tests, but mounting
-// wires up useSearchTypeahead → useApi.
+// Stub the search API that useSearchTypeahead reaches through useApi.
 const mockSearchPackages = vi.fn().mockResolvedValue([]);
 mockNuxtImport("useApi", () => () => ({ searchPackages: mockSearchPackages }));
 
@@ -68,5 +67,29 @@ describe("CommandPalette", () => {
 
     expect(findDialog()).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  // Source: PYPX-49 — Enter in the palette did nothing after typing a name.
+  it("opens the exact match for the typed name on Enter and closes the palette", async () => {
+    mockSearchPackages.mockResolvedValue([
+      { name: "requests-toolbelt", summary: "", downloads: 10 },
+      { name: "requests", summary: "", downloads: 100 },
+    ]);
+    const pushSpy = vi.spyOn(useRouter(), "push").mockResolvedValue(undefined);
+    await mountPalette();
+    await openPalette();
+
+    const input = findDialog()!.querySelector("input") as HTMLInputElement;
+    input.value = "Requests";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(pushSpy).toHaveBeenCalledExactlyOnceWith("/packages/requests");
+    });
+    await vi.waitFor(() => {
+      expect(findDialog()).toBeNull();
+    });
+    pushSpy.mockRestore();
   });
 });
