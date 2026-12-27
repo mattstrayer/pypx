@@ -600,6 +600,9 @@ func TestForbiddenWithoutRateLimitIsStillEmpty(t *testing.T) {
 	if info, err := c.FetchRepoInfo(context.Background(), "o", "r"); err != nil || info != nil {
 		t.Errorf("repo info = %v, %v, want nil and no error", info, err)
 	}
+	if content, name, err := c.FetchRawFile(context.Background(), "o", "r", []string{"CHANGELOG.md"}); err != nil || content != "" || name != "" {
+		t.Errorf("raw file = %q, %q, %v, want nothing and no error", content, name, err)
+	}
 }
 
 func TestFetchTags_ServerErrorIsAnError(t *testing.T) {

@@ -393,7 +393,8 @@ func (c *Client) FetchRawFile(ctx context.Context, owner, repo string, candidate
 		return "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
+		// A missing or inaccessible repository has no changelog file to find.
 		return "", "", nil
 	}
 	if resp.StatusCode != http.StatusOK {

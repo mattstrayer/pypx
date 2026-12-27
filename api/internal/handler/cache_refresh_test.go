@@ -513,6 +513,63 @@ func TestChangelogGet_GitHubRateLimitIsNotCached(t *testing.T) {
 	}
 }
 
+// A releases request that fails for a passing reason leaves the changelog file
+// to win. That answer is served but not stored, so the releases are found on the
+// next visit instead of the file's entries sticking for a week.
+func TestChangelogGet_FileWinningOverFailedReleasesIsNotCached(t *testing.T) {
+	var releasesDown atomic.Bool
+	releasesDown.Store(true)
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/owner/repo/releases":
+			if releasesDown.Load() {
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+				return
+			}
+			fmt.Fprint(w, releasesJSON)
+		case "/repos/owner/repo/contents":
+			fmt.Fprint(w, `[{"name":"CHANGELOG.md","type":"file"}]`)
+		case "/repos/owner/repo/contents/CHANGELOG.md":
+			fmt.Fprint(w, "## [1.0.0] - 2024-01-01\nFixed stuff.\n\n## [0.9.0] - 2023-12-01\nBeta.\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, pypiResponse("https://github.com/owner/repo"))
+	}))
+	defer pypiSrv.Close()
+
+	c := handler.NewTTLCache()
+	r := changelogRouter(ghSrv.URL, pypiSrv.URL, c)
+	source := func(rec *httptest.ResponseRecorder) string {
+		var body struct {
+			Source string `json:"source"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Source
+	}
+
+	rec := serve(r, "/api/packages/testpkg/changelog")
+	if got := source(rec); got != "github_changelog_file" {
+		t.Fatalf("while releases fail: source = %q, want github_changelog_file", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=60" {
+		t.Errorf("while releases fail: Cache-Control = %q, want public, max-age=60", got)
+	}
+	if c.Wrote("changelog:testpkg") {
+		t.Fatal("the file-only changelog was stored while releases were failing")
+	}
+
+	releasesDown.Store(false)
+	if got := source(serve(r, "/api/packages/testpkg/changelog")); got != "github_releases" {
+		t.Errorf("after releases recover: source = %q, want github_releases", got)
+	}
+}
+
 // A visitor who closes the tab while GitHub is being asked used to leave an
 // empty changelog stored for a week. The build now outlives the request.
 func TestChangelogGet_CancelledRequestDoesNotLeaveAnEmptyChangelog(t *testing.T) {
