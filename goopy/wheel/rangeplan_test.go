@@ -313,6 +313,28 @@ func TestPlanRanges_LeavesOutBinariesBetweenSources(t *testing.T) {
 	}
 }
 
+// extractPyFiles reads only the first top_level.txt of a wheel, so the plan does
+// not fetch the others: a wheel can hold one per metadata directory.
+func TestPlanRanges_ReadsOnlyTheFirstTopLevelTxt(t *testing.T) {
+	data := buildOrderedWheel(t, nil, []wheelPart{
+		{name: "pkg/__init__.py", body: "x = 1\n"},
+		{name: "a-1.0.dist-info/top_level.txt", body: "pkg\n"},
+		{name: "b-1.0.dist-info/top_level.txt", body: "other\n"},
+		{name: "c-1.0.dist-info/top_level.txt", body: "more\n"},
+	})
+	r := openArchive(t, data)
+	plan, err := planRanges(bytes.NewReader(data), int64(len(data)), int64(len(data)), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range r.File {
+		wantPlanned := f.Name != "b-1.0.dist-info/top_level.txt" && f.Name != "c-1.0.dist-info/top_level.txt"
+		if planned := plan.starts[i] >= 0; planned != wantPlanned {
+			t.Errorf("%s planned = %v, want %v", f.Name, planned, wantPlanned)
+		}
+	}
+}
+
 func TestPlanRanges_RefusesWhatCannotFit(t *testing.T) {
 	data := buildOrderedWheel(t, nil, []wheelPart{
 		{name: "pkg/a.py", body: randomText(1, 300*1024)},
