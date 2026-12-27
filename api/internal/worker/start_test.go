@@ -156,8 +156,8 @@ func stop(t *testing.T, w *Worker, cancel context.CancelFunc) {
 }
 
 // A single failed answer from PyPI at boot must not leave search empty until the
-// next IndexSyncEvery round (audit finding tests-worker-untested: with a 6h
-// interval, 503 then success left search empty for 6h).
+// next IndexSyncEvery round: with the 6h default, one 503 then success used to
+// leave search empty for 6h.
 func TestStart_RetriesAFailedBootSync(t *testing.T) {
 	r := newRig(t, Config{IndexSyncEvery: time.Hour, RetryBackoff: time.Millisecond}, func(path string, n int, w http.ResponseWriter) {
 		if path == "/simple/" && n == 1 {

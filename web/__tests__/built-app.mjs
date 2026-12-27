@@ -115,10 +115,10 @@ describe('server-rendered pages', () => {
     assert.match(body, /six/)
   })
 
-  // A trailing slash on the package route currently renders a blank 200 page ([name].vue
-  // reads the route path as a child route). The fix is PYPX-49; it must either redirect to
-  // the canonical path or render the package, and drops `todo` when it lands.
-  it('answers a trailing slash with the package or a redirect to it', { todo: 'PYPX-49 fixes the blank page' }, async () => {
+  // A trailing slash on the package route renders a blank 200 page today ([name].vue reads
+  // the route path as a child route). The fix must either redirect to the canonical path or
+  // render the package; remove `todo` when it lands so the case gates.
+  it('answers a trailing slash with the package or a redirect to it', { todo: 'the trailing-slash route renders a blank page' }, async () => {
     const { response, body } = await get('/packages/six/')
     const redirected = response.status >= 300 && response.status < 400
     if (redirected) {
