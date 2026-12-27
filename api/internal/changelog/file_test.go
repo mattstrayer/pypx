@@ -2,6 +2,7 @@ package changelog_test
 
 import (
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -23,5 +24,37 @@ func TestReadFile_Limit(t *testing.T) {
 	_, err = changelog.ReadFile(strings.NewReader(atLimit + "a"))
 	if !errors.Is(err, changelog.ErrFileTooLarge) {
 		t.Errorf("file one byte over the limit: err = %v, want ErrFileTooLarge", err)
+	}
+}
+
+// countingReader serves n bytes of "a" and records how many were read.
+type countingReader struct {
+	left int
+	read int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), c.left)
+	for i := range n {
+		p[i] = 'a'
+	}
+	c.left -= n
+	c.read += n
+	return n, nil
+}
+
+// A 100 MB file must cost the reader no more than the limit, not the whole
+// file: the limit exists to bound memory, not only to report overflow.
+func TestReadFile_StopsReadingAtTheLimit(t *testing.T) {
+	r := &countingReader{left: 100 << 20}
+	_, err := changelog.ReadFile(r)
+	if !errors.Is(err, changelog.ErrFileTooLarge) {
+		t.Fatalf("err = %v, want ErrFileTooLarge", err)
+	}
+	if r.read > changelog.MaxFileBytes+1 {
+		t.Errorf("read %d bytes of a 100 MB file, want at most %d", r.read, changelog.MaxFileBytes+1)
 	}
 }
