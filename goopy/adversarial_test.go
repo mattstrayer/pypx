@@ -33,20 +33,26 @@ func runBounded(t *testing.T, src string, maxDuration time.Duration, maxAllocPer
 	t.Helper()
 	old := debug.SetMaxStack(adversarialStack)
 	defer debug.SetMaxStack(old)
+	bounded(t, len(src), maxDuration, maxAllocPerByte, func() { ExtractModule("m", []byte(src)) })
+}
 
+// bounded runs f and checks that it took no longer, and allocated no more, than an
+// input of the given size is allowed.
+func bounded(t *testing.T, size int, maxDuration time.Duration, maxAllocPerByte int, f func()) {
+	t.Helper()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	start := time.Now()
-	ExtractModule("m", []byte(src))
+	f()
 	elapsed := time.Since(start)
 	runtime.ReadMemStats(&after)
 
 	if elapsed > maxDuration {
-		t.Errorf("took %v for %d bytes, want at most %v", elapsed, len(src), maxDuration)
+		t.Errorf("took %v for %d bytes, want at most %v", elapsed, size, maxDuration)
 	}
 	allocated := int(after.TotalAlloc - before.TotalAlloc)
-	if limit := maxAllocPerByte*len(src) + 8<<20; allocated > limit {
-		t.Errorf("allocated %d bytes for %d bytes of source, want at most %d", allocated, len(src), limit)
+	if limit := maxAllocPerByte*size + 8<<20; allocated > limit {
+		t.Errorf("allocated %d bytes for %d bytes of input, want at most %d", allocated, size, limit)
 	}
 }
 
@@ -230,5 +236,125 @@ func TestResolverStopsWhenContextEnds(t *testing.T) {
 	cancel()
 	if _, err := extractPackage(ctx, "pkg", files, []string{"pkg"}, func(*model.Module) {}); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+// quadraticSources are shapes that cost time in proportion to the square of a count
+// in the file: each accessor looked its attribute up by a scan of the class, and each
+// constructor parameter looked its docstring entry up by a scan of the docstring.
+// Sixty thousand accessors took 79 s.
+func quadraticSources(n int) map[string]string {
+	var accessors, args, params, fields strings.Builder
+	accessors.WriteString("class C:\n")
+	args.WriteString("class C:\n    \"\"\"Doc.\n\n    Args:\n")
+	params.WriteString("    def __init__(self")
+	fields.WriteString("from dataclasses import dataclass\n@dataclass\nclass D:\n    \"\"\"Doc.\n\n    Args:\n")
+	var body strings.Builder
+	for i := range n {
+		fmt.Fprintf(&accessors, "    @a%d.setter\n    def b%d(self, v): pass\n", i, i)
+		fmt.Fprintf(&args, "        a%d: doc\n", i)
+		fmt.Fprintf(&params, ", a%d", i)
+		fmt.Fprintf(&fields, "        a%d: doc\n", i)
+		fmt.Fprintf(&body, "    a%d: int = 0\n", i)
+	}
+	args.WriteString("    \"\"\"\n" + params.String() + "): pass\n")
+	fields.WriteString("    \"\"\"\n" + body.String())
+	return map[string]string{
+		"accessors":          accessors.String(),
+		"constructor params": args.String(),
+		"dataclass fields":   fields.String(),
+	}
+}
+
+func TestHostileCountsStayLinear(t *testing.T) {
+	for name, src := range quadraticSources(30_000) {
+		t.Run(name, func(t *testing.T) { runBounded(t, src, 6*time.Second, 400) })
+	}
+}
+
+// Thirty thousand top-level packages were each matched against every file, twice.
+func TestManyTopLevelPackagesAreCollectedInOnePass(t *testing.T) {
+	const n = 30_000
+	files := make(map[string][]byte, n)
+	names := make([]string, 0, n)
+	for i := range n {
+		files[fmt.Sprintf("p%d/__init__.py", i)] = []byte("x = 1\n")
+		names = append(names, fmt.Sprintf("p%d", i))
+	}
+	start := time.Now()
+	pkg := ExtractPackage(context.Background(), "p", files, names)
+	if elapsed := time.Since(start); elapsed > 6*time.Second {
+		t.Errorf("took %v for %d packages, want at most 6s", elapsed, n)
+	}
+	if len(pkg.Modules) != n {
+		t.Errorf("extracted %d modules, want %d", len(pkg.Modules), n)
+	}
+}
+
+// Memory follows nodes, not bytes: a megabyte of "1," held seventy times its size, and
+// the parser kept every node. The parser stops at its budget, and what it parsed
+// before stays.
+func TestParseStopsAtTheNodeBudget(t *testing.T) {
+	src := "def first(): pass\n" + strings.Repeat("a\n", 600_000)
+	var mod *model.Module
+	var errs []error
+	// A statement of one name is two nodes, so 600,000 lines pass 1,000,000.
+	bounded(t, len(src), 10*time.Second, 200, func() { mod, errs = ExtractModule("m", []byte(src)) })
+	if len(errs) == 0 || !strings.Contains(errs[0].Error(), "file too complex") {
+		t.Errorf("errors = %v, want file too complex first", errs)
+	}
+	if len(mod.Functions) != 1 || mod.Functions[0].Name != "first" {
+		t.Errorf("functions = %v, want first, which comes before the budget ends", mod.Functions)
+	}
+}
+
+// A data table does not cost a node per number: past 20,000 elements the rest of the
+// list stays as source text, and the value reads as it was written.
+func TestDenseLiteralKeepsItsText(t *testing.T) {
+	const n = 300_000
+	list := "[" + strings.TrimSuffix(strings.Repeat("1, ", n), ", ") + "]"
+	src := "x = " + list + "\ny = 1\n"
+	var mod *model.Module
+	var errs []error
+	// Modelled, each element would hold about 70 bytes: 60 MiB for this list.
+	bounded(t, len(src), 5*time.Second, 20, func() { mod, errs = ExtractModule("m", []byte(src)) })
+	if len(errs) != 0 {
+		t.Fatalf("errors = %v", errs)
+	}
+	if len(mod.Attributes) != 2 || mod.Attributes[0].Value != list {
+		t.Errorf("x holds %d bytes, want the %d bytes of the list as written, and y after it", len(mod.Attributes[0].Value), len(list))
+	}
+}
+
+// A list too long to model leaves __all__ unreadable, so it is dynamic: nothing is
+// filtered out by a name list that was cut short.
+func TestDenseAllIsDynamic(t *testing.T) {
+	names := make([]string, 30_000)
+	for i := range names {
+		names[i] = fmt.Sprintf("'n%d'", i)
+	}
+	mod, _ := ExtractModule("m", []byte("__all__ = ["+strings.Join(names, ", ")+"]\n"))
+	if mod.Exports == nil || !mod.Exports.Dynamic {
+		t.Errorf("Exports = %+v, want dynamic", mod.Exports)
+	}
+}
+
+func TestParseStopsWhenContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	src := strings.Repeat("a\n", 500_000)
+	var mod *model.Module
+	var errs []error
+	start := time.Now()
+	mod, errs = ExtractModuleContext(ctx, "m", []byte(src))
+	took := time.Since(start)
+	if len(errs) == 0 {
+		t.Errorf("no errors, want the reason the parse ended")
+	}
+	if mod != nil && len(mod.Functions)+len(mod.Classes)+len(mod.Attributes) != 0 {
+		t.Errorf("module has members, want none from a parse that did not start")
+	}
+	if took > 2*time.Second {
+		t.Errorf("took %v, want the parse to stop at once", took)
 	}
 }

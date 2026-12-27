@@ -35,6 +35,8 @@ func TestTypeNodesKeepTheirOwnText(t *testing.T) {
 		{"tuple[*Ts]", "generic tuple[*Ts]\n unpack *Ts\n  name Ts\n"},
 		{"Annotated[int, (1, 2)]", "generic Annotated[int, (1, 2)]\n name int\n tuple (1, 2)\n  literal 1\n  literal 2\n"},
 		{"(int | str) | None", "union int | str | None\n name int\n name str\n none None\n"},
+		{"List[a := b]", "generic List[(a := b)]\n name (a := b)\n"},
+		{"List[lambda: int]", "generic List[lambda: int]\n name lambda: int\n"},
 		{"Callable[..., (int)]", "callable Callable[..., int]\n name int\n"},
 		{"Optional[Dict[str, Callable[[int], List[(a | b)]]]]", "optional Optional[Dict[str, Callable[[int], List[a | b]]]]\n generic Dict[str, Callable[[int], List[a | b]]]\n  name str\n  callable Callable[[int], List[a | b]]\n   name int\n   generic List[a | b]\n    union a | b\n     name a\n     name b\n"},
 	} {

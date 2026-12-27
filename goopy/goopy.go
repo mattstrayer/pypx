@@ -22,7 +22,7 @@ import (
 // that alters extraction output, so cached results are regenerated.
 // TestExtractionOutputMatchesExtractorVersion fails until you do, and tells you
 // the digest to record.
-const ExtractorVersion = 5
+const ExtractorVersion = 6
 
 // parallelThreshold is the minimum number of files needed to use goroutine
 // parallelism. Below this threshold, serial extraction avoids goroutine overhead.
