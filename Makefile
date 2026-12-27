@@ -4,7 +4,7 @@
 WEB_TOOL := "$(CURDIR)/scripts/web-tool.sh"
 PNPM ?= $(WEB_TOOL) pnpm
 
-.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-goopy bench-goopy lint typecheck gentypes fmt web-tools
+.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-uptime test-release test-goopy bench-goopy lint typecheck gentypes fmt web-tools
 
 help: ## List available targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
@@ -34,6 +34,12 @@ test-web: ## Web unit tests (vitest)
 
 test-web-built: ## Build the web app, then check its pages, headers and server routes
 	cd web && $(PNPM) run build && $(PNPM) run test:e2e
+
+test-uptime: ## Check scripts/check-uptime.sh against a local server (no network)
+	bash scripts/check-uptime.test.sh
+
+test-release: ## Run deploy/release.sh against the production compose file with stand-in images (needs Docker, about 10 minutes)
+	bash deploy/test-release.sh
 
 bench-goopy: ## Extract the heavy wheels that size goopy's memory limits (downloads from PyPI)
 	cd goopy && GOMEMLIMIT=300MiB go test -run '^$$' -bench HeavyWheels -benchtime 1x -benchmem -timeout 25m ./internal/benchmark/
