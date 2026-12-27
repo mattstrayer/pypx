@@ -386,7 +386,14 @@ func TestDocsIsolation_BudgetIsHeldWhileTheWorkerRuns(t *testing.T) {
 // budget it held is free at once.
 func TestDocsIsolation_HostileReleaseDoesNotHoldTheBudgetPastTheTimeout(t *testing.T) {
 	h, _, _ := isolatedHandler(t)
-	const timeout = 2 * time.Second
+	const (
+		timeout = 4 * time.Second
+		// The unrelated request arrives while the hostile worker holds the budget,
+		// and has its own timeout. What is left of that timeout after the hostile
+		// worker is killed is delay, and a worker of the race detector starts in
+		// well under that on a busy machine.
+		delay = 3 * time.Second
+	)
 	h.workTimeout = timeout
 	h.weigh = func(_ context.Context, name, _ string) (int64, error) {
 		if name == "hang" {
@@ -409,10 +416,7 @@ func TestDocsIsolation_HostileReleaseDoesNotHoldTheBudgetPastTheTimeout(t *testi
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// The unrelated request arrives while the hostile one holds the budget, and
-	// has its own timeout: it can only succeed if the hostile worker is gone
-	// before that ends.
-	time.Sleep(timeout / 2)
+	time.Sleep(delay)
 	if _, _, err := h.docsAtVersion(t.Context(), "fine", "1.0", true); err != nil {
 		t.Fatalf("an unrelated release failed behind the hostile one: %v", err)
 	}
