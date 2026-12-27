@@ -1,0 +1,12 @@
+.git
+**/node_modules
+web/.nuxt
+web/.output
+web/.data
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+**/coverage
+docs/

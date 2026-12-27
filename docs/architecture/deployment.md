@@ -130,6 +130,29 @@ curl https://pypx.app/api/health
 
 The Deploy workflow does not build images. It resolves the `sha-<short commit>` images that the Docker workflow built, scanned and pushed on `main` for the commit being deployed, and passes their digests to the Droplet as `PYPX_API_IMAGE` and `PYPX_WEB_IMAGE`, which `deploy/docker-compose.prod.yml` reads. A commit whose Docker run has not finished, or failed its scan, has no image, and the deploy stops before it touches production. After the images are pinned, the workflow tags them `v<version>`, and tags them `latest` once the health check passes.
 
+The workflow (`.github/workflows/deploy.yml`) runs two jobs:
+
+- `deploy` tags the version and retags the CI-built images with it, then syncs the compose file and Caddyfile to the droplet, recreates the services and tags the images `latest`. The root SSH key exists on that runner only from the SSH setup step until the step right after the deploy, which removes it even when the deploy fails.
+- `release` needs `deploy`, never sees the SSH key and holds `contents: write` only. It installs git-cliff from a pinned release asset whose sha256 is recorded in the workflow, renders the notes without the token, and then creates the GitHub release.
+
+Both this workflow and Invalidate Cache read the droplet's identity from GitHub settings:
+
+| Setting | Kind | Holds |
+|---|---|---|
+| `DROPLET_HOST` | secret | the droplet's address |
+| `DROPLET_SSH_KEY` | secret | the private key for `root` on the droplet |
+| `DROPLET_HOST_KEY` | repository variable | the droplet's public host key, one `<type> <base64 key>` line per key, with no host column |
+
+The workflows write `DROPLET_HOST_KEY` to `known_hosts` and connect with `StrictHostKeyChecking=yes`, so a host that presents any other key is refused. They fail before connecting when the variable is empty or malformed. To set it, run `ssh-keyscan -t ed25519 <droplet host>` and keep the part after the host name. Confirm it against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the droplet. Update the variable if the droplet is rebuilt.
+
+## Container hardening
+
+`deploy/docker-compose.prod.yml` runs every container with a read-only root filesystem and a `/tmp` tmpfs, all capabilities dropped, `no-new-privileges` and a process limit. Caddy adds back `NET_BIND_SERVICE` to bind ports 80 and 443, and receives only `DOMAIN`, not the API tokens. The API image runs as uid 10001 and the web image as `node`.
+
+A new `api_data` volume takes its owner from `/data` in the API image. A volume created while the API ran as root needs `deploy/own-api-data.sh` once, which the Deploy workflow runs before it recreates the services. A marker file in the volume makes later runs do nothing, so the call and the script can be deleted after the first production deploy.
+
+`scripts/prod-compose-smoke.sh` checks all of this against real containers, starting from a root-owned volume, and runs in the `compose-smoke` CI job. Run it locally with Docker and it builds the two images itself. A local `docker compose up` volume created before the API image dropped root needs a one-time `docker compose run --rm --user 0 --entrypoint chown api -R 10001:10001 /data`, or `docker compose down -v` to discard it.
+
 ## Data Persistence
 
 Only the Go API has persistent state — the `api_data` named volume contains:
