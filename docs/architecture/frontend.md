@@ -115,6 +115,17 @@ Tracks the active package manager selection (pip / uv / poetry / pipx) and gener
 
 OG image generation is disabled (`ogImage: { enabled: false }`).
 
+## Content-Security-Policy
+
+The web server sets every page's `Content-Security-Policy` in [`server/plugins/content-security-policy.ts`](../../web/server/plugins/content-security-policy.ts), with a script nonce that is new for every response. `script-src` allows this origin, that nonce and the hosts in `SCRIPT_HOSTS` ([`app/utils/contentSecurityPolicy.ts`](../../web/app/utils/contentSecurityPolicy.ts)), and never `'unsafe-inline'`, so a script that slips through the sanitiser into a README, changelog or docstring does not run.
+
+- The nonce goes only on scripts in the document head and at the end of the body: the import map, the color-mode script, the runtime config and the payload, and scripts added with `useHead`, unless they set `tagPosition: 'bodyOpen'`. Rendered page content, teleports included, never gets it.
+- A script from another host needs its host in `SCRIPT_HOSTS`. Cloudflare's Web Analytics beacon and the EthicalAds client and ad requests are allowed by host, because neither carries the nonce.
+- An inline event handler such as `onclick="..."` never runs; use a Vue listener.
+- Because the nonce changes on every response, an HTML page must never be stored by a shared cache such as a Cloudflare cache rule: every visitor of the cached page would share one nonce. Caching HTML at the edge needs script hashes in place of the nonce first.
+
+The policy is checked by unit tests (`app/utils/__tests__/contentSecurityPolicy.test.ts`) and by `pnpm run test:e2e`, which fails when a page's `script-src` contains `'unsafe-inline'` or a framework script lacks the nonce.
+
 ## TypeScript Types
 
 `app/types/api.ts` contains TypeScript interfaces that mirror the Go API response shapes. When the Go API's response structure changes, this file must be updated in sync to prevent runtime type errors.

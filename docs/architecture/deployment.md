@@ -30,7 +30,7 @@ ports: ["80:80", "443:443"]
 memory: 128M
 depends_on: [api (healthy), web (healthy)]
 ```
-Handles TLS, routes traffic, adds security headers. Volumes for certificate persistence (`caddy_data`, `caddy_config`).
+Handles TLS, routes traffic, adds security headers (the pages' `Content-Security-Policy` comes from the web server; see below). Volumes for certificate persistence (`caddy_data`, `caddy_config`).
 
 Production runs the official image, pinned by digest. On every push to `main` the Docker workflow scans that image and reports fixable high and critical findings in GitHub's Security tab. [`deploy/caddy.trivyignore.yaml`](../../deploy/caddy.trivyignore.yaml) records the findings that do not apply to this setup and why.
 
@@ -64,15 +64,21 @@ api (healthy) → [web (healthy), caddy]
 
     header {
         X-Content-Type-Options nosniff
-        X-Frame-Options DENY
         Referrer-Policy strict-origin-when-cross-origin
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        Cross-Origin-Opener-Policy "same-origin"
         -Server
     }
 
-    handle /api/* { reverse_proxy api:8080 { import client_ip } }
-    handle         { reverse_proxy web:3000 { import client_ip } }
+    @api_routes path /api /api/* /llms.txt
+    header @api_routes Content-Security-Policy "default-src 'none'; frame-ancestors 'self' https://buildhop.io https://www.buildhop.io"
+
+    handle /api/*    { reverse_proxy api:8080 { import client_ip } }   # also /api and /llms.txt
+    handle           { reverse_proxy web:3000 { import client_ip } }
 }
 ```
+
+Caddy sets no `Content-Security-Policy` on pages. The web server sets it ([`web/server/plugins/content-security-policy.ts`](../../web/server/plugins/content-security-policy.ts)), because the policy carries a script nonce that is new for every response; the hosts it allows are in [`web/app/utils/contentSecurityPolicy.ts`](../../web/app/utils/contentSecurityPolicy.ts). A second policy from Caddy would not loosen it, since a browser enforces every policy it receives, but it would block the nonce-carrying scripts if it lacked the nonce. The API routes answer JSON and plain text, so Caddy gives them a policy that loads nothing and allows the same framing as pages. `scripts/check-caddy-csp.sh` checks both in CI.
 
 Caddy trusts Cloudflare's IP ranges (the full CIDR list is in the Caddyfile global block) and takes the visitor's address from `CF-Connecting-IP` only for connections from them. Each proxied request carries `X-Real-IP` set by Caddy, and the client's own `CF-Connecting-IP` is removed. The API rate-limits on `X-Real-IP`, or on the visitor address the web server forwards for page renders (see `api.md`); the web server reads that address from `X-Real-IP` too.
 
