@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -161,6 +162,13 @@ const (
 	minExtractionCost = 4 << 20
 	// unweighedExtractionCost is charged when the weight is unknown.
 	unweighedExtractionCost = extractionBudget / 2
+	// maxExtractionWeight is the weight past which a release is refused as too
+	// large. A package of that weight does not fit in the container once parsed, and
+	// charging it the whole budget lets it run but does not make it fit. The line sits
+	// above pulumi-aws (131 MiB, which extracts inside the container with about
+	// 120 MiB to spare) and below pulumi-gcp (150 MiB) and a hostile 12 MiB wheel with
+	// 150 MiB of source.
+	maxExtractionWeight = 144 << 20
 )
 
 const (
@@ -185,6 +193,8 @@ type DocsHandler struct {
 	budget *semaphore.Weighted
 	// workTimeout bounds one shared extraction. Tests shorten it.
 	workTimeout time.Duration
+	// maxEncoded replaces maxEncodedDocs when set. Tests lower it.
+	maxEncoded int
 	// stubs replaces resolveStubs in tests.
 	stubs func(ctx context.Context, name, version string) (stubIndex, string)
 }
@@ -449,7 +459,8 @@ func (h *DocsHandler) cachedDocs(name, version string, decode bool) (DocsRespons
 
 // admit waits until the extraction's weight fits in the budget, and returns the
 // amount to release. A weight above the budget is charged as the whole budget, so
-// that extraction runs alone. The wait ends when ctx ends.
+// that extraction runs alone, and one above maxExtractionWeight is refused with
+// wheel.ErrTooLarge. The wait ends when ctx ends.
 func (h *DocsHandler) admit(ctx context.Context, name, version string) (int64, error) {
 	cost, err := h.extractionCost(ctx, name, version)
 	if err != nil {
@@ -477,6 +488,9 @@ func (h *DocsHandler) extractionCost(ctx context.Context, name, version string) 
 	if err != nil {
 		return unweighedExtractionCost, nil
 	}
+	if weight > maxExtractionWeight {
+		return 0, fmt.Errorf("%w: %d MiB of source and archive, at most %d MiB are read", wheel.ErrTooLarge, weight>>20, maxExtractionWeight>>20)
+	}
 	return min(max(weight, minExtractionCost), extractionBudget), nil
 }
 
@@ -502,6 +516,11 @@ func (h *DocsHandler) extractAndCache(ctx context.Context, name, version string)
 
 	cost, aerr := h.admit(ctx, name, version)
 	if aerr != nil {
+		if reason := docsFailureReason(aerr); reason != "" {
+			return h.storeDocs(name, version, DocsResponse{
+				Package: name, Version: version, Reason: reason, Modules: []DocModule{},
+			})
+		}
 		return nil, ErrDocsExtractionFailed
 	}
 	defer h.budget.Release(cost)
@@ -550,7 +569,13 @@ func (h *DocsHandler) extractAndCache(ctx context.Context, name, version string)
 // again after docsEmptyTTL. The caller gets the bytes only, so the decoded form is
 // not held next to them.
 func (h *DocsHandler) storeDocs(name, version string, resp DocsResponse) ([]byte, error) {
-	encoded, err := encodeDocs(resp)
+	limit := cmp.Or(h.maxEncoded, maxEncodedDocs)
+	encoded, err := encodeDocsWithin(resp, limit)
+	if errors.Is(err, errEncodedDocsTooLarge) {
+		// The same release will be this large every time, as the sources are fixed.
+		resp = DocsResponse{Package: name, Version: version, Reason: docsReasonTooLarge, Modules: []DocModule{}}
+		encoded, err = encodeDocsWithin(resp, limit)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("encode docs: %w", err)
 	}
@@ -558,9 +583,11 @@ func (h *DocsHandler) storeDocs(name, version string, resp DocsResponse) ([]byte
 	return encoded, nil
 }
 
-// maxEncodedDocs caps the encoded docs of one package. Sources are capped at 200 MB,
-// so real packages stay far below it. It also keeps the size sum from overflowing.
-const maxEncodedDocs = 1 << 30
+// maxEncodedDocs caps the encoded docs of one package. The largest known, pulumi-aws,
+// encodes to 67 MiB. Encoding holds every module's chunk next to the assembled copy,
+// so twice this size is in memory at once, and the container has room for that and no
+// more.
+const maxEncodedDocs = 96 << 20
 
 // errEncodedDocsTooLarge means a package's encoded docs exceed maxEncodedDocs.
 var errEncodedDocsTooLarge = errors.New("docs: encoded docs exceed size limit")

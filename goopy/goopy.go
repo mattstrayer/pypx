@@ -3,6 +3,7 @@ package goopy
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"runtime"
 	"runtime/debug"
@@ -27,11 +28,30 @@ const ExtractorVersion = 5
 // parallelism. Below this threshold, serial extraction avoids goroutine overhead.
 const parallelThreshold = 4
 
+// parseSlots limits how many modules the process parses at once, whoever asks. A
+// parse of a hostile file holds memory in proportion to its node budget however small
+// the file is, so the memory a process spends on parsing has to be a number of slots
+// times that budget, not a number of requests. Waiting for a slot changes no result.
+var parseSlots = make(chan struct{}, max(2, runtime.GOMAXPROCS(0)))
+
 // ExtractModule parses Python source code and returns structured documentation.
 // The returned Module may be partial if the source contains syntax errors.
 // Parse errors are returned as the second value but do not prevent extraction.
 func ExtractModule(name string, src []byte) (*model.Module, []error) {
-	p := parser.New(src)
+	return ExtractModuleContext(context.Background(), name, src)
+}
+
+// ExtractModuleContext is ExtractModule for a caller that can give up. When ctx ends
+// the parser stops where it is, so the module is partial and the errors say why. It
+// returns nil if ctx ended before the module got its turn to parse.
+func ExtractModuleContext(ctx context.Context, name string, src []byte) (*model.Module, []error) {
+	select {
+	case parseSlots <- struct{}{}:
+		defer func() { <-parseSlots }()
+	case <-ctx.Done():
+		return nil, []error{ctx.Err()}
+	}
+	p := parser.NewContext(ctx, src)
 	mod := p.Parse()
 	e := extractor.New()
 	result := e.ExtractModule(name, mod)
@@ -46,14 +66,19 @@ func ExtractModule(name string, src []byte) (*model.Module, []error) {
 // ExtractPackage parses multiple Python source files and returns a Package.
 // files maps relative paths (e.g., "mypackage/module.py") to source bytes. A .pyi
 // file merges with the .py of the same module, or stands in for one.
-// Module extraction is parallelized across available CPUs.
+// Module extraction is parallelized across available CPUs. A package that ends ctx or
+// passes the limits on what resolving it may take comes back with no modules.
 func ExtractPackage(ctx context.Context, name string, files map[string][]byte, topLevelPkgs []string) *model.Package {
-	return extractPackage(ctx, name, files, topLevelPkgs, func(*model.Module) {})
+	pkg, err := extractPackage(ctx, name, files, topLevelPkgs, func(*model.Module) {})
+	if err != nil {
+		return &model.Package{Name: name}
+	}
+	return pkg
 }
 
 // extractPackage is ExtractPackage with a step that runs on each module once it is
 // parsed, before modules can reference each other.
-func extractPackage(ctx context.Context, name string, files map[string][]byte, topLevelPkgs []string, afterParse func(*model.Module)) *model.Package {
+func extractPackage(ctx context.Context, name string, files map[string][]byte, topLevelPkgs []string, afterParse func(*model.Module)) (*model.Package, error) {
 	start := time.Now()
 	items := collectWork(files, topLevelPkgs)
 
@@ -66,7 +91,7 @@ func extractPackage(ctx context.Context, name string, files map[string][]byte, t
 			if ctx.Err() != nil {
 				break
 			}
-			results[i], counts[i] = item.extract()
+			results[i], counts[i] = item.extract(ctx)
 			items[i].src, items[i].stub = nil, nil // parsing copies what it keeps
 			if results[i] != nil {
 				afterParse(results[i])
@@ -95,7 +120,7 @@ func extractPackage(ctx context.Context, name string, files map[string][]byte, t
 					if ctx.Err() != nil {
 						return
 					}
-					results[idx], counts[idx] = items[idx].extract()
+					results[idx], counts[idx] = items[idx].extract(ctx)
 					items[idx].src, items[idx].stub = nil, nil // parsing copies what it keeps
 					if results[idx] != nil {
 						afterParse(results[idx])
@@ -106,7 +131,11 @@ func extractPackage(ctx context.Context, name string, files map[string][]byte, t
 		wg.Wait()
 	}
 
-	r := &resolver{modules: make(map[string]*parsedModule, len(items)), privateTop: privateTopLevels(topLevelPkgs)}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	r := &resolver{ctx: ctx, modules: make(map[string]*parsedModule, len(items)), privateTop: privateTopLevels(topLevelPkgs)}
 	var parsed []*parsedModule
 	for i, mod := range results {
 		if mod == nil {
@@ -117,9 +146,9 @@ func extractPackage(ctx context.Context, name string, files map[string][]byte, t
 		parsed = append(parsed, pm)
 	}
 
-	r.settleStubDefinitions(parsed)
-	r.resolveConstructors(parsed)
-	r.publishExports(parsed)
+	if err := r.resolve(parsed); err != nil {
+		return nil, err
+	}
 
 	pkg := &model.Package{Name: name}
 	for _, pm := range parsed {
@@ -135,7 +164,7 @@ func extractPackage(ctx context.Context, name string, files map[string][]byte, t
 		c.addTo(&pkg.Stats)
 	}
 	pkg.Stats.Duration = time.Since(start)
-	return pkg
+	return pkg, nil
 }
 
 // work is one module to extract: a .py, a .pyi, or both.
@@ -172,19 +201,19 @@ func (c fileCounts) addTo(s *model.Stats) {
 }
 
 // extract parses the module's files, each once, and merges them.
-func (w work) extract() (*model.Module, fileCounts) {
+func (w work) extract(ctx context.Context) (*model.Module, fileCounts) {
 	var base, stub *model.Module
 	var c fileCounts
 	if w.hasSrc {
 		var n int
 		var panicked bool
-		base, n, panicked = extractSafely(w.modName, w.src)
+		base, n, panicked = extractSafely(ctx, w.modName, w.src)
 		c.add(n, panicked)
 	}
 	if w.hasStub {
 		var n int
 		var panicked bool
-		stub, n, panicked = extractSafely(w.modName, w.stub)
+		stub, n, panicked = extractSafely(ctx, w.modName, w.stub)
 		c.add(n, panicked)
 	}
 	merged, mergePanicked := safely(w.modName, func() *model.Module {
@@ -346,6 +375,10 @@ type parsedModule struct {
 	order []string
 	// importSources caches importSource for this module's imports.
 	importSources map[*model.Import]string
+	// bindings and stars index mod.ImportFroms; see indexImports.
+	bindings map[string][]*model.Import
+	stars    []*model.Import
+	indexed  bool
 }
 
 func (r *resolver) newParsedModule(mod *model.Module, path string) *parsedModule {
@@ -429,6 +462,7 @@ func (r *resolver) settleStubDefinitions(parsed []*parsedModule) {
 	joins := map[*parsedModule]*model.Definitions{}
 	for _, pm := range parsed {
 		for _, stub := range stubDefinitions(pm.mod) {
+			r.spend(1)
 			if d, ok := r.lookup(pm.mod.Name, stub.name(), map[[2]string]bool{}, 0); ok && d.module != pm.mod.Name {
 				fills = append(fills, fill{d, stub})
 				continue
@@ -470,7 +504,7 @@ func (r *resolver) settleStubDefinitions(parsed []*parsedModule) {
 		}
 		*pm = *r.newParsedModule(pm.mod, pm.path)
 	}
-	r.stars = nil
+	r.stars, r.starMemo, r.partialAll = nil, nil, nil
 }
 
 func (pm *parsedModule) definesDirectly(name string) bool {
@@ -483,11 +517,19 @@ func (pm *parsedModule) definesDirectly(name string) bool {
 // the wheel are in the table, so an import from another distribution finds
 // nothing.
 type resolver struct {
+	ctx     context.Context
 	modules map[string]*parsedModule
 	// privateTop holds the top-level packages that are private as a whole.
 	privateTop map[string]bool
 	// stars caches the names "from mod import *" binds, per module.
 	stars map[string]map[string]bool
+	// starMemo and partialAll cache what is asked of the same module again and
+	// again; settleStubDefinitions clears them with stars.
+	starMemo   map[string]starMemo
+	partialAll map[string]bool
+	// steps counts the work the resolver has done, against maxResolverSteps.
+	steps, checked int
+	aliases        int
 }
 
 // importBinding returns the local name an import binds.
@@ -551,10 +593,7 @@ func (r *resolver) refTarget(pm *parsedModule, ref string) string {
 		}
 		return mod
 	}
-	for _, imp := range pm.mod.ImportFroms {
-		if imp.Name == "*" || importBinding(imp) != first {
-			continue
-		}
+	for _, imp := range pm.bindingsOf(first) {
 		var target string
 		switch {
 		case imp.Name != "":
@@ -594,16 +633,27 @@ func (r *resolver) isPartialAll(pm *parsedModule) bool {
 	if ex.Dynamic {
 		return true
 	}
+	if partial, ok := r.partialAll[pm.mod.Name]; ok {
+		return partial
+	}
+	partial := false
 	for _, ref := range ex.Refs {
+		r.spend(1)
 		if r.refTarget(pm, ref) == "" {
-			return true
+			partial = true
+			break
 		}
 	}
-	return false
+	if r.partialAll == nil {
+		r.partialAll = map[string]bool{}
+	}
+	r.partialAll[pm.mod.Name] = partial
+	return partial
 }
 
 // appendUnique appends the names in add that seen does not hold yet.
-func appendUnique(names []string, seen map[string]bool, add ...string) []string {
+func (r *resolver) appendUnique(names []string, seen map[string]bool, add ...string) []string {
+	r.spend(len(add))
 	for _, n := range add {
 		if !seen[n] {
 			seen[n] = true
@@ -613,22 +663,111 @@ func appendUnique(names []string, seen map[string]bool, add ...string) []string 
 	return names
 }
 
-// starNames returns the names "from mod import *" binds: __all__, or every
-// public name in the module. visited guards against import cycles.
-func (r *resolver) starNames(mod string, visited map[string]bool) []string {
+// starMemo is what "from mod import *" binds, as starNames computes it. reach lists
+// the modules that the computation reached, in the order it reached them, or is nil
+// if there were too many to keep.
+type starMemo struct {
+	names []string
+	reach []string
+}
+
+// maxStarMemoReach is how many modules a memo may list. A chain of star imports a
+// few modules deep is common, and one thousands deep is not worth the memory.
+const maxStarMemoReach = 256
+
+// starWalk is one walk over the star imports of a module. A module is entered
+// once: a walk that comes to a module it has entered adds nothing from it, which is
+// how a cycle ends.
+type starWalk struct {
+	reached []string
+	visited map[string]int // module to its position in reached
+	// earliestHit is the position of the earliest module that the walk came to
+	// again, or noHit.
+	earliestHit int
+}
+
+const noHit = int(^uint(0) >> 1)
+
+func newStarWalk() *starWalk {
+	return &starWalk{visited: map[string]int{}, earliestHit: noHit}
+}
+
+// touches reports whether the walk has entered any of mods.
+func (w *starWalk) touches(mods []string) bool {
+	for _, m := range mods {
+		if _, ok := w.visited[m]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// starList returns the names "from mod import *" binds: __all__, or every public
+// name in the module. The caller owns the slice.
+func (r *resolver) starList(mod string) []string {
+	if m, ok := r.starMemo[mod]; ok {
+		return slices.Clip(m.names)
+	}
+	names := r.starNames(newStarWalk(), mod)
+	if _, ok := r.starMemo[mod]; !ok {
+		if r.starMemo == nil {
+			r.starMemo = map[string]starMemo{}
+		}
+		r.starMemo[mod] = starMemo{names: names}
+	}
+	return slices.Clip(names)
+}
+
+// starNames is starList in the middle of a walk. What it finds below mod depends on
+// which modules the walk has entered, because it adds nothing from those. A result
+// found without meeting one is what a walk from mod alone would find, so it is
+// kept and the next walk that comes to mod, without having entered what it reaches,
+// takes it instead of walking the same modules again.
+func (r *resolver) starNames(w *starWalk, mod string) []string {
 	pm, ok := r.modules[mod]
-	if !ok || visited[mod] {
+	if !ok {
 		return nil
 	}
-	visited[mod] = true
+	if pos, entered := w.visited[mod]; entered {
+		w.earliestHit = min(w.earliestHit, pos)
+		return nil
+	}
+	if m, ok := r.starMemo[mod]; ok && m.reach != nil && !w.touches(m.reach) {
+		r.spend(len(m.reach))
+		for _, k := range m.reach {
+			w.visited[k] = len(w.reached)
+			w.reached = append(w.reached, k)
+		}
+		return m.names
+	}
 
+	entry := len(w.reached)
+	w.visited[mod] = entry
+	w.reached = append(w.reached, mod)
+	outer := w.earliestHit
+	w.earliestHit = noHit
+
+	names := r.collectStarNames(w, pm)
+
+	if w.earliestHit >= entry && len(w.reached)-entry <= maxStarMemoReach {
+		if r.starMemo == nil {
+			r.starMemo = map[string]starMemo{}
+		}
+		r.starMemo[mod] = starMemo{names: names, reach: slices.Clone(w.reached[entry:])}
+		r.spend(len(names) + len(w.reached) - entry)
+	}
+	w.earliestHit = min(outer, w.earliestHit)
+	return names
+}
+
+func (r *resolver) collectStarNames(w *starWalk, pm *parsedModule) []string {
 	seen := map[string]bool{}
 	var names []string
 	if ex := pm.mod.Exports; ex != nil {
-		names = appendUnique(names, seen, ex.Names...)
+		names = r.appendUnique(names, seen, ex.Names...)
 		for _, ref := range ex.Refs {
 			if target := r.refTarget(pm, ref); target != "" {
-				names = appendUnique(names, seen, r.starNames(target, visited)...)
+				names = r.appendUnique(names, seen, r.starNames(w, target)...)
 			}
 		}
 		if !r.isPartialAll(pm) {
@@ -637,33 +776,35 @@ func (r *resolver) starNames(mod string, visited map[string]bool) []string {
 	}
 	for _, n := range pm.order {
 		if !strings.HasPrefix(n, "_") {
-			names = appendUnique(names, seen, n)
+			names = r.appendUnique(names, seen, n)
 		}
 	}
 	for _, imp := range pm.mod.ImportFroms {
+		r.spend(1)
 		switch {
 		case imp.Name == "*":
-			for _, n := range r.starNames(importSource(pm, imp), visited) {
+			for _, n := range r.starNames(w, importSource(pm, imp)) {
 				if !strings.HasPrefix(n, "_") {
-					names = appendUnique(names, seen, n)
+					names = r.appendUnique(names, seen, n)
 				}
 			}
 		case imp.Name != "" && !imp.NotExported:
 			if b := importBinding(imp); !strings.HasPrefix(b, "_") {
-				names = appendUnique(names, seen, b)
+				names = r.appendUnique(names, seen, b)
 			}
 		}
 	}
 	return names
 }
 
-// starSet is starNames as a set, computed once per module.
+// starSet is starList as a set, computed once per module.
 func (r *resolver) starSet(mod string) map[string]bool {
 	if set, ok := r.stars[mod]; ok {
 		return set
 	}
-	set := map[string]bool{}
-	for _, n := range r.starNames(mod, map[string]bool{}) {
+	list := r.starList(mod)
+	set := make(map[string]bool, len(list))
+	for _, n := range list {
 		set[n] = true
 	}
 	if r.stars == nil {
@@ -688,18 +829,16 @@ func (r *resolver) lookup(mod, name string, visited map[[2]string]bool, depth in
 	if d, ok := pm.defs[name]; ok {
 		return d, true
 	}
-	for _, imp := range pm.mod.ImportFroms {
-		if imp.Name == "" || imp.Name == "*" || importBinding(imp) != name {
+	r.spend(1)
+	for _, imp := range pm.bindingsOf(name) {
+		if imp.Name == "" {
 			continue
 		}
 		if d, ok := r.lookup(importSource(pm, imp), imp.Name, visited, depth+1); ok {
 			return d, true
 		}
 	}
-	for _, imp := range pm.mod.ImportFroms {
-		if imp.Name != "*" {
-			continue
-		}
+	for _, imp := range pm.starImports() {
 		src := importSource(pm, imp)
 		if r.starSet(src)[name] {
 			if d, ok := r.lookup(src, name, visited, depth+1); ok {
@@ -720,19 +859,20 @@ func (r *resolver) lookup(mod, name string, visited map[[2]string]bool, depth in
 // re-exports, and any names __all__ lists.
 func (r *resolver) exportList(pm *parsedModule) []string {
 	if ex := pm.mod.Exports; ex != nil && !r.isPartialAll(pm) {
-		return r.starNames(pm.mod.Name, map[string]bool{})
+		return r.starList(pm.mod.Name)
 	}
 	seen := map[string]bool{}
 	var names []string
 	if ex := pm.mod.Exports; ex != nil {
-		names = appendUnique(names, seen, ex.Names...)
+		names = r.appendUnique(names, seen, ex.Names...)
 		for _, ref := range ex.Refs {
 			if target := r.refTarget(pm, ref); target != "" {
-				names = appendUnique(names, seen, r.starNames(target, map[string]bool{})...)
+				names = r.appendUnique(names, seen, r.starList(target)...)
 			}
 		}
 	}
 	for _, imp := range pm.mod.ImportFroms {
+		r.spend(1)
 		if imp.Name == "" || imp.NotExported {
 			continue
 		}
@@ -742,13 +882,13 @@ func (r *resolver) exportList(pm *parsedModule) []string {
 			continue
 		}
 		if imp.Name == "*" {
-			for _, n := range r.starNames(src, map[string]bool{}) {
+			for _, n := range r.starList(src) {
 				if !strings.HasPrefix(n, "_") {
-					names = appendUnique(names, seen, n)
+					names = r.appendUnique(names, seen, n)
 				}
 			}
 		} else if b := importBinding(imp); !strings.HasPrefix(b, "_") {
-			names = appendUnique(names, seen, b)
+			names = r.appendUnique(names, seen, b)
 		}
 	}
 	return names
@@ -809,7 +949,7 @@ func (r *resolver) settlePublic(pm *parsedModule) []string {
 		m.Attributes = slices.DeleteFunc(m.Attributes, isNamedAttr)
 		m.Hidden.Attributes = slices.DeleteFunc(m.Hidden.Attributes, isNamedAttr)
 		if (m.Exports == nil || partial) && !strings.HasPrefix(b, "_") {
-			names = appendUnique(names, seen, b)
+			names = r.appendUnique(names, seen, b)
 		}
 	}
 	return names
@@ -846,12 +986,17 @@ func (r *resolver) publishExports(parsed []*parsedModule) {
 	var order []identity
 	for i, pm := range public {
 		for _, name := range names[i] {
+			r.spend(1)
 			if pm.definesDirectly(name) {
 				continue
 			}
 			d, ok := r.lookup(pm.mod.Name, name, map[[2]string]bool{}, 0)
 			if !ok {
 				continue
+			}
+			r.aliases++
+			if r.aliases > maxAliases {
+				panic(resolverStop{fmt.Errorf("%w: the package re-exports more than %d names", wheel.ErrTooLarge, maxAliases)})
 			}
 			id := identity{d.module, d.name()}
 			g, ok := groups[id]
@@ -954,14 +1099,14 @@ func addCopy(m *model.Module, name string, d definition) {
 }
 
 // extractModuleFn is the extraction call used by extractSafely. Tests replace it.
-var extractModuleFn = ExtractModule
+var extractModuleFn = ExtractModuleContext
 
 // extractSafely extracts one module and returns nil if extraction panics. It also
 // returns the number of parse errors, which do not change the result, and whether
 // extraction panicked.
-func extractSafely(modName string, src []byte) (mod *model.Module, parseErrs int, panicked bool) {
+func extractSafely(ctx context.Context, modName string, src []byte) (mod *model.Module, parseErrs int, panicked bool) {
 	mod, panicked = safely(modName, func() *model.Module {
-		m, errs := extractModuleFn(modName, src)
+		m, errs := extractModuleFn(ctx, modName, src)
 		parseErrs = len(errs)
 		return m
 	})
@@ -1023,7 +1168,10 @@ func extractWheel(ctx context.Context, fetcher wheel.Fetcher, name, version stri
 	// them in memory for the whole parse.
 	files := contents.Files
 	contents.Files = nil
-	pkg := extractPackage(ctx, name, files, contents.TopLevelPkgs, afterParse)
+	pkg, err := extractPackage(ctx, name, files, contents.TopLevelPkgs, afterParse)
+	if err != nil {
+		return nil, err
+	}
 	pkg.Version = version
 	if contents.Version != "" {
 		pkg.Version = contents.Version

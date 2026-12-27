@@ -57,7 +57,7 @@ func TestExtractFromWheel_ReleasesSourcesAsItParses(t *testing.T) {
 			var collected, seen atomic.Int32
 			orig := extractModuleFn
 			defer func() { extractModuleFn = orig }()
-			extractModuleFn = func(name string, src []byte) (*model.Module, []error) {
+			extractModuleFn = func(ctx context.Context, name string, src []byte) (*model.Module, []error) {
 				if name == last {
 					deadline := time.Now().Add(5 * time.Second)
 					for collected.Load() < want && time.Now().Before(deadline) {
@@ -66,7 +66,7 @@ func TestExtractFromWheel_ReleasesSourcesAsItParses(t *testing.T) {
 					}
 					seen.Store(collected.Load())
 				}
-				return orig(name, src)
+				return orig(ctx, name, src)
 			}
 
 			fetcher := trackedFetcher{files: tc.files, collected: &collected}

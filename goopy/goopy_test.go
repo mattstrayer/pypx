@@ -63,11 +63,11 @@ func TestExtractPackage_DuplicateModuleNames(t *testing.T) {
 func TestExtractPackageWorkerPanicKeepsOtherModules(t *testing.T) {
 	orig := extractModuleFn
 	defer func() { extractModuleFn = orig }()
-	extractModuleFn = func(name string, src []byte) (*model.Module, []error) {
+	extractModuleFn = func(ctx context.Context, name string, src []byte) (*model.Module, []error) {
 		if name == "pkg.m3" {
 			panic("boom")
 		}
-		return orig(name, src)
+		return orig(ctx, name, src)
 	}
 	files := map[string][]byte{}
 	for i := 0; i < 12; i++ {
@@ -117,11 +117,11 @@ func TestExtractPackageStatsCountParseErrors(t *testing.T) {
 func TestExtractPackageStatsCountPanics(t *testing.T) {
 	orig := extractModuleFn
 	defer func() { extractModuleFn = orig }()
-	extractModuleFn = func(name string, src []byte) (*model.Module, []error) {
+	extractModuleFn = func(ctx context.Context, name string, src []byte) (*model.Module, []error) {
 		if name == "pkg.m3" {
 			panic("boom")
 		}
-		return orig(name, src)
+		return orig(ctx, name, src)
 	}
 	files := map[string][]byte{}
 	for i := 0; i < 12; i++ {
@@ -755,11 +755,11 @@ func TestExtractPackage_ParsesEachFileOnce(t *testing.T) {
 		}
 		var mu sync.Mutex
 		calls := map[string]int{}
-		extractModuleFn = func(name string, src []byte) (*model.Module, []error) {
+		extractModuleFn = func(ctx context.Context, name string, src []byte) (*model.Module, []error) {
 			mu.Lock()
 			calls[name]++
 			mu.Unlock()
-			return orig(name, src)
+			return orig(ctx, name, src)
 		}
 		ExtractPackage(context.Background(), "httpx", files, []string{"httpx"})
 		if len(calls) != len(files) {
@@ -1491,11 +1491,11 @@ func TestExtractPackage_MergedFilesParseOnceEach(t *testing.T) {
 		}
 		var mu sync.Mutex
 		calls := map[string]int{}
-		extractModuleFn = func(name string, src []byte) (*model.Module, []error) {
+		extractModuleFn = func(ctx context.Context, name string, src []byte) (*model.Module, []error) {
 			mu.Lock()
 			calls[string(src)]++
 			mu.Unlock()
-			return orig(name, src)
+			return orig(ctx, name, src)
 		}
 		ExtractPackage(context.Background(), "pkg", files, []string{"pkg"})
 		var total int
@@ -1514,11 +1514,11 @@ func TestExtractPackage_MergedFilesParseOnceEach(t *testing.T) {
 func TestExtractPackage_StubPanicKeepsSource(t *testing.T) {
 	orig := extractModuleFn
 	defer func() { extractModuleFn = orig }()
-	extractModuleFn = func(name string, src []byte) (*model.Module, []error) {
+	extractModuleFn = func(ctx context.Context, name string, src []byte) (*model.Module, []error) {
 		if strings.Contains(string(src), "boom") {
 			panic("bad stub")
 		}
-		return orig(name, src)
+		return orig(ctx, name, src)
 	}
 	mods := stubPackage(t, map[string]string{
 		"pkg/a.py":  "def f(): ...\n",

@@ -8,6 +8,11 @@ import (
 	"github.com/pypx/goopy/model"
 )
 
+// maxBaseDepth is how many classes a chain of bases may have before the resolver
+// stops following it. A hierarchy in real code is a dozen deep. Each class in a chain
+// is a frame on the stack and, for a dataclass, a copy of every field before it.
+const maxBaseDepth = 1000
+
 // classRef is a class and the module that defines it, which its base names are
 // read against.
 type classRef struct {
@@ -29,6 +34,7 @@ func (r *resolver) resolveConstructors(parsed []*parsedModule) {
 	var results []found
 	for _, pm := range parsed {
 		for _, cls := range slices.Concat(pm.mod.Classes, pm.mod.Hidden.Classes) {
+			r.spend(1)
 			if cls.Constructor != nil {
 				continue
 			}
@@ -78,10 +84,11 @@ func (r *resolver) constructorOf(ref classRef, seen map[*model.Class]bool) *mode
 	if ref.cls.Constructor != nil {
 		return ref.cls.Constructor
 	}
-	if seen[ref.cls] {
+	if seen[ref.cls] || len(seen) >= maxBaseDepth {
 		return nil
 	}
 	seen[ref.cls] = true
+	r.spend(1)
 
 	if d := ref.cls.Dataclass; d != nil && d.Init {
 		fields, ok := r.dataclassFields(ref, map[*model.Class]bool{})
@@ -101,7 +108,7 @@ func (r *resolver) constructorOf(ref classRef, seen map[*model.Class]bool) *mode
 // first, with a redeclared field keeping its place. A plain class in the chain
 // adds none, but its bases still count. ok is false if a base cannot be known.
 func (r *resolver) dataclassFields(ref classRef, seen map[*model.Class]bool) (fields []*model.DataclassField, ok bool) {
-	if seen[ref.cls] {
+	if seen[ref.cls] || len(seen) >= maxBaseDepth {
 		return nil, false
 	}
 	seen[ref.cls] = true
@@ -116,6 +123,7 @@ func (r *resolver) dataclassFields(ref classRef, seen map[*model.Class]bool) (fi
 			return nil, false
 		}
 		fields = slices.Clone(inherited)
+		r.spend(len(fields))
 	}
 	if d := ref.cls.Dataclass; d != nil {
 		for _, f := range d.Fields {

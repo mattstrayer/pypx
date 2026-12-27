@@ -1,12 +1,17 @@
 package goopy
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pypx/goopy/model"
+	"github.com/pypx/goopy/wheel"
 )
 
 // Hostile sources from the audit of goopy: each is a few kilobytes of Python that
@@ -134,3 +139,96 @@ func TestChainBelowTheCapIsKept(t *testing.T) {
 // maxChainForTest is a little under the parser's cap on chain links, which is not
 // exported: the test reads what a chain of that many links must come to.
 const maxChainForTest = 900
+
+// resolve extracts a package of generated files and returns what extractPackage does,
+// with the time it took.
+func resolve(t *testing.T, files map[string][]byte) (pkg *model.Package, err error, elapsed time.Duration) {
+	t.Helper()
+	start := time.Now()
+	pkg, err = extractPackage(context.Background(), "pkg", files, []string{"pkg"}, func(*model.Module) {})
+	return pkg, err, time.Since(start)
+}
+
+// A thousand modules that all re-export the same thousand names would publish a
+// million aliases from a few kilobytes of source. The package is refused as too
+// large, which the API reports as such, not as a failure to retry.
+func TestAliasFanOutIsRefusedAsTooLarge(t *testing.T) {
+	var big strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&big, "def f%d(): ...\n", i)
+	}
+	files := map[string][]byte{"pkg/__init__.py": nil, "pkg/_big.py": []byte(big.String())}
+	for i := range 1000 {
+		files[fmt.Sprintf("pkg/p%d.py", i)] = []byte("from ._big import *\n")
+	}
+	_, err, elapsed := resolve(t, files)
+	if !errors.Is(err, wheel.ErrTooLarge) {
+		t.Errorf("err = %v, want wheel.ErrTooLarge", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+}
+
+// A chain of private star imports that public modules read. Every module of the chain
+// binds the names of all the modules below it, so the work grows with the square of
+// the chain's length, and no real package has a chain of thousands. It is refused after
+// a bounded number of steps, not after minutes of work with the deadline long past.
+func TestStarImportChainIsRefusedAsTooLarge(t *testing.T) {
+	const chain, readers = 4000, 20
+	files := map[string][]byte{"pkg/__init__.py": []byte("from ._m0 import *\n")}
+	for i := range chain {
+		files[fmt.Sprintf("pkg/_m%d.py", i)] = []byte(fmt.Sprintf("from ._m%d import *\nx%d = 1\n", i+1, i))
+	}
+	for i := range readers {
+		files[fmt.Sprintf("pkg/p%d.py", i)] = []byte("from ._m0 import *\n")
+	}
+	_, err, elapsed := resolve(t, files)
+	if !errors.Is(err, wheel.ErrTooLarge) {
+		t.Errorf("err = %v, want wheel.ErrTooLarge", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+}
+
+// A chain of the length that real code has resolves in full. Past maxImportDepth hops
+// a re-export is not followed, with or without the limits on the resolver's work.
+func TestShortStarImportChainResolves(t *testing.T) {
+	const chain = 10
+	files := map[string][]byte{"pkg/__init__.py": []byte("from ._m0 import *\n")}
+	for i := range chain {
+		files[fmt.Sprintf("pkg/_m%d.py", i)] = []byte(fmt.Sprintf("from ._m%d import *\ndef f%d(): ...\n", i+1, i))
+	}
+	files[fmt.Sprintf("pkg/_m%d.py", chain)] = []byte("def last(): ...\n")
+	pkg, err, _ := resolve(t, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root *model.Module
+	for _, m := range pkg.Modules {
+		if m.Name == "pkg" {
+			root = m
+		}
+	}
+	if root == nil || len(root.Functions)+len(root.Aliases) != chain+1 {
+		t.Errorf("pkg exports %v, want the %d functions of the chain and last", root, chain)
+	}
+}
+
+// The resolver gives up when its context ends, wherever it stands.
+func TestResolverStopsWhenContextEnds(t *testing.T) {
+	var big strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&big, "def f%d(): ...\n", i)
+	}
+	files := map[string][]byte{"pkg/__init__.py": nil, "pkg/_big.py": []byte(big.String())}
+	for i := range 200 {
+		files[fmt.Sprintf("pkg/p%d.py", i)] = []byte("from ._big import *\n")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := extractPackage(ctx, "pkg", files, []string{"pkg"}, func(*model.Module) {}); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}

@@ -250,7 +250,7 @@ func TestDocsWork_ExtractionAboveBudgetRunsAlone(t *testing.T) {
 	h := docsCacheHandler(newTTLCache(), extract)
 	h.weigh = func(_ context.Context, name, _ string) (int64, error) {
 		if name == "enormous" {
-			return 10 * extractionBudget, nil
+			return maxExtractionWeight, nil
 		}
 		return 1, nil
 	}
@@ -730,5 +730,79 @@ func TestDocsWork_NameCaseSharesOneExtraction(t *testing.T) {
 
 	if got := calls.Load(); got != 1 {
 		t.Errorf("extract ran %d times, want 1", got)
+	}
+}
+
+// A release heavier than the ceiling is answered as too large, without a download.
+// A hostile 12 MiB wheel can hold 150 MiB of source, and a weight that was only
+// capped at the budget would run it.
+func TestDocsWork_ReleaseAboveTheCeilingIsTooLarge(t *testing.T) {
+	c := newTTLCache()
+	var calls atomic.Int32
+	h := docsCacheHandler(c, func(context.Context, string, string) (*model.Package, error) {
+		calls.Add(1)
+		return &model.Package{}, nil
+	})
+	// 150 MiB of source in a wheel of 12 MiB, as the audit built it.
+	h.weigh = func(context.Context, string, string) (int64, error) { return 162 << 20, nil }
+
+	_, data, err := h.docsAtVersion(context.Background(), "p", "1", false)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(string(data), `"reason":"too_large"`) {
+		t.Errorf("data = %s, want the too_large reason", data)
+	}
+	if calls.Load() != 0 {
+		t.Errorf("extract ran %d times, want 0", calls.Load())
+	}
+	if c.wrote(DocsErrKey("p", "1")) {
+		t.Error("an error key was written for a release that is too large for good")
+	}
+	if !h.budget.TryAcquire(extractionBudget) {
+		t.Error("budget still held")
+	}
+}
+
+// The package that fills the container the most and still extracts, pulumi-aws, is
+// below the ceiling.
+func TestDocsWork_HeaviestKnownPackageStillExtracts(t *testing.T) {
+	var calls atomic.Int32
+	h := docsCacheHandler(newTTLCache(), func(context.Context, string, string) (*model.Package, error) {
+		calls.Add(1)
+		return &model.Package{}, nil
+	})
+	h.weigh = func(context.Context, string, string) (int64, error) { return 132 << 20, nil } // pulumi-aws 7.58.0
+
+	if _, _, err := h.fetchDocsAtVersion(context.Background(), "pulumi-aws", "7.58.0"); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("extract ran %d times, want 1", calls.Load())
+	}
+}
+
+// Output past the size limit is the same for every try, so it is answered as too
+// large and cached, and the extraction is not repeated on each visit.
+func TestDocsWork_EncodedDocsAboveTheLimitAreTooLarge(t *testing.T) {
+	c := newTTLCache()
+	var calls atomic.Int32
+	h := docsCacheHandler(c, func(context.Context, string, string) (*model.Package, error) {
+		calls.Add(1)
+		return &model.Package{Modules: []*model.Module{{
+			Name:      "p",
+			Functions: []*model.Function{{Name: "f", Docstring: &model.Docstring{Text: strings.Repeat("x", 4096)}}},
+		}}}, nil
+	})
+	h.maxEncoded = 1 << 10
+
+	for range 2 {
+		_, data, err := h.docsAtVersion(context.Background(), "p", "1", false)
+		if err != nil || !strings.Contains(string(data), `"reason":"too_large"`) {
+			t.Fatalf("data = %s, err = %v, want the too_large reason", data, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Errorf("extract ran %d times, want 1", calls.Load())
 	}
 }
