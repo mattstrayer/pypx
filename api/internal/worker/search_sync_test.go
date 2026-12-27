@@ -160,8 +160,10 @@ func allRegisteredNames() []string {
 }
 
 // pypiFake serves /pypi/{name}/json with a summary and keywords derived from
-// the name, counting requests. failAfter, when positive, answers 503 to every
-// request past that many.
+// the registered name, counting requests. The client asks for the PEP 503
+// normalized name, as pypi.org takes it, and the answer carries the spelling the
+// project registered. failAfter, when positive, answers 503 to every request
+// past that many.
 type pypiFake struct {
 	total     atomic.Int32
 	failAfter int32
@@ -169,6 +171,11 @@ type pypiFake struct {
 
 func (p *pypiFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/pypi/"), "/json")
+	for _, registered := range allRegisteredNames() {
+		if pypi.NormalizeName(registered) == name {
+			name = registered
+		}
+	}
 	n := p.total.Add(1)
 	if p.failAfter > 0 && n > p.failAfter {
 		http.Error(w, "upstream down", http.StatusServiceUnavailable)
