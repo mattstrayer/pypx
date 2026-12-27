@@ -82,26 +82,24 @@ type VersionInfo struct {
 }
 
 // fetchPackage retrieves a PyPIResponse, using the raw cache to avoid redundant
-// upstream requests from both Get and GetVersions.
+// upstream requests from both Get and GetVersions. A stale entry is returned at
+// once and rebuilt in the background.
 func (h *PackageHandler) fetchPackage(ctx context.Context, name string) (*pypi.PyPIResponse, error) {
-	cacheKey := "raw:" + strings.ToLower(name)
+	return h.loadPackage(ctx, name)
+}
 
-	if data, _, err := h.cache.Get(cacheKey, packageTTL); err == nil && data != nil {
-		var resp pypi.PyPIResponse
-		if err := json.Unmarshal(data, &resp); err == nil {
-			return &resp, nil
-		}
-	}
-
-	resp, err := h.pypiClient.FetchPackage(ctx, name)
+// loadPackage reads the raw PyPI response through the cache.
+func (h *PackageHandler) loadPackage(ctx context.Context, name string, opts ...cache.LoadOption) (*pypi.PyPIResponse, error) {
+	resp, _, err := cache.LoadJSON(ctx, h.cache, "raw:"+strings.ToLower(name), packageTTL, func(ctx context.Context) (*pypi.PyPIResponse, bool, error) {
+		resp, err := h.pypiClient.FetchPackage(ctx, name)
+		return resp, false, err
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-
-	if encoded, err := json.Marshal(resp); err == nil {
-		h.cache.Set(cacheKey, encoded, packageTTL) //nolint:errcheck
+	if resp == nil {
+		return nil, errors.New("packages: cached raw response is null")
 	}
-
 	return resp, nil
 }
 
@@ -168,7 +166,10 @@ func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// Cache miss — fetch, enrich, and cache. singleflight collapses concurrent
 	// misses for the same package into one upstream call.
 	v, err, _ := h.sf.Do(cacheKey, func() (any, error) {
-		resp, err := h.fetchPackage(r.Context(), name)
+		// The page being built is stamped fresh for packageTTL, so it must come
+		// from a raw response that is fresh too, not a stale one served while a
+		// refresh runs.
+		resp, err := h.loadPackage(r.Context(), name, cache.RefetchStale())
 		if err != nil {
 			return nil, err
 		}

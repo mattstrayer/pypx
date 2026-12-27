@@ -3,6 +3,8 @@ package changelog_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pypx/api/internal/changelog"
@@ -129,6 +131,25 @@ func TestFileAdapter_ErrorPropagation(t *testing.T) {
 	}
 	if entries != nil {
 		t.Fatalf("expected nil entries on error, got %v", entries)
+	}
+}
+
+// A changelog file over the size cap stays over it, so the adapter reports "no
+// file" without an error. An error would make the registry's result incomplete
+// and keep the answer out of the cache, rebuilding it on every visit.
+func TestFileAdapter_OversizedFileIsNotAFailure(t *testing.T) {
+	a := &changelog.FileAdapter{
+		SourceName: "github_changelog_file",
+		FetchFn: func(_ context.Context) (string, string, error) {
+			return "", "", fmt.Errorf("github: owner/repo/CHANGELOG.md: %w", changelog.ErrFileTooLarge)
+		},
+	}
+	entries, err := a.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if entries != nil {
+		t.Fatalf("expected nil entries, got %v", entries)
 	}
 }
 
@@ -267,5 +288,62 @@ func TestTagsAdapter_CompareErrorSkipsPair(t *testing.T) {
 	}
 	if entries[0].TagName != "v1.1.0" {
 		t.Errorf("TagName = %q, want v1.1.0", entries[0].TagName)
+	}
+}
+
+// Source: the cache-refresh audit. A repository with 50 tags and no releases
+// cost 49 compare requests per cold changelog.
+func TestTagsAdapter_ComparesOnlyTheNewestTags(t *testing.T) {
+	tags := make([]changelog.TagData, 40)
+	for i := range tags {
+		tags[i] = changelog.TagData{Name: fmt.Sprintf("v1.%d.0", 40-i)}
+	}
+	var compares atomic.Int32
+	a := &changelog.TagsAdapter{
+		SourceName:  "github_tags",
+		FetchTagsFn: func(context.Context) ([]changelog.TagData, error) { return tags, nil },
+		FetchCompareFn: func(_ context.Context, older, newer string) (changelog.CompareResult, error) {
+			compares.Add(1)
+			return changelog.CompareResult{Messages: []string{"fix"}, HeadDate: "2024-01-01"}, nil
+		},
+		URLFmt:     "https://github.com/{ref}/compare/{older}...{newer}",
+		ProjectRef: "owner/repo",
+	}
+	entries, err := a.Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compares.Load() != 10 || len(entries) != 10 {
+		t.Errorf("compares = %d, entries = %d, want 10 each", compares.Load(), len(entries))
+	}
+	if entries[0].Version != "1.40.0" {
+		t.Errorf("first entry = %q, want the newest tag 1.40.0", entries[0].Version)
+	}
+}
+
+// A spent rate limit would fail every remaining compare the same way, so the
+// run ends at the first one instead of making nine more requests.
+func TestTagsAdapter_AbortEndsTheRun(t *testing.T) {
+	limited := errors.New("github: rate limited")
+	var compares atomic.Int32
+	a := &changelog.TagsAdapter{
+		SourceName: "github_tags",
+		FetchTagsFn: func(context.Context) ([]changelog.TagData, error) {
+			return []changelog.TagData{{Name: "v1.3.0"}, {Name: "v1.2.0"}, {Name: "v1.1.0"}, {Name: "v1.0.0"}}, nil
+		},
+		FetchCompareFn: func(context.Context, string, string) (changelog.CompareResult, error) {
+			compares.Add(1)
+			return changelog.CompareResult{}, fmt.Errorf("%w: %w", changelog.ErrAbort, limited)
+		},
+	}
+	entries, err := a.Fetch(context.Background())
+	if !errors.Is(err, limited) || !errors.Is(err, changelog.ErrAbort) {
+		t.Errorf("err = %v, want the rate-limit error wrapped in ErrAbort", err)
+	}
+	if entries != nil {
+		t.Errorf("entries = %v, want none", entries)
+	}
+	if compares.Load() != 1 {
+		t.Errorf("compares = %d, want 1", compares.Load())
 	}
 }

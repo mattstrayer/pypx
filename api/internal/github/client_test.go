@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pypx/api/internal/changelog"
 )
@@ -336,12 +338,15 @@ func TestFetchRepoInfoUserOwner(t *testing.T) {
 
 func TestFetchRawFile_ReturnsContent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/owner/repo/contents/CHANGELOG.md" {
+		switch r.URL.Path {
+		case "/repos/owner/repo/contents":
+			fmt.Fprint(w, `[{"name":"README.md","type":"file"},{"name":"CHANGELOG.md","type":"file"}]`)
+		case "/repos/owner/repo/contents/CHANGELOG.md":
 			w.Header().Set("Content-Type", "text/plain")
 			fmt.Fprint(w, "## 1.0.0\nSome content")
-			return
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
@@ -360,11 +365,14 @@ func TestFetchRawFile_ReturnsContent(t *testing.T) {
 
 func TestFetchRawFile_TriesFallbackNames(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/owner/repo/contents/CHANGES.md" {
+		switch r.URL.Path {
+		case "/repos/owner/repo/contents":
+			fmt.Fprint(w, `[{"name":"CHANGES.md","type":"file"}]`)
+		case "/repos/owner/repo/contents/CHANGES.md":
 			fmt.Fprint(w, "## 1.0.0\nfound it")
-			return
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
@@ -402,11 +410,14 @@ func TestFetchRawFile_OversizedFileIsRefused(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.URL.Path == "/repos/owner/repo/contents/CHANGELOG.md" {
+		switch r.URL.Path {
+		case "/repos/owner/repo/contents":
+			fmt.Fprint(w, `[{"name":"CHANGELOG.md","type":"file"},{"name":"CHANGES.md","type":"file"}]`)
+		case "/repos/owner/repo/contents/CHANGELOG.md":
 			fmt.Fprint(w, strings.Repeat("x", changelog.MaxFileBytes+1))
-			return
+		default:
+			fmt.Fprint(w, "## 1.0.0\nsmall")
 		}
-		fmt.Fprint(w, "## 1.0.0\nsmall")
 	}))
 	defer srv.Close()
 
@@ -419,8 +430,8 @@ func TestFetchRawFile_OversizedFileIsRefused(t *testing.T) {
 	if content != "" || filename != "" {
 		t.Errorf("got content of %d bytes and filename %q, want none", len(content), filename)
 	}
-	if n := requests.Load(); n != 1 {
-		t.Errorf("client made %d requests, want 1 (no fallback to CHANGES.md)", n)
+	if n := requests.Load(); n != 2 {
+		t.Errorf("client made %d requests, want 2 (the listing and CHANGELOG.md, no fallback to CHANGES.md)", n)
 	}
 }
 
@@ -482,5 +493,192 @@ func TestFetchCompare_ReturnsCommitMessages(t *testing.T) {
 	}
 	if headDate != "2024-03-15T12:00:00Z" {
 		t.Errorf("headDate = %q, want 2024-03-15T12:00:00Z", headDate)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Rate limits and call counts
+// ---------------------------------------------------------------------------
+
+// rateLimitedServer answers every request the way GitHub does once an
+// unauthenticated address has used its 60 requests an hour.
+func rateLimitedServer(calls *atomic.Int32, status int, extra map[string]string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-RateLimit-Limit", "60")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(20*time.Minute).Unix(), 10))
+		for k, v := range extra {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(status)
+		fmt.Fprint(w, `{"message":"API rate limit exceeded for 203.0.113.7. (But here's the good news: Authenticated requests get a higher rate limit.)","documentation_url":"https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting"}`)
+	}))
+}
+
+// Source: the cache-refresh audit. A 403 with no requests left was read as "no
+// releases", and the empty changelog was cached for a week.
+func TestRateLimit_IsAnErrorOnEveryCall(t *testing.T) {
+	calls := []struct {
+		name string
+		call func(c *Client) error
+	}{
+		{"releases", func(c *Client) error { _, err := c.FetchReleases(context.Background(), "o", "r"); return err }},
+		{"repo info", func(c *Client) error { _, err := c.FetchRepoInfo(context.Background(), "o", "r"); return err }},
+		{"contents", func(c *Client) error {
+			_, _, err := c.FetchRawFile(context.Background(), "o", "r", []string{"CHANGELOG.md"})
+			return err
+		}},
+		{"tags", func(c *Client) error { _, err := c.FetchTags(context.Background(), "o", "r"); return err }},
+		{"compare", func(c *Client) error {
+			_, _, err := c.FetchCompare(context.Background(), "o", "r", "v1", "v2")
+			return err
+		}},
+	}
+	statuses := []struct {
+		name   string
+		status int
+		extra  map[string]string
+	}{
+		{"403 with no requests left", http.StatusForbidden, nil},
+		{"403 secondary limit", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "12", "Retry-After": "30"}},
+		{"429", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}},
+	}
+	for _, st := range statuses {
+		for _, tc := range calls {
+			t.Run(st.name+"/"+tc.name, func(t *testing.T) {
+				var n atomic.Int32
+				srv := rateLimitedServer(&n, st.status, st.extra)
+				defer srv.Close()
+				if err := tc.call(NewClient(WithBaseURL(srv.URL))); !errors.Is(err, ErrRateLimited) {
+					t.Errorf("err = %v, want ErrRateLimited", err)
+				}
+			})
+		}
+	}
+}
+
+// Once GitHub says the limit is spent, later calls fail at once without asking
+// again until the reset time it named.
+func TestRateLimit_PausesLaterCallsUntilReset(t *testing.T) {
+	var n atomic.Int32
+	srv := rateLimitedServer(&n, http.StatusForbidden, nil)
+	defer srv.Close()
+	c := NewClient(WithBaseURL(srv.URL))
+
+	if _, err := c.FetchReleases(context.Background(), "o", "r"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("first call: %v", err)
+	}
+	if _, err := c.FetchTags(context.Background(), "o", "r"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("second call: %v", err)
+	}
+	if _, _, err := c.FetchRawFile(context.Background(), "o", "r", []string{"CHANGELOG.md"}); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("third call: %v", err)
+	}
+	if n.Load() != 1 {
+		t.Errorf("requests reaching GitHub = %d, want 1", n.Load())
+	}
+}
+
+// A 403 that is not a rate limit still means "this repository is not
+// accessible", which is an answer and may be cached.
+func TestForbiddenWithoutRateLimitIsStillEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "41")
+		http.Error(w, `{"message":"Repository access blocked"}`, http.StatusForbidden)
+	}))
+	defer srv.Close()
+	c := NewClient(WithBaseURL(srv.URL))
+
+	if releases, err := c.FetchReleases(context.Background(), "o", "r"); err != nil || len(releases) != 0 {
+		t.Errorf("releases = %v, %v, want none and no error", releases, err)
+	}
+	if tags, err := c.FetchTags(context.Background(), "o", "r"); err != nil || len(tags) != 0 {
+		t.Errorf("tags = %v, %v, want none and no error", tags, err)
+	}
+	if info, err := c.FetchRepoInfo(context.Background(), "o", "r"); err != nil || info != nil {
+		t.Errorf("repo info = %v, %v, want nil and no error", info, err)
+	}
+}
+
+func TestFetchTags_ServerErrorIsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	tags, err := NewClient(WithBaseURL(srv.URL)).FetchTags(context.Background(), "o", "r")
+	if err == nil {
+		t.Errorf("tags = %v, nil error; a 502 must not read as 'no tags'", tags)
+	}
+}
+
+// Twelve candidate names used to cost up to twelve requests. One listing and one
+// file read is two, and the listing may differ in case from the candidates.
+func TestFetchRawFile_ListsOnceAndMatchesCaseInsensitively(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.EscapedPath())
+		switch r.URL.EscapedPath() {
+		case "/repos/pallets/click/contents":
+			fmt.Fprint(w, `[{"name":"docs","type":"dir"},{"name":"CHANGES.rst","type":"file"},{"name":"README.rst","type":"file"}]`)
+		case "/repos/pallets/click/contents/CHANGES.rst":
+			fmt.Fprint(w, "Version 8.1.7\n-------------\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	candidates := []string{"CHANGELOG.md", "CHANGELOG", "Changes.rst", "CHANGES.rst", "HISTORY.md", "NEWS.md"}
+	content, name, err := NewClient(WithBaseURL(srv.URL)).FetchRawFile(context.Background(), "pallets", "click", candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "CHANGES.rst" || content == "" {
+		t.Errorf("got %q (%d bytes), want CHANGES.rst", name, len(content))
+	}
+	if len(paths) != 2 {
+		t.Errorf("requests = %v, want exactly the listing and the file", paths)
+	}
+}
+
+func TestFetchRawFile_NoMatchCostsOneRequest(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		fmt.Fprint(w, `[{"name":"README.md","type":"file"},{"name":"CHANGELOG.md","type":"dir"}]`)
+	}))
+	defer srv.Close()
+
+	content, name, err := NewClient(WithBaseURL(srv.URL)).FetchRawFile(context.Background(), "o", "r", []string{"CHANGELOG.md", "HISTORY.md"})
+	if err != nil || content != "" || name != "" {
+		t.Errorf("got %q %q %v, want nothing (a directory named CHANGELOG.md is not a file)", content, name, err)
+	}
+	if n.Load() != 1 {
+		t.Errorf("requests = %d, want 1", n.Load())
+	}
+}
+
+// A file name comes from the repository's own listing, so it is escaped as one
+// path segment and cannot reach another endpoint.
+func TestFetchRawFile_EscapesTheListedName(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() == "/repos/o/r/contents" {
+			fmt.Fprint(w, `[{"name":"CHANGELOG.md?x=1#y","type":"file"}]`)
+			return
+		}
+		got = r.URL.EscapedPath()
+		fmt.Fprint(w, "body")
+	}))
+	defer srv.Close()
+
+	if _, _, err := NewClient(WithBaseURL(srv.URL)).FetchRawFile(context.Background(), "o", "r", []string{"changelog.md?x=1#y"}); err != nil {
+		t.Fatal(err)
+	}
+	if got != "/repos/o/r/contents/CHANGELOG.md%3Fx=1%23y" {
+		t.Errorf("file path = %q", got)
 	}
 }

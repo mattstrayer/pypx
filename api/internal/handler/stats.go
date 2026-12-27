@@ -2,8 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"sort"
@@ -65,61 +63,48 @@ func NewStatsHandler(statsClient *stats.Client, c cache.Cacher) *StatsHandler {
 	return &StatsHandler{stats: statsClient, cache: c}
 }
 
-// resolveStats obtains a CombinedStats for name, using the cache when
-// available (stale-while-revalidate: stale data is returned immediately and
-// refreshed in the background) and fetching synchronously on a miss. It
-// returns the decoded CombinedStats and the raw encoded JSON bytes (needed by
-// Get to avoid a redundant re-encode); ok is false if fetching failed.
-func (h *StatsHandler) resolveStats(r *http.Request, name string) (combined CombinedStats, encoded []byte, ok bool) {
+// resolveStats obtains a CombinedStats for name. A stale answer is returned at
+// once and rebuilt in the background; a miss is fetched once however many
+// visitors ask for it. It returns the decoded CombinedStats, the encoded JSON
+// (needed by Get to avoid a redundant re-encode) and whether the answer is fresh;
+// ok is false if fetching failed.
+func (h *StatsHandler) resolveStats(r *http.Request, name string) (combined CombinedStats, encoded []byte, fresh, ok bool) {
 	period, cfg := parsePeriod(r.URL.Query().Get("period"))
 	cacheKey := "stats:" + strings.ToLower(name) + ":" + period
 
-	// Check cache — serve stale data rather than blocking on a re-fetch.
-	if data, fresh, err := h.cache.Get(cacheKey, statsTTL); err == nil && data != nil {
-		// Unmarshal before triggering any background refresh: a corrupt entry
-		// must take only the synchronous fetch path below, not both a
-		// background refresh AND a synchronous re-fetch.
-		if err := json.Unmarshal(data, &combined); err == nil {
-			if !fresh {
-				// Background revalidation: re-fetch and update cache silently.
-				// cache.RefreshInBackground deduplicates concurrent refreshes for
-				// the same key via singleflight. fetchAndCache already calls
-				// h.cache.Set internally; returning the encoded bytes here causes
-				// an idempotent second write with the same value, which is harmless.
-				cache.RefreshInBackground(h.cache, cacheKey, statsTTL, func() ([]byte, error) {
-					refreshed := h.fetchAndCache(context.Background(), name, period, cfg, cacheKey)
-					if refreshed == nil {
-						return nil, fmt.Errorf("background stats refresh failed for %q/%s", name, period)
-					}
-					return refreshed, nil
-				})
-			}
-			return combined, data, true
-		}
-		// Fall through to a synchronous fetch if the cached blob is corrupt.
+	combined, entry, err := cache.LoadJSON(r.Context(), h.cache, cacheKey, statsTTL, func(ctx context.Context) (CombinedStats, bool, error) {
+		return h.fetchStats(ctx, name, period, cfg)
+	})
+	if err != nil {
+		log.Printf("stats: load %q: %v", cacheKey, err)
+		return CombinedStats{}, nil, false, false
 	}
+	return combined, entry.Data, entry.Fresh, true
+}
 
-	// Cache miss — fetch synchronously.
-	encoded = h.fetchAndCache(r.Context(), name, period, cfg, cacheKey)
-	if encoded == nil {
-		return CombinedStats{}, nil, false
+// statsCacheControl lets a client keep a fresh answer for the full TTL and a
+// stale or partial one for a minute, so an empty chart caused by one failed
+// pypistats call is not kept for a day.
+func statsCacheControl(fresh bool) string {
+	if fresh {
+		return "public, max-age=86400"
 	}
-	if err := json.Unmarshal(encoded, &combined); err != nil {
-		return CombinedStats{}, nil, false
-	}
-	return combined, encoded, true
+	return "public, max-age=60"
 }
 
 // Get handles GET /api/packages/{name}/stats?period=4w.
 func (h *StatsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
-	_, encoded, ok := h.resolveStats(r, name)
+	if !validateName(w, name) {
+		return
+	}
+	_, encoded, fresh, ok := h.resolveStats(r, name)
 	if !ok {
 		http.Error(w, "failed to encode response", http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", statsCacheControl(fresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
@@ -127,7 +112,10 @@ func (h *StatsHandler) Get(w http.ResponseWriter, r *http.Request) {
 // GetText handles GET /api/packages/{name}/stats.txt?period=4w.
 func (h *StatsHandler) GetText(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
-	combined, _, ok := h.resolveStats(r, name)
+	if !validateName(w, name) {
+		return
+	}
+	combined, _, fresh, ok := h.resolveStats(r, name)
 	if !ok {
 		http.Error(w, "failed to fetch stats", http.StatusInternalServerError)
 		return
@@ -147,7 +135,7 @@ func (h *StatsHandler) GetText(w http.ResponseWriter, r *http.Request) {
 
 	body := textfmt.FormatStats(input)
 
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", statsCacheControl(fresh))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }
@@ -275,9 +263,12 @@ func aggregateByCategory(data []stats.DataPoint, topN int) []stats.DataPoint {
 	return result
 }
 
-// fetchAndCache fetches all stat types from pypistats.org, filters by period,
-// aggregates, stores in cache, and returns the encoded JSON.
-func (h *StatsHandler) fetchAndCache(ctx context.Context, name, period string, cfg periodConfig, cacheKey string) []byte {
+// fetchStats fetches all stat types from pypistats.org, filters by period and
+// aggregates them. partial is true when any call failed (pypistats answers 429
+// past 60 requests a minute) or nothing came back: a chart drawn from what was
+// left would look final, and an empty one is the usual sign of an upstream
+// error.
+func (h *StatsHandler) fetchStats(ctx context.Context, name, period string, cfg periodConfig) (combined CombinedStats, partial bool, err error) {
 	lower := strings.ToLower(name)
 	cutoff := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -cfg.days)
 
@@ -285,16 +276,19 @@ func (h *StatsHandler) fetchAndCache(ctx context.Context, name, period string, c
 
 	if resp, err := h.stats.FetchOverall(ctx, lower); err != nil {
 		log.Printf("stats: FetchOverall(%q) error: %v", name, err)
+		partial = true
 	} else {
 		rawOverall = resp.Data
 	}
 	if resp, err := h.stats.FetchPythonVersions(ctx, lower); err != nil {
 		log.Printf("stats: FetchPythonVersions(%q) error: %v", name, err)
+		partial = true
 	} else {
 		rawPython = resp.Data
 	}
 	if resp, err := h.stats.FetchSystem(ctx, lower); err != nil {
 		log.Printf("stats: FetchSystem(%q) error: %v", name, err)
+		partial = true
 	} else {
 		rawSystem = resp.Data
 	}
@@ -308,7 +302,7 @@ func (h *StatsHandler) fetchAndCache(ctx context.Context, name, period string, c
 	pythonVersions := aggregateByCategory(filteredPython, cfg.pythonTopN)
 	systems := aggregateByCategory(filteredSystem, 0)
 
-	combined := CombinedStats{
+	combined = CombinedStats{
 		Package:        name,
 		Period:         period,
 		DateRange:      computeDateRange(filteredOverall, filteredPython, filteredSystem),
@@ -316,17 +310,8 @@ func (h *StatsHandler) fetchAndCache(ctx context.Context, name, period string, c
 		PythonVersions: pythonVersions,
 		Systems:        systems,
 	}
-
-	encoded, err := json.Marshal(combined)
-	if err != nil {
-		log.Printf("stats: json.Marshal(%q) error: %v", name, err)
-		return nil
+	if len(overall) == 0 && len(pythonVersions) == 0 && len(systems) == 0 {
+		partial = true
 	}
-
-	// Don't cache empty results — they're likely caused by transient upstream
-	// errors and would block retries for the entire TTL.
-	if len(overall) > 0 || len(pythonVersions) > 0 || len(systems) > 0 {
-		h.cache.Set(cacheKey, encoded, statsTTL) //nolint:errcheck
-	}
-	return encoded
+	return combined, partial, nil
 }

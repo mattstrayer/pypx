@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/pypx/api/internal/changelog"
@@ -69,6 +70,10 @@ func NewTagsSource(c *Client, owner, repo string) changelog.Source {
 		},
 		FetchCompareFn: func(ctx context.Context, older, newer string) (changelog.CompareResult, error) {
 			messages, headDate, err := c.FetchCompare(ctx, owner, repo, older, newer)
+			if errors.Is(err, ErrRateLimited) {
+				// Every later pair would be refused too.
+				return changelog.CompareResult{}, fmt.Errorf("%w: %w", changelog.ErrAbort, err)
+			}
 			if err != nil {
 				return changelog.CompareResult{}, err
 			}

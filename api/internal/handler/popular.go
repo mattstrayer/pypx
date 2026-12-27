@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -45,81 +44,47 @@ func parsePopularLimit(r *http.Request) int {
 	return limit
 }
 
-// fetchAndCachePopular runs a live TopByDownloads query, JSON-encodes the
-// result, and stores it under cacheKey (unless empty — see below). Mirrors
-// stats.go's fetchAndCache.
-func (h *PopularHandler) fetchAndCachePopular(limit int, cacheKey string) ([]byte, error) {
-	// Not a request's context: the result is cached for every later visitor, and
-	// a background refresh outlives the request that started it.
-	results, err := h.index.TopByDownloads(context.Background(), limit)
-	if err != nil {
-		return nil, err
-	}
-
-	encoded, err := json.Marshal(results)
-	if err != nil {
-		return nil, err
-	}
-
-	// Only cache non-empty results. An empty slice means downloads haven't synced
-	// yet; caching it would lock in the empty state until the entry expires.
-	if len(results) > 0 {
-		h.cache.Set(cacheKey, encoded, popularTTL) //nolint:errcheck
-	}
-
-	return encoded, nil
-}
-
-// resolvePopular obtains the top-by-downloads JSON for limit, using the cache
-// when available (stale-while-revalidate: stale data is returned immediately
-// and refreshed in the background) and fetching live on a miss. This is the
-// single cache entry ("popular:{limit}") shared by both Get and GetText,
-// mirroring stats.go's resolveStats — GetText unmarshals the same JSON blob
-// rather than keeping its own rendered-TSV cache entry.
-func (h *PopularHandler) resolvePopular(limit int) (results []search.PackageEntry, encoded []byte, ok bool) {
+// resolvePopular obtains the top-by-downloads list for limit. A stale answer is
+// returned at once and rebuilt in the background; a miss is built once however
+// many visitors ask for it. This is the single cache entry ("popular:{limit}")
+// shared by both Get and GetText, mirroring stats.go's resolveStats — GetText
+// unmarshals the same JSON blob rather than keeping its own rendered-TSV entry.
+// An empty list means downloads have not synced yet; it is served but held
+// only briefly, so it does not lock in the empty state for the whole TTL.
+func (h *PopularHandler) resolvePopular(ctx context.Context, limit int) (results []search.PackageEntry, encoded []byte, fresh, ok bool) {
 	cacheKey := fmt.Sprintf("popular:%d", limit)
 
-	if data, fresh, err := h.cache.Get(cacheKey, popularTTL); err == nil && len(data) > 2 {
-		// len(data) > 2 skips a cached empty array ("[]") — that means downloads
-		// hadn't synced yet when it was stored; fall through to a live query.
-		if err := json.Unmarshal(data, &results); err == nil {
-			if !fresh {
-				// Stale-while-revalidate: refresh in the background.
-				// cache.RefreshInBackground deduplicates concurrent refreshes for
-				// the same key via singleflight.
-				cache.RefreshInBackground(h.cache, cacheKey, popularTTL, func() ([]byte, error) {
-					return h.fetchAndCachePopular(limit, cacheKey)
-				})
-			}
-			return results, data, true
-		}
-		// Fall through to a live query if the cached blob is corrupt.
-	}
-
-	encoded, err := h.fetchAndCachePopular(limit, cacheKey)
+	results, entry, err := cache.LoadJSON(ctx, h.cache, cacheKey, popularTTL, func(ctx context.Context) ([]search.PackageEntry, bool, error) {
+		results, err := h.index.TopByDownloads(ctx, limit)
+		return results, len(results) == 0, err
+	})
 	if err != nil {
-		log.Printf("popular: TopByDownloads error: %v", err)
-		return nil, nil, false
+		log.Printf("popular: load %q: %v", cacheKey, err)
+		return nil, nil, false, false
 	}
-	if err := json.Unmarshal(encoded, &results); err != nil {
-		log.Printf("popular: json.Unmarshal error: %v", err)
-		return nil, nil, false
-	}
+	return results, entry.Data, entry.Fresh, true
+}
 
-	return results, encoded, true
+// popularCacheControl lets a client keep a fresh list for the full TTL and a
+// stale or empty one for a minute.
+func popularCacheControl(fresh bool) string {
+	if fresh {
+		return "public, max-age=21600"
+	}
+	return "public, max-age=60"
 }
 
 // Get handles GET /api/popular?limit=12.
 func (h *PopularHandler) Get(w http.ResponseWriter, r *http.Request) {
 	limit := parsePopularLimit(r)
 
-	_, encoded, ok := h.resolvePopular(limit)
+	_, encoded, fresh, ok := h.resolvePopular(r.Context(), limit)
 	if !ok {
 		http.Error(w, "failed to fetch popular packages", http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=21600")
+	w.Header().Set("Cache-Control", popularCacheControl(fresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
@@ -132,7 +97,7 @@ func (h *PopularHandler) Get(w http.ResponseWriter, r *http.Request) {
 func (h *PopularHandler) GetText(w http.ResponseWriter, r *http.Request) {
 	limit := parsePopularLimit(r)
 
-	results, _, ok := h.resolvePopular(limit)
+	results, _, fresh, ok := h.resolvePopular(r.Context(), limit)
 	if !ok {
 		http.Error(w, "failed to fetch popular packages", http.StatusInternalServerError)
 		return
@@ -140,7 +105,7 @@ func (h *PopularHandler) GetText(w http.ResponseWriter, r *http.Request) {
 
 	body := textfmt.FormatSearch(results)
 
-	w.Header().Set("Cache-Control", "public, max-age=21600")
+	w.Header().Set("Cache-Control", popularCacheControl(fresh))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }

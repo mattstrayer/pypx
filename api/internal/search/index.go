@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pypx/api/internal/sqlitedsn"
 	_ "modernc.org/sqlite"
 )
 
@@ -32,19 +33,9 @@ type Index struct {
 // NewIndex opens (or creates) a SQLite database at dsn and initialises the
 // FTS5 virtual table and companion meta table.
 func NewIndex(dsn string) (*Index, error) {
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", sqlitedsn.WriteTx(dsn))
 	if err != nil {
 		return nil, fmt.Errorf("search: open db: %w", err)
-	}
-
-	// Enable WAL for better concurrent read performance (no-op for :memory:).
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("search: set WAL: %w", err)
-	}
-	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("search: set busy_timeout: %w", err)
 	}
 
 	db.SetMaxOpenConns(25)

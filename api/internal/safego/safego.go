@@ -52,7 +52,15 @@ func Panics() int64 {
 // a function called by the deferred function calls it.
 func recoverPanic(label string) {
 	if p := recover(); p != nil {
-		n := panics.Add(1)
-		log.Printf("safego: recovered panic in %s (panic %d since start): %v\n%s", label, n, p, debug.Stack())
+		Recovered(label, p)
 	}
+}
+
+// Recovered logs and counts a panic that the caller recovered itself. A
+// function that singleflight runs on its own goroutine cannot go through Go, but
+// its panics belong in the same count. Call it from the deferred function that
+// recovers, so the logged stack still shows the panic.
+func Recovered(label string, p any) {
+	n := panics.Add(1)
+	log.Printf("safego: recovered panic in %s (panic %d since start): %v\n%s", label, n, p, debug.Stack())
 }

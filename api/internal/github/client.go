@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pypx/api/internal/changelog"
@@ -142,12 +145,32 @@ type ghOrgUser struct {
 	Name string `json:"name"`
 }
 
+// ErrRateLimited is returned when GitHub has refused a request because the rate
+// limit is spent, and by every later call until the limit resets. Such a call
+// makes no request.
+var ErrRateLimited = errors.New("github: rate limited")
+
+const (
+	// defaultLimitWait applies when a rate-limit answer names no reset time.
+	defaultLimitWait = time.Minute
+	// maxLimitWait caps how long one answer can silence the client, so a bad
+	// clock or header cannot disable GitHub for good.
+	maxLimitWait = time.Hour
+)
+
 // Client fetches release data from the GitHub API.
 type Client struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
 	breaker    *circuitbreaker.Breaker
+
+	// limitMu guards limitedUntil: while it is in the future, GitHub has said the
+	// rate limit is spent. Without the gate every cold page keeps spending
+	// requests that are certain to be refused, and each refusal looks like an
+	// empty answer.
+	limitMu      sync.Mutex
+	limitedUntil time.Time
 }
 
 // Option is a functional option for configuring a Client.
@@ -182,33 +205,87 @@ func NewClient(opts ...Option) *Client {
 	return c
 }
 
-// FetchReleases retrieves up to 100 releases for the given owner/repo.
-// It returns an empty slice (not an error) on 404 or 403 responses.
-func (c *Client) FetchReleases(ctx context.Context, owner, repo string) ([]Release, error) {
-	if err := c.breaker.Allow(); err != nil {
-		return nil, fmt.Errorf("github: %w", err)
+// get issues an authenticated GET. A rate-limit answer closes the gate and is
+// returned as ErrRateLimited; any other status is left for the caller to read.
+func (c *Client) get(ctx context.Context, rawURL, accept string) (*http.Response, error) {
+	if until := c.limitedFor(); until.After(time.Now()) {
+		return nil, fmt.Errorf("%w until %s", ErrRateLimited, until.UTC().Format(time.RFC3339))
 	}
 
-	url := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100", c.baseURL, owner, repo)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("github: failed to build request: %w", err)
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Accept", accept)
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		c.breaker.RecordFailure()
+		return nil, err
+	}
+	if until, limited := rateLimitReset(resp, time.Now()); limited {
+		_ = resp.Body.Close()
+		c.limitMu.Lock()
+		c.limitedUntil = until
+		c.limitMu.Unlock()
+		return nil, fmt.Errorf("%w until %s", ErrRateLimited, until.UTC().Format(time.RFC3339))
+	}
+	return resp, nil
+}
+
+func (c *Client) limitedFor() time.Time {
+	c.limitMu.Lock()
+	defer c.limitMu.Unlock()
+	return c.limitedUntil
+}
+
+// rateLimitReset reports whether resp is GitHub's rate-limit answer and, if so,
+// when to try again. GitHub signals the primary limit with 403 and
+// X-RateLimit-Remaining 0, and the secondary limit with 403 or 429 and
+// Retry-After. A 403 without either is an ordinary refusal (a blocked or
+// private repository).
+func rateLimitReset(resp *http.Response, now time.Time) (time.Time, bool) {
+	limited := resp.StatusCode == http.StatusTooManyRequests ||
+		(resp.StatusCode == http.StatusForbidden &&
+			(resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != ""))
+	if !limited {
+		return time.Time{}, false
+	}
+
+	until := now.Add(defaultLimitWait)
+	if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs > 0 {
+		until = now.Add(time.Duration(secs) * time.Second)
+	} else if epoch, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		if reset := time.Unix(epoch, 0); reset.After(now) {
+			until = reset
+		}
+	}
+	if latest := now.Add(maxLimitWait); until.After(latest) {
+		until = latest
+	}
+	return until, true
+}
+
+// FetchReleases retrieves up to 100 releases for the given owner/repo.
+// It returns an empty slice (not an error) on 404 or 403 responses, and
+// ErrRateLimited when GitHub's rate limit is spent.
+func (c *Client) FetchReleases(ctx context.Context, owner, repo string) ([]Release, error) {
+	if err := c.breaker.Allow(); err != nil {
+		return nil, fmt.Errorf("github: %w", err)
+	}
+
+	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100", c.baseURL, owner, repo), acceptJSON)
+	if err != nil {
+		c.recordOutcome(err)
 		return nil, fmt.Errorf("github: request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
 		// Not a service failure — repo simply doesn't exist or isn't accessible.
+		c.breaker.RecordSuccess()
 		return []Release{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -237,33 +314,39 @@ func (c *Client) FetchReleases(ctx context.Context, owner, repo string) ([]Relea
 	return releases, nil
 }
 
+// recordOutcome tells the breaker how a failed request ended. A rate limit
+// means GitHub answered, so it is not an outage; anything else is.
+func (c *Client) recordOutcome(err error) {
+	if errors.Is(err, ErrRateLimited) {
+		c.breaker.RecordSuccess()
+		return
+	}
+	c.breaker.RecordFailure()
+}
+
+const (
+	acceptJSON = "application/vnd.github+json"
+	acceptRaw  = "application/vnd.github.raw+json"
+)
+
 // FetchRepoInfo retrieves health signals for owner/repo.
-// Returns nil (no error) on 404 or 403 — the package simply has no GitHub repo.
+// Returns nil (no error) on 404 or 403 — the package simply has no GitHub repo —
+// and ErrRateLimited when GitHub's rate limit is spent.
 func (c *Client) FetchRepoInfo(ctx context.Context, owner, repo string) (*RepoInfo, error) {
 	if err := c.breaker.Allow(); err != nil {
 		return nil, fmt.Errorf("github: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/repos/%s/%s", c.baseURL, owner, repo)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s", c.baseURL, owner, repo), acceptJSON)
 	if err != nil {
-		return nil, fmt.Errorf("github: build request: %w", err)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		c.breaker.RecordFailure()
+		c.recordOutcome(err)
 		return nil, fmt.Errorf("github: repo request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
 		// Not a service failure — repo simply doesn't exist or isn't accessible.
+		c.breaker.RecordSuccess()
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -298,64 +381,78 @@ func (c *Client) FetchRepoInfo(ctx context.Context, owner, repo string) (*RepoIn
 	}, nil
 }
 
-// FetchRawFile tries each candidate filename in order and returns the content and
-// matched filename of the first one found. Returns ("", "", nil) if none exist
-// and changelog.ErrFileTooLarge when the first one found is over the size cap.
+// FetchRawFile returns the content and name of the first candidate filename the
+// repository root holds, matched without regard to case ("Changelog.md" matches
+// "CHANGELOG.md") and tried in the order given. It lists the root once and then
+// fetches the one file, two requests however many names are candidates.
+// Returns ("", "", nil) if none exist, changelog.ErrFileTooLarge when the file
+// found is over the size cap, and another error when GitHub could not say.
 func (c *Client) FetchRawFile(ctx context.Context, owner, repo string, candidates []string) (content, filename string, err error) {
-	for _, name := range candidates {
-		url := fmt.Sprintf("%s/repos/%s/%s/contents/%s", c.baseURL, owner, repo, name)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			continue
+	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/contents", c.baseURL, owner, repo), acceptJSON)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", "", nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("github: contents listing returned %d for %s/%s", resp.StatusCode, owner, repo)
+	}
+
+	var listing []struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
+		return "", "", fmt.Errorf("github: decode contents listing: %w", err)
+	}
+
+	for _, want := range candidates {
+		for _, entry := range listing {
+			if entry.Type == "file" && strings.EqualFold(entry.Name, want) {
+				return c.fetchFile(ctx, owner, repo, entry.Name)
+			}
 		}
-		req.Header.Set("Accept", "application/vnd.github.raw+json")
-		if c.token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
-		}
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			continue
-		}
-		if resp.StatusCode == http.StatusNotFound {
-			_ = resp.Body.Close()
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			_ = resp.Body.Close()
-			continue
-		}
-		content, err := changelog.ReadFile(resp.Body)
-		_ = resp.Body.Close()
-		if errors.Is(err, changelog.ErrFileTooLarge) {
-			// Stop here: a later candidate would be a different file, and the
-			// repository has already shown it holds an oversized one.
-			return "", "", fmt.Errorf("github: %s/%s/%s: %w", owner, repo, name, err)
-		}
-		if err != nil {
-			continue
-		}
-		return content, name, nil
 	}
 	return "", "", nil
 }
 
-// FetchTags retrieves up to 50 tags for owner/repo, filtering to version-like tags.
-func (c *Client) FetchTags(ctx context.Context, owner, repo string) ([]Tag, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/tags?per_page=50", c.baseURL, owner, repo)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// fetchFile returns the raw content of one file at the repository root. name
+// comes from a listing the repository controls, so it is escaped as one path
+// segment.
+func (c *Client) fetchFile(ctx context.Context, owner, repo, name string) (content, filename string, err error) {
+	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/contents/%s", c.baseURL, owner, repo, url.PathEscape(name)), acceptRaw)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", "", nil
 	}
-	resp, err := c.httpClient.Do(req)
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("github: file %s returned %d for %s/%s", name, resp.StatusCode, owner, repo)
+	}
+	content, err = changelog.ReadFile(resp.Body)
+	if err != nil {
+		return "", "", fmt.Errorf("github: %s/%s/%s: %w", owner, repo, name, err)
+	}
+	return content, name, nil
+}
+
+// FetchTags retrieves up to 50 tags for owner/repo, filtering to version-like tags.
+// A repository that does not exist has no tags; any other failure is an error.
+func (c *Client) FetchTags(ctx context.Context, owner, repo string) ([]Tag, error) {
+	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/tags?per_page=50", c.baseURL, owner, repo), acceptJSON)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
 		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("github: tags returned %d for %s/%s", resp.StatusCode, owner, repo)
 	}
 
 	var raw []struct {
@@ -380,15 +477,7 @@ func (c *Client) FetchTags(ctx context.Context, owner, repo string) ([]Tag, erro
 // FetchCompare retrieves commit messages between base and head refs, filtering
 // noise commits. Returns the messages and the date of the head commit.
 func (c *Client) FetchCompare(ctx context.Context, owner, repo, base, head string) (messages []string, headDate string, err error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/compare/%s...%s", c.baseURL, owner, repo, base, head)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/compare/%s...%s", c.baseURL, owner, repo, base, head), acceptJSON)
 	if err != nil {
 		return nil, "", err
 	}
@@ -439,18 +528,8 @@ func (c *Client) fetchOwnerName(ctx context.Context, login string, isOrg bool) s
 	if isOrg {
 		path = "orgs"
 	}
-	url := fmt.Sprintf("%s/%s/%s", c.baseURL, path, login)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return login
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.get(ctx, fmt.Sprintf("%s/%s/%s", c.baseURL, path, login), acceptJSON)
 	if err != nil {
 		return login
 	}

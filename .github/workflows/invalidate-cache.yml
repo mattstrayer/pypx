@@ -52,12 +52,21 @@ jobs:
           #!/bin/sh
           set -eu
           apk add --no-cache sqlite > /dev/null 2>&1
-          BEFORE=$(sqlite3 /data/pypx.db "SELECT count(*) FROM cache WHERE key LIKE '${1}%'")
-          sqlite3 /data/pypx.db "DELETE FROM cache WHERE key LIKE '${1}%'"
+          # The API holds this database open; wait for its writers instead of
+          # failing at once on a locked file.
+          BEFORE=$(sqlite3 -cmd '.timeout 5000' /data/pypx.db "SELECT count(*) FROM cache WHERE key LIKE '${1}%'")
+          sqlite3 -cmd '.timeout 5000' /data/pypx.db "DELETE FROM cache WHERE key LIKE '${1}%'"
           echo "Purged $BEFORE cache entries matching '${1}%'"
           SCRIPT
           chmod +x /tmp/purge.sh
 
-          # Copy script to droplet and run inside a temporary container
+          # Copy script to droplet and run inside a temporary container. The image
+          # is the one the API image is built on, pinned by digest.
           scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new /tmp/purge.sh root@$HOST:/tmp/purge.sh
-          $SSH "docker run --rm -v pypx_api_data:/data -v /tmp/purge.sh:/purge.sh alpine:3.20 sh /purge.sh '$PREFIX'"
+          $SSH "docker run --rm -v pypx_api_data:/data -v /tmp/purge.sh:/purge.sh alpine:3.25@sha256:5cae533270ab7301a6d13ec3c452b0c9e5b5072dd042cd66a03b3d870b7ee0f1 sh /purge.sh '$PREFIX'"
+
+          # The API answers from a memory tier that sits in front of this database,
+          # so the deleted rows keep being served until that tier is dropped. The
+          # server clears it on SIGHUP.
+          $SSH "cd /opt/pypx && docker compose kill -s HUP api"
+          echo "Cleared the API's memory cache"

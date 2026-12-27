@@ -7,8 +7,15 @@ package changelog
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strings"
 )
+
+// maxTagPairs caps the compare requests one TagsAdapter run makes. A repository
+// with tags and no releases would otherwise cost a request per tag, 49 for the
+// 50 tags GitHub returns, more than an hour's unauthenticated allowance.
+const maxTagPairs = 10
 
 // ReleaseData is the forge-agnostic release shape accepted by ReleasesAdapter.
 // Each forge constructor maps its native release type into this struct.
@@ -68,6 +75,12 @@ func (a *FileAdapter) Name() string { return a.SourceName }
 
 func (a *FileAdapter) Fetch(ctx context.Context) ([]Entry, error) {
 	content, filename, err := a.FetchFn(ctx)
+	if errors.Is(err, ErrFileTooLarge) {
+		// The file stays over the cap however often it is read, so this is a
+		// settled "no usable file", not a failure that makes the result incomplete.
+		log.Printf("changelog: %s dropped: %v", a.SourceName, err)
+		return nil, nil
+	}
 	if err != nil || content == "" {
 		return nil, err
 	}
@@ -115,14 +128,19 @@ func (a *TagsAdapter) Fetch(ctx context.Context) ([]Entry, error) {
 	}
 
 	// tags is ordered newest-first (both GitHub and GitLab return newest-first).
-	// For each pair (tags[i], tags[i+1]) compare tags[i+1]...tags[i].
-	entries := make([]Entry, 0, len(tags)-1)
-	for i := 0; i < len(tags)-1; i++ {
+	// For each pair (tags[i], tags[i+1]) compare tags[i+1]...tags[i]. Each pair
+	// costs a request, so only the newest maxTagPairs are compared.
+	pairs := min(len(tags)-1, maxTagPairs)
+	entries := make([]Entry, 0, pairs)
+	for i := 0; i < pairs; i++ {
 		newer := tags[i]
 		older := tags[i+1]
 
 		cmp, err := a.FetchCompareFn(ctx, older.Name, newer.Name)
 		if err != nil {
+			if errors.Is(err, ErrAbort) || ctx.Err() != nil {
+				return nil, err
+			}
 			// Skip this pair on error rather than failing the whole source.
 			continue
 		}

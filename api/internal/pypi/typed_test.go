@@ -69,10 +69,64 @@ func TestCheckPyTyped(t *testing.T) {
 			defer srv.Close()
 
 			c := pypi.NewClient(pypi.WithBaseURL(srv.URL))
-			got := pypi.CheckPyTyped(context.Background(), c, srv.URL+"/wheel.whl")
+			got, err := pypi.CheckPyTyped(context.Background(), c, srv.URL+"/wheel.whl")
+			if err != nil {
+				t.Fatalf("CheckPyTyped() error = %v", err)
+			}
 			if got != tt.want {
 				t.Errorf("CheckPyTyped() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// Source: the cache-refresh audit. A wheel host that answered 503 was recorded
+// as "no py.typed" for the version, for good, because the answer was cached with
+// no expiry.
+func TestCheckPyTyped_TransientFailureIsAnError(t *testing.T) {
+	wheel := buildWheel("pkg-1.0.dist-info/METADATA", "pkg/__init__.py")
+
+	tests := []struct {
+		name    string
+		headOK  bool
+		status  int
+		wantErr bool
+	}{
+		{"wheel host 503 on HEAD", false, http.StatusServiceUnavailable, true},
+		{"wheel host 429 on HEAD", false, http.StatusTooManyRequests, true},
+		{"wheel host 503 on range GET", true, http.StatusServiceUnavailable, true},
+		{"wheel gone: 404 on HEAD is definitive", false, http.StatusNotFound, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead && tt.headOK {
+					w.Header().Set("Content-Length", fmt.Sprint(len(wheel)))
+					return
+				}
+				w.WriteHeader(tt.status)
+			}))
+			defer srv.Close()
+
+			got, err := pypi.CheckPyTyped(context.Background(), pypi.NewClient(pypi.WithBaseURL(srv.URL)), srv.URL+"/wheel.whl")
+			if (err != nil) != tt.wantErr {
+				t.Errorf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got {
+				t.Error("typed = true for a wheel that could not be read")
+			}
+		})
+	}
+}
+
+func TestCheckPyTyped_UnreadableZipIsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "wheel.whl", time.Time{}, bytes.NewReader([]byte("this is not a zip archive, only a truncated download")))
+	}))
+	defer srv.Close()
+
+	_, err := pypi.CheckPyTyped(context.Background(), pypi.NewClient(pypi.WithBaseURL(srv.URL)), srv.URL+"/wheel.whl")
+	if err == nil {
+		t.Error("err = nil, want an error: the wheel could not be read")
 	}
 }

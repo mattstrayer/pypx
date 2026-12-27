@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,6 +116,8 @@ func TestChangelogGet_FallsBackToChangelogFile(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/owner/repo/releases":
 			w.Write([]byte(`[]`))
+		case "/repos/owner/repo/contents":
+			w.Write([]byte(`[{"name":"CHANGELOG.md","type":"file"},{"name":"README.md","type":"file"}]`))
 		case "/repos/owner/repo/contents/CHANGELOG.md":
 			w.Write([]byte("## [1.0.0] - 2024-01-01\nFixed stuff.\n\n## [0.9.0] - 2023-12-01\nBeta."))
 		case "/repos/owner/repo/tags":
@@ -249,31 +252,27 @@ func TestChangelogGet_NoRepoURL_ReturnsEmpty(t *testing.T) {
 	}
 }
 
-// TestChangelogGet_ServesStaleCache verifies that when the cache holds data
-// that is no longer fresh, the handler serves it immediately with a short
-// Cache-Control max-age instead of reaching out to upstream.
+// TestChangelogGet_ServesStaleCache verifies that a cached changelog past its
+// TTL is served at once with a short Cache-Control max-age, and that the
+// handler rebuilds it from upstream in the background. Source: the cache-refresh
+// audit finding that changelog rows were served stale for ever.
 func TestChangelogGet_ServesStaleCache(t *testing.T) {
 	stalePayload := []byte(`{"package":"testpkg","source":"github_releases","repo_url":"","entries":[]}`)
 
-	mc := &mockCache{
-		getFunc: func(key string, ttl time.Duration) ([]byte, bool, error) {
-			// Return stale data (fresh=false) regardless of TTL argument.
-			return stalePayload, false, nil
-		},
-	}
+	mc := handler.NewTTLCache()
+	mc.Put("changelog:testpkg", stalePayload, 8*24*time.Hour)
 
-	// PyPI server should never be called; if it is, fail the test.
+	var pypiCalls atomic.Int32
 	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("unexpected call to PyPI server — handler should have served stale cache")
-		http.Error(w, "unexpected", http.StatusInternalServerError)
+		pypiCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(pypiResponse("")))
 	}))
 	defer pypiSrv.Close()
 
 	pypiClient := pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL))
 	pkgHandler := handler.NewPackageHandler(pypiClient, mc)
-	ghClient := gh.NewClient()
-	glClient := gitlab.NewClient()
-	changelogHandler := handler.NewChangelogHandler(ghClient, glClient, mc, pkgHandler)
+	changelogHandler := handler.NewChangelogHandler(gh.NewClient(), gitlab.NewClient(), mc, pkgHandler)
 
 	r := chi.NewRouter()
 	r.Get("/api/packages/{name}/changelog", changelogHandler.Get)
@@ -291,39 +290,29 @@ func TestChangelogGet_ServesStaleCache(t *testing.T) {
 	if rec.Body.String() != string(stalePayload) {
 		t.Errorf("body = %q, want %q", rec.Body.String(), string(stalePayload))
 	}
+	eventually(t, "a background refresh to ask PyPI", func() bool { return pypiCalls.Load() > 0 })
+	eventually(t, "the refreshed changelog to be stored", func() bool { return mc.Wrote("changelog:testpkg") })
 }
 
-// TestChangelogGet_FallbackOnUpstreamFailure verifies that when PyPI returns a
-// non-404 error, the handler falls back to any cached data (TTL=0 query) and
-// serves it rather than returning 502.
+// TestChangelogGet_FallbackOnUpstreamFailure verifies that when the cached
+// changelog is stale and PyPI answers 500, the handler serves the stale copy
+// rather than returning 502 or replacing it with an empty one.
 func TestChangelogGet_FallbackOnUpstreamFailure(t *testing.T) {
 	cachedPayload := []byte(`{"package":"testpkg","source":"github_releases","repo_url":"","entries":[]}`)
 
-	// First Get call (TTL=7d) returns nothing; second call (TTL=0) returns data.
-	callCount := 0
-	mc := &mockCache{
-		getFunc: func(key string, ttl time.Duration) ([]byte, bool, error) {
-			callCount++
-			if ttl == 0 {
-				// Emergency fallback query — return data.
-				return cachedPayload, false, nil
-			}
-			// Normal TTL query — cache miss.
-			return nil, false, errors.New("not found")
-		},
-	}
+	mc := handler.NewTTLCache()
+	mc.Put("changelog:testpkg", cachedPayload, 8*24*time.Hour)
 
-	// PyPI server returns 500 (non-404 error).
+	var pypiCalls atomic.Int32
 	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pypiCalls.Add(1)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}))
 	defer pypiSrv.Close()
 
 	pypiClient := pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL))
 	pkgHandler := handler.NewPackageHandler(pypiClient, mc)
-	ghClient := gh.NewClient()
-	glClient := gitlab.NewClient()
-	changelogHandler := handler.NewChangelogHandler(ghClient, glClient, mc, pkgHandler)
+	changelogHandler := handler.NewChangelogHandler(gh.NewClient(), gitlab.NewClient(), mc, pkgHandler)
 
 	r := chi.NewRouter()
 	r.Get("/api/packages/{name}/changelog", changelogHandler.Get)
@@ -338,6 +327,7 @@ func TestChangelogGet_FallbackOnUpstreamFailure(t *testing.T) {
 	if rec.Body.String() != string(cachedPayload) {
 		t.Errorf("body = %q, want %q", rec.Body.String(), string(cachedPayload))
 	}
+	eventually(t, "the refresh to reach PyPI", func() bool { return pypiCalls.Load() > 0 })
 }
 
 // TestChangelogHandlerGetText verifies GET /api/packages/{name}/changelog.txt

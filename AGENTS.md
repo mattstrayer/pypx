@@ -27,7 +27,7 @@ docs-err:v{ExtractorVersion}:{name}:{version}  Docs extraction error (5 min TTL)
 ```
 
 ### Handler structure
-Every handler follows: check cache → fetch live data → enrich → cache → return JSON. For stale-while-revalidate: return stale immediately, trigger background goroutine to refresh.
+Every handler reads through `cache.LoadJSON` (or `cache.Load`): a fresh row is returned, a stale row is returned and rebuilt in the background, and a miss is built once however many requests ask. The build must report an upstream failure as an error, or mark its value `Partial`; either way nothing is stored, so a failure is never cached as an answer.
 
 ### Changelog source interface
 ```go
@@ -63,7 +63,7 @@ db.QueryRow("SELECT value FROM cache WHERE key = $1", key)
 |---|---|---|
 | Package metadata | 1 hour | Stale-while-revalidate |
 | Stats | 24 hours | Stale-while-revalidate |
-| Changelog | 7 days | Fresh only |
+| Changelog | 7 days | Stale-while-revalidate |
 | Security | 24 hours | Stale-while-revalidate |
 | Extras | 24 hours | Stale-while-revalidate |
 | Docs | Indefinite | Keyed by version — never stale |

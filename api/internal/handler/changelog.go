@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -48,49 +47,47 @@ func NewChangelogHandler(ghClient *gh.Client, glClient *gitlab.Client, c cache.C
 	}
 }
 
-// fetchChangelog returns changelog data for a package, using the cache when available.
-// Returns the decoded ChangelogResponse, the raw JSON bytes, whether the data was
-// fresh (vs stale), and any error. On upstream failure, falls back to stale cache.
-func (h *ChangelogHandler) fetchChangelog(ctx context.Context, name string) (ChangelogResponse, []byte, bool, error) {
+// changelogResult is one answer from fetchChangelog.
+type changelogResult struct {
+	resp    ChangelogResponse
+	encoded []byte
+	// fresh is true when the answer is complete and within its TTL, so a client
+	// may keep it for the full TTL.
+	fresh bool
+	// partial is true when a source failed or the build ran out of time, so the
+	// answer may lack entries a later try would find.
+	partial bool
+}
+
+// fetchChangelog returns changelog data for a package. A stale answer is
+// returned at once and rebuilt in the background; a miss is built once however
+// many visitors ask for it, on a context a closed tab cannot cancel. An answer
+// built while a source failed is served but not stored as the 7-day answer.
+func (h *ChangelogHandler) fetchChangelog(ctx context.Context, name string) (changelogResult, error) {
 	cacheKey := "changelog:" + strings.ToLower(name)
 
-	// Serve from cache if available (fresh or stale).
-	if data, fresh, err := h.cache.Get(cacheKey, changelogTTL); err == nil && data != nil {
-		var resp ChangelogResponse
-		if jsonErr := json.Unmarshal(data, &resp); jsonErr == nil {
-			return resp, data, fresh, nil
+	resp, entry, err := cache.LoadJSON(ctx, h.cache, cacheKey, changelogTTL, func(ctx context.Context) (ChangelogResponse, bool, error) {
+		// Fetch PyPI package info to get project URLs.
+		pypiResp, err := h.pkg.FetchPackage(ctx, name)
+		if err != nil {
+			return ChangelogResponse{}, false, err
 		}
-	}
-
-	// Fetch PyPI package info to get project URLs.
-	pypiResp, err := h.pkg.FetchPackage(ctx, name)
+		resp, incomplete := h.buildResponse(ctx, pypiResp.Info.Name, pypiResp.Info.ProjectURLs)
+		return resp, incomplete, nil
+	})
 	if err != nil {
-		if errors.Is(err, pypi.ErrNotFound) {
-			return ChangelogResponse{}, nil, false, pypi.ErrNotFound
-		}
-		// Last resort: try serving any cached data regardless of TTL.
-		if data, _, cacheErr := h.cache.Get(cacheKey, 0); cacheErr == nil && data != nil {
-			var resp ChangelogResponse
-			if jsonErr := json.Unmarshal(data, &resp); jsonErr == nil {
-				return resp, data, false, nil
-			}
-		}
-		return ChangelogResponse{}, nil, false, err
+		return changelogResult{}, err
 	}
+	return changelogResult{resp: resp, encoded: entry.Data, fresh: entry.Fresh, partial: entry.Partial}, nil
+}
 
-	fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	resp := h.buildResponse(fetchCtx, pypiResp.Info.Name, pypiResp.Info.ProjectURLs)
-
-	encoded, err := json.Marshal(resp)
-	if err != nil {
-		return ChangelogResponse{}, nil, false, err
+// changelogCacheControl lets a client keep a fresh answer for the full TTL and a
+// stale or partial one for a minute.
+func changelogCacheControl(fresh bool) string {
+	if fresh {
+		return "public, max-age=604800"
 	}
-
-	h.cache.Set(cacheKey, encoded, changelogTTL) //nolint:errcheck
-
-	return resp, encoded, true, nil
+	return "public, max-age=60"
 }
 
 // Get handles GET /api/packages/{name}/changelog.
@@ -101,7 +98,7 @@ func (h *ChangelogHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, encoded, fresh, err := h.fetchChangelog(r.Context(), name)
+	res, err := h.fetchChangelog(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -112,12 +109,8 @@ func (h *ChangelogHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if fresh {
-		w.Header().Set("Cache-Control", "public, max-age=604800")
-	} else {
-		w.Header().Set("Cache-Control", "public, max-age=60")
-	}
-	w.Write(encoded) //nolint:errcheck
+	w.Header().Set("Cache-Control", changelogCacheControl(res.fresh))
+	w.Write(res.encoded) //nolint:errcheck
 }
 
 // GetText handles GET /api/packages/{name}/changelog.txt.
@@ -128,7 +121,7 @@ func (h *ChangelogHandler) GetText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, _, _, err := h.fetchChangelog(r.Context(), name)
+	res, err := h.fetchChangelog(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -139,28 +132,30 @@ func (h *ChangelogHandler) GetText(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body := textfmt.FormatChangelog(&textfmt.ChangelogInput{
-		Package: resp.Package,
-		Source:  resp.Source,
-		RepoURL: resp.RepoURL,
-		Entries: resp.Entries,
+		Package: res.resp.Package,
+		Source:  res.resp.Source,
+		RepoURL: res.resp.RepoURL,
+		Entries: res.resp.Entries,
 	})
 
-	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Header().Set("Cache-Control", changelogCacheControl(res.fresh))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }
 
-// buildResponse constructs a ChangelogResponse using the parallel registry.
-func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, projectURLs map[string]string) ChangelogResponse {
+// buildResponse constructs a ChangelogResponse from the repository's releases,
+// then its changelog file, then its tags. incomplete is true when a source
+// failed or ctx ended, so the response may lack what a later try would find.
+func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, projectURLs map[string]string) (resp ChangelogResponse, incomplete bool) {
 	// Detect GitHub.
 	if owner, repo, ok := gh.ExtractGitHubRepo(projectURLs); ok {
 		repoURL := "https://github.com/" + owner + "/" + repo
-		sources := []changelog.Source{
+		// Tags cost a request per release, so they are consulted only when the
+		// releases and the changelog file have nothing.
+		reg := changelog.NewRegistry(
 			gh.NewReleasesSource(h.github, owner, repo),
 			gh.NewFileSource(h.github, owner, repo),
-			gh.NewTagsSource(h.github, owner, repo),
-		}
-		reg := changelog.NewRegistry(sources...)
+		).Then(gh.NewTagsSource(h.github, owner, repo))
 		result := reg.Fetch(ctx)
 
 		// Render markdown bodies to HTML.
@@ -171,17 +166,15 @@ func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, pr
 			Source:  result.Source,
 			RepoURL: repoURL,
 			Entries: entries,
-		}
+		}, result.Incomplete
 	}
 
 	// Detect GitLab.
 	if projectPath, repoURL, ok := gitlab.ExtractGitLabRepo(projectURLs); ok {
-		sources := []changelog.Source{
+		reg := changelog.NewRegistry(
 			gitlab.NewReleasesSource(h.gitlab, projectPath),
 			gitlab.NewFileSource(h.gitlab, projectPath),
-			gitlab.NewTagsSource(h.gitlab, projectPath),
-		}
-		reg := changelog.NewRegistry(sources...)
+		).Then(gitlab.NewTagsSource(h.gitlab, projectPath))
 		result := reg.Fetch(ctx)
 		entries := renderHTML(result.Entries)
 
@@ -190,7 +183,7 @@ func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, pr
 			Source:  result.Source,
 			RepoURL: repoURL,
 			Entries: entries,
-		}
+		}, result.Incomplete
 	}
 
 	// No recognizable repo URL.
@@ -198,8 +191,12 @@ func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, pr
 		Package: pkgName,
 		Source:  "none",
 		Entries: []changelog.Entry{},
-	}
+	}, false
 }
+
+// changelogFetchError is the reason fetchChangelogSlice gives when the changelog
+// could not be fetched completely. Unlike the other reasons it may pass.
+const changelogFetchError = "fetch error"
 
 // fetchChangelogSlice returns changelog entries for the package whose version
 // falls in (from, to]. Versions are compared with compareVersions (defined in
@@ -208,12 +205,14 @@ func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, pr
 // Reasons:
 //   - "no changelog source"   — no GitHub/GitLab repo or registry returned no entries
 //   - "no entries in range"   — entries exist but none fall within (from, to]
-//   - "fetch error"           — package metadata fetch or registry fetch errored
+//   - changelogFetchError     — package metadata fetch or registry fetch errored
+//     or came back incomplete; a later try may succeed
 func (h *ChangelogHandler) fetchChangelogSlice(ctx context.Context, name, from, to string) ([]changelog.Entry, string) {
-	resp, _, _, err := h.fetchChangelog(ctx, name)
-	if err != nil {
-		return nil, "fetch error"
+	res, err := h.fetchChangelog(ctx, name)
+	if err != nil || res.partial {
+		return nil, changelogFetchError
 	}
+	resp := res.resp
 	if len(resp.Entries) == 0 || resp.Source == "none" {
 		return nil, "no changelog source"
 	}

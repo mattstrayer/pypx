@@ -65,6 +65,12 @@ type buildResult struct {
 	in     *textfmt.DiffInput
 	status int
 	errMsg string
+
+	// transient is true when a section is missing for a reason that may pass: an
+	// upstream failed or timed out. Such a diff is served but never stored or
+	// marked immutable. A section that is missing because the package has no
+	// changelog is final and does not set it.
+	transient bool
 }
 
 // build assembles a DiffInput for name between from and to. It validates that
@@ -128,7 +134,25 @@ func (h *DiffHandler) build(ctx context.Context, name, from, to string) buildRes
 	})
 
 	wg.Wait()
-	return buildResult{in: in}
+
+	// A section left unavailable because an upstream failed, timed out or the
+	// section panicked may answer on a later try. Only a package that has no
+	// changelog is final.
+	transient := in.ChangelogUnavailable == changelogFetchError ||
+		in.DepChangesUnavailable != "" ||
+		in.APIChangesUnavailable != ""
+	return buildResult{in: in, transient: transient}
+}
+
+// diffCacheControl is the header for a diff, and whether to store it: a diff
+// whose sections all answered never changes, so it is stored and marked
+// immutable; one with a section that failed for a passing reason is neither,
+// and is asked for again soon.
+func diffCacheControl(res buildResult) (header string, store bool) {
+	if res.transient {
+		return "public, max-age=300", false
+	}
+	return "public, max-age=31536000, immutable", true
 }
 
 // Get handles GET /api/packages/{name}/diff.txt?from=&to=.
@@ -160,9 +184,12 @@ func (h *DiffHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body := textfmt.FormatDiff(res.in)
-	h.cache.Set(cacheKey, []byte(body), 0) //nolint:errcheck
+	cacheControl, store := diffCacheControl(res)
+	if store {
+		h.cache.Set(cacheKey, []byte(body), 0) //nolint:errcheck
+	}
 
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", cacheControl)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }
@@ -201,9 +228,12 @@ func (h *DiffHandler) GetJSON(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "encoding error", http.StatusInternalServerError)
 		return
 	}
-	h.cache.Set(cacheKey, encoded, 0) //nolint:errcheck
+	cacheControl, store := diffCacheControl(res)
+	if store {
+		h.cache.Set(cacheKey, encoded, 0) //nolint:errcheck
+	}
 
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", cacheControl)
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }

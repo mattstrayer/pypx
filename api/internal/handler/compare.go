@@ -192,7 +192,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 	})
 	safego.Go("compare.typed", func() {
 		defer sg.Done()
-		ts := pypi.CheckTypeSupport(ctx2, h.pypi, name)
+		ts, _ := pypi.CheckTypeSupport(ctx2, h.pypi, name) // compare shows a best-effort column and caches nothing
 		switch ts.Status {
 		case "typed":
 			row.Typed = "yes"
