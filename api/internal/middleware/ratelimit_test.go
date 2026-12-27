@@ -138,8 +138,8 @@ func TestRateLimiter_XRealIPSelectsBucket(t *testing.T) {
 	}
 }
 
-// A value that is not an address must not become a map key: the visitor map has
-// no size cap and Go accepts header values up to 1 MiB.
+// A value that is not an address must not become a map key: each distinct value
+// would start its own full bucket, and Go accepts header values up to 1 MiB.
 func TestRateLimiter_InvalidXRealIPFallsBackToRemoteAddr(t *testing.T) {
 	limiter := middleware.NewRateLimiter(0.001, 1)
 	handler := limiter.Limit(okHandler)
