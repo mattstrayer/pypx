@@ -150,11 +150,11 @@ const maxChainForTest = 900
 
 // resolve extracts a package of generated files and returns what extractPackage does,
 // with the time it took.
-func resolve(t *testing.T, files map[string][]byte) (pkg *model.Package, err error, elapsed time.Duration) {
+func resolve(t *testing.T, files map[string][]byte) (pkg *model.Package, elapsed time.Duration, err error) {
 	t.Helper()
 	start := time.Now()
 	pkg, err = extractPackage(context.Background(), "pkg", files, []string{"pkg"}, func(*model.Module) {})
-	return pkg, err, time.Since(start)
+	return pkg, time.Since(start), err
 }
 
 // A thousand modules that all re-export the same thousand names would publish a
@@ -169,7 +169,7 @@ func TestAliasFanOutIsRefusedAsTooLarge(t *testing.T) {
 	for i := range 1000 {
 		files[fmt.Sprintf("pkg/p%d.py", i)] = []byte("from ._big import *\n")
 	}
-	_, err, elapsed := resolve(t, files)
+	_, elapsed, err := resolve(t, files)
 	if !errors.Is(err, wheel.ErrTooLarge) {
 		t.Errorf("err = %v, want wheel.ErrTooLarge", err)
 	}
@@ -191,7 +191,7 @@ func TestStarImportChainIsRefusedAsTooLarge(t *testing.T) {
 	for i := range readers {
 		files[fmt.Sprintf("pkg/p%d.py", i)] = []byte("from ._m0 import *\n")
 	}
-	_, err, elapsed := resolve(t, files)
+	_, elapsed, err := resolve(t, files)
 	if !errors.Is(err, wheel.ErrTooLarge) {
 		t.Errorf("err = %v, want wheel.ErrTooLarge", err)
 	}
@@ -209,7 +209,7 @@ func TestShortStarImportChainResolves(t *testing.T) {
 		files[fmt.Sprintf("pkg/_m%d.py", i)] = []byte(fmt.Sprintf("from ._m%d import *\ndef f%d(): ...\n", i+1, i))
 	}
 	files[fmt.Sprintf("pkg/_m%d.py", chain)] = []byte("def last(): ...\n")
-	pkg, err, _ := resolve(t, files)
+	pkg, _, err := resolve(t, files)
 	if err != nil {
 		t.Fatal(err)
 	}
