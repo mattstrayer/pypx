@@ -124,9 +124,9 @@ The API also sets `Cache-Control` headers on responses, which Cloudflare uses fo
 | Popular | `public, max-age=21600` (6 hours) | `public, max-age=60` |
 | Diff | `public, max-age=31536000, immutable` (1 year, versioned) | `public, max-age=300`, when a section failed and the diff was not stored |
 | Search | `public, max-age=300` (5 minutes) | |
-| Docs | `public, max-age=31536000, immutable` (1 year, versioned) | |
+| Docs (`/docs`, `/docs/status`, `/docs.txt`, `/docs/{symbol}`, `/symbols.txt`) | `public, max-age=3600` (1 hour; the URLs name no version, so they follow the latest release) | |
 
-This means popular packages are served directly from Cloudflare's edge on repeat visits — the Go API is never hit.
+With the cache rules in `docs/cloudflare-setup.md`, Cloudflare serves repeat requests for `/api/packages/*` and `/api/popular` from its edge for up to an hour (`cf-cache-status: HIT`), so the Go API is not hit for them. Without those rules every response is `DYNAMIC`, because Cloudflare does not cache JSON by default. Search, HTML pages and error responses are not cached at the edge.
 
 ## Two-Database Setup
 

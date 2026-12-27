@@ -292,6 +292,57 @@ func TestDocsHandlerGetText(t *testing.T) {
 	}
 }
 
+// None of the docs routes names a version, so a response must stay fresh for an
+// hour at most. Audit finding P11 (perf-edge-cache-not-active): docs.txt,
+// symbols.txt and docs/{symbol} sent "public, max-age=31536000, immutable" and
+// the JSON routes sent no Cache-Control at all.
+func TestDocsHandlerCacheControl(t *testing.T) {
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"info":{"name":"httpx","version":"0.27.0"},"urls":[],"releases":{}}`)
+	}))
+	defer pypiSrv.Close()
+
+	c, err := cache.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	memCache := cache.NewMemoryCache(c, 100)
+
+	docsJSON := []byte(`{"package":"httpx","version":"0.27.0","available":true,"modules":[{"name":"httpx","functions":[{"name":"get","kind":"function","signature":"def get(url: str) -> Response","docstring":"Send a GET request."}],"classes":[{"name":"Client","kind":"class","signature":"class Client","methods":[{"name":"get","kind":"method","signature":"def get(self) -> Response","docstring":"Send GET."}]}],"exceptions":[]}]}`)
+	if err := memCache.Set(handler.DocsCacheKey("httpx", "0.27.0"), docsJSON, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	h := handler.NewDocsHandler(pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL)), memCache)
+	r := chi.NewRouter()
+	r.Get("/api/packages/{name}/docs", h.Get)
+	r.Get("/api/packages/{name}/docs/status", h.GetStatus)
+	r.Get("/api/packages/{name}/docs.txt", h.GetText)
+	r.Get("/api/packages/{name}/docs/{symbol}", h.GetSymbol)
+	r.Get("/api/packages/{name}/symbols.txt", h.GetSymbols)
+
+	for _, path := range []string{
+		"/api/packages/httpx/docs",
+		"/api/packages/httpx/docs/status",
+		"/api/packages/httpx/docs.txt",
+		"/api/packages/httpx/docs/Client.get.txt",
+		"/api/packages/httpx/symbols.txt",
+	} {
+		t.Run(path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+			}
+			if got, want := w.Header().Get("Cache-Control"), "public, max-age=3600"; got != want {
+				t.Errorf("Cache-Control = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestDocsHandlerGetSymbol(t *testing.T) {
 	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
