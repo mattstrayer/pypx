@@ -15,12 +15,14 @@ import (
 )
 
 // fakePyPI serves recorded PyPI JSON for six (no dot in its name) and
-// zope.interface (a dotted name), and 404 for any other project.
+// zope.interface (a dotted name), and 404 for any other project. The API asks
+// PyPI for the PEP 503 normalized name, so the dotted project is served at
+// zope-interface.
 func fakePyPI(t *testing.T) *httptest.Server {
 	t.Helper()
 	fixtures := map[string]string{
 		"/pypi/six/json":            "../../internal/handler/testdata/six.json",
-		"/pypi/zope.interface/json": "testdata/zope.interface.json",
+		"/pypi/zope-interface/json": "testdata/zope.interface.json",
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		file, ok := fixtures[r.URL.Path]
