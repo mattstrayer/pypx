@@ -153,7 +153,8 @@ type DocRaise struct {
 
 const (
 	// extractionBudget caps the weight of the extractions running at once. The
-	// weight is goopy.WeighFromPyPI: source plus compressed bytes. Live memory
+	// weight is goopy.WeighFromPyPI: source bytes plus the wheel bytes held to
+	// read them, without test code, which extraction leaves out. Live memory
 	// reaches several times that once the source is parsed. Two large packages
 	// such as transformers and torch never fit together, and small ones still do.
 	extractionBudget = 64 << 20
