@@ -135,8 +135,9 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 
 		case *ast.TypeAliasDef:
 			ta := &model.TypeAlias{
-				Name:  s.Name,
-				Value: exprToTypeExpr(s.Value),
+				Name:       s.Name,
+				Value:      exprToTypeExpr(s.Value),
+				TypeParams: extractTypeParams(s.TypeParams),
 			}
 			if isPublic(s.Name, exports) {
 				m.TypeAliases = append(m.TypeAliases, ta)
@@ -203,9 +204,10 @@ func isTypeCheckingTest(test ast.Expr) bool {
 // extractFunction converts an AST FunctionDef into a model Function.
 func (e *Extractor) extractFunction(fd *ast.FunctionDef, isMethod bool) *model.Function {
 	fn := &model.Function{
-		Name:     fd.Name,
-		IsAsync:  fd.IsAsync,
-		IsMethod: isMethod,
+		Name:       fd.Name,
+		IsAsync:    fd.IsAsync,
+		IsMethod:   isMethod,
+		TypeParams: extractTypeParams(fd.TypeParams),
 	}
 
 	// Decorators.
@@ -246,7 +248,8 @@ func (e *Extractor) extractFunction(fd *ast.FunctionDef, isMethod bool) *model.F
 // extractClass converts an AST ClassDef into a model Class.
 func (e *Extractor) extractClass(cd *ast.ClassDef, moduleExports map[string]struct{}) *model.Class {
 	cls := &model.Class{
-		Name: cd.Name,
+		Name:       cd.Name,
+		TypeParams: extractTypeParams(cd.TypeParams),
 	}
 
 	// Decorators.
@@ -781,6 +784,28 @@ func (e *Extractor) extractAttribute(s *ast.AnnAssign) *model.Attribute {
 		attr.Value = exprToString(s.Value)
 	}
 	return attr
+}
+
+// extractTypeParams converts PEP 695 type parameters into model form.
+func extractTypeParams(params []*ast.TypeParam) []*model.TypeParam {
+	var out []*model.TypeParam
+	for _, p := range params {
+		tp := &model.TypeParam{Name: p.Name, Kind: model.TypeParamVar}
+		switch p.Star {
+		case 1:
+			tp.Kind = model.TypeParamTuple
+		case 2:
+			tp.Kind = model.TypeParamSpec
+		}
+		if p.Bound != nil {
+			tp.Bound = exprToString(p.Bound)
+		}
+		if p.Default != nil {
+			tp.Default = exprToString(p.Default)
+		}
+		out = append(out, tp)
+	}
+	return out
 }
 
 // extractParameters converts AST Arguments into model Parameters.

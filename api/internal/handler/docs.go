@@ -885,7 +885,11 @@ func convertFunction(fn *model.Function, stubFn *model.Function) DocSymbol {
 	if sym.Returns != nil {
 		returnType = sym.Returns.Type
 	}
-	sym.Signature = functionSignature(fn.IsAsync, fn.Name, sym.Parameters, returnType)
+	typeParams := fn.TypeParams
+	if len(typeParams) == 0 && stubFn != nil {
+		typeParams = stubFn.TypeParams
+	}
+	sym.Signature = functionSignature(fn.IsAsync, fn.Name+typeParamsText(typeParams), sym.Parameters, returnType)
 
 	// Raises: populate from docstring (stubs don't carry raise docs).
 	if fn.Docstring != nil && len(fn.Docstring.Raises) > 0 {
@@ -1230,7 +1234,7 @@ func overloadSignature(name string, o *model.Function) string {
 	for i, p := range o.Parameters {
 		params[i] = DocParam{Name: p.Name, Kind: string(p.Kind), Type: typeRaw(p.Type), Default: p.Default}
 	}
-	return functionSignature(o.IsAsync, name, params, typeRaw(o.Returns))
+	return functionSignature(o.IsAsync, name+typeParamsText(o.TypeParams), params, typeRaw(o.Returns))
 }
 
 func typeRaw(t *model.TypeExpr) string {
@@ -1267,10 +1271,37 @@ func joinSignature(isAsync bool, name string, params []string, returnType string
 	return b.String()
 }
 
+// typeParamsText renders PEP 695 type parameters as "[T: int, *Ts, **P, V = str]",
+// or "" for none.
+func typeParamsText(params []*model.TypeParam) string {
+	if len(params) == 0 {
+		return ""
+	}
+	parts := make([]string, len(params))
+	for i, p := range params {
+		s := p.Name
+		switch p.Kind {
+		case model.TypeParamTuple:
+			s = "*" + s
+		case model.TypeParamSpec:
+			s = "**" + s
+		}
+		if p.Bound != "" {
+			s += ": " + p.Bound
+		}
+		if p.Default != "" {
+			s += " = " + p.Default
+		}
+		parts[i] = s
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
 func buildClassSignature(cls *model.Class) string {
 	var b strings.Builder
 	b.WriteString("class ")
 	b.WriteString(cls.Name)
+	b.WriteString(typeParamsText(cls.TypeParams))
 	if len(cls.BaseClasses) > 0 {
 		b.WriteByte('(')
 		for i, base := range cls.BaseClasses {

@@ -1225,6 +1225,10 @@ func (p *Parser) parseTypeParams() []*ast.TypeParam {
 	for p.tok.Type != token.RBRACK && !p.atLineEnd() {
 		tp := &ast.TypeParam{Position: p.tok.Pos}
 		if p.at(token.STAR, token.DSTAR) {
+			tp.Star = 1
+			if p.tok.Type == token.DSTAR {
+				tp.Star = 2
+			}
 			p.next()
 		}
 		tp.Name = p.expectName()

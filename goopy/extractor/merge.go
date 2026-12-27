@@ -167,6 +167,10 @@ func MergeFunction(fn, stub *model.Function) {
 		attachDocParams(fn.Parameters, fn.Docstring.Params)
 	}
 	fn.Decorators = addDecorators(fn.Decorators, wholeDecorators(stub))
+	// The stub's annotations name its type parameters, so they go with them.
+	if len(stub.TypeParams) > 0 && !isOverload(stub) {
+		fn.TypeParams = stub.TypeParams
+	}
 	if isOverload(stub) {
 		first := *stub
 		first.Overloads = nil
@@ -256,6 +260,9 @@ func MergeClass(cls, stub *model.Class) {
 		cls.Docstring = stub.Docstring
 	}
 	cls.Decorators = addDecorators(cls.Decorators, stub.Decorators)
+	if len(stub.TypeParams) > 0 {
+		cls.TypeParams = stub.TypeParams
+	}
 	if len(cls.BaseClasses) == 0 {
 		cls.BaseClasses = stub.BaseClasses
 	}

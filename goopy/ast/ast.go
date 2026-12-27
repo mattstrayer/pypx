@@ -491,8 +491,11 @@ type TypeParam struct {
 	Position token.Pos
 	EndPos   token.Pos
 	Name     string
-	Bound    Expr
-	Default  Expr
+	// Star counts the leading stars: 0 for a TypeVar, 1 for a TypeVarTuple and 2
+	// for a ParamSpec.
+	Star    int
+	Bound   Expr
+	Default Expr
 }
 
 func (t *TypeParam) Pos() token.Pos { return t.Position }
