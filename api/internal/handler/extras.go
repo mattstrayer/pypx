@@ -112,28 +112,8 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 	})
 	wg.Wait()
 
-	// If not already typed via stubs, check for py.typed marker in the wheel.
-	if typeSupport.Status != "typed" && pypiResp != nil {
-		typedKey := "typed:" + pypi.NormalizeName(name) + ":" + pypiResp.Info.Version
-		if data, _, err := h.cache.Get(typedKey, 0); err == nil && data != nil {
-			if string(data) == "1" {
-				typeSupport.Status = "typed"
-			}
-		} else if wheelURL := pypi.ExtractWheelURL(pypiResp.URLs); wheelURL == "" {
-			// No wheel to read: untyped for this version, which never changes.
-			h.cache.Set(typedKey, []byte("0"), 0) //nolint:errcheck
-		} else if typed, err := pypi.CheckPyTyped(ctx, h.pypi, wheelURL); err != nil {
-			// The wheel could not be read, so "no py.typed" is not known; asking
-			// again later is cheaper than remembering a guess for good.
-			partial = true
-		} else if typed {
-			typeSupport.Status = "typed"
-			h.cache.Set(typedKey, []byte("1"), 0) //nolint:errcheck
-		} else {
-			// The wheel was read and has no py.typed marker. Immutable per version.
-			h.cache.Set(typedKey, []byte("0"), 0) //nolint:errcheck
-		}
-	}
+	typeSupport, typedPartial := withPyTyped(ctx, h.pypi, h.cache, name, pypiResp, typeSupport)
+	partial = partial || typedPartial
 
 	resp = ExtrasResponse{
 		Package:     name,

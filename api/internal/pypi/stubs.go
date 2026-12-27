@@ -10,9 +10,9 @@ import (
 type TypeSupport struct {
 	// Status is one of "typed", "stubs", or "untyped".
 	// "typed"   — the package's wheel ships a py.typed marker (PEP 561).
-	//             Detected by CheckPyTyped (typed.go); wired in the extras
-	//             handler, which runs it after CheckTypeSupport and lets a
-	//             py.typed hit override "stubs".
+	//             Detected by CheckPyTyped (typed.go); the handler package's
+	//             withPyTyped runs it after CheckTypeSupport, for extras and
+	//             compare alike, and lets a py.typed hit override "stubs".
 	// "stubs"   — a separate types-{name} or {name}-stubs package exists.
 	// "untyped" — no type information found.
 	// StubsPackage names the stub package when one exists; it may remain
@@ -25,7 +25,7 @@ type TypeSupport struct {
 // CheckTypeSupport checks PyPI for stub packages for the given package name.
 // It checks for types-{name} first, then {name}-stubs.
 // Returns TypeSupport with Status "stubs" if found, "untyped" otherwise.
-// It never returns "typed" — the extras handler upgrades Status to "typed"
+// It never returns "typed" — the handler package upgrades Status to "typed"
 // separately via CheckPyTyped when the wheel ships a py.typed marker.
 //
 // The error is non-nil when "untyped" is only a guess because a lookup failed
