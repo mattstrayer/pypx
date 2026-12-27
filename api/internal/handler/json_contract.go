@@ -5,6 +5,11 @@ import (
 	"github.com/pypx/api/internal/textfmt"
 )
 
+// The JSON bodies of GET /api/compare and GET /api/packages/{name}/diff. They
+// are separate from textfmt's input structs, which carry no JSON tags, so
+// renaming a field in the text renderer cannot change the public API. Every
+// list is sent as [] rather than null, as the generated OpenAPI contract says.
+
 type CompareInput struct {
 	Skipped  []SkippedPackage      `json:"skipped"`
 	Packages []ComparePackageInput `json:"packages"`
@@ -65,6 +70,7 @@ type APIChange struct {
 	ToSig   string `json:"to_sig"`
 }
 
+// nonNil returns s, or an empty slice when s is nil, so it encodes as [] not null.
 func nonNil[T any](s []T) []T {
 	if s == nil {
 		return []T{}
