@@ -38,10 +38,10 @@ All targets are defined in the root Makefile — run `make help` for the full li
 make test
 
 # Individually
-make test-api     # Go API tests
+make test-api     # Go API tests, with the race detector as CI runs them
 make test-web     # Frontend tests (vitest)
-make test-goopy   # goopy (Python doc extractor); uses `-short` to skip the
-                   # long-running ecosystem suite, which requires Python + griffe
+make test-goopy   # goopy (Python doc extractor), with the race detector; uses `-short`
+                   # to skip the long-running ecosystem suite, which requires Python + griffe
 ```
 
 ## Commit messages
@@ -66,7 +66,7 @@ Examples: `feat: add conda-forge badge`, `fix: handle missing classifier field`
 - PR title must follow the same Conventional Commits format as commit messages. The `PR Lint` check enforces this.
 - Squash merge is the only merge strategy. The PR title becomes the commit message on `main`, so make it descriptive.
 - All required checks must pass before merge. The [maintainer guide](docs/CONTRIBUTING-MAINTAINERS.md#branch-protection-ruleset-for-main) lists them; other checks in `.github/workflows/` run without blocking a merge.
-- Run `go test ./...` before pushing API changes.
+- Run `make test-api` (`go test -race ./...`) before pushing API changes. CI runs the race detector too.
 - Describe the *why* in the PR body, not just the what.
 - Maintainer setup is documented in [`docs/CONTRIBUTING-MAINTAINERS.md`](docs/CONTRIBUTING-MAINTAINERS.md).
 

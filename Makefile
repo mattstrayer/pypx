@@ -21,11 +21,11 @@ dev-web: ## Run Nuxt dev server on :3000 (proxies /api/* to :8080)
 
 test: test-api test-goopy test-web ## Run all test suites
 
-test-api: ## Go API tests
-	cd api && go test ./...
+test-api: ## Go API tests with the race detector
+	cd api && go test -race ./...
 
-test-goopy: ## goopy tests (-short skips the scheduled ecosystem suite)
-	cd goopy && go test -short ./...
+test-goopy: ## goopy tests with the race detector (-short skips the scheduled ecosystem suite)
+	cd goopy && go test -race -short -timeout 20m ./...
 
 test-web: ## Web unit tests (vitest)
 	cd web && $(PNPM) run test
