@@ -96,7 +96,7 @@ Valid names are then normalized per PEP 503 (lowercase, each run of `-`, `_` and
 
 ## Upstream Circuit Breakers
 
-The PyPI, GitHub and GitLab clients each guard their requests with a circuit breaker (`api/internal/circuitbreaker`): five consecutive failures open it for 30 seconds, then one probe request decides whether it closes. Only a failing upstream counts: transport errors, 5xx, 429, 408 and, for GitHub, a 403 that signals rate limiting. A 404 or any other ordinary refusal shows the upstream is up and closes the breaker. A request the caller cancels, or whose own deadline expires, counts for nothing. A probe that never reports back is replaced after one cooldown.
+The PyPI, GitHub and GitLab clients each guard their requests with a circuit breaker (`api/internal/circuitbreaker`): five consecutive failures open it for 30 seconds, then one probe request decides whether it closes. Only a failing upstream counts: transport errors, 5xx, 429 and 408. A 404 or any other ordinary refusal shows the upstream is up and closes the breaker. GitHub rate-limit answers (a 429, or a 403 with an exhausted quota or a `Retry-After`) also show it is up: the client's rate-limit gate, not the breaker, holds requests back until the quota resets, and a probe that gets one closes the breaker. A request the caller cancels, or whose own deadline expires, counts for nothing. A probe that never reports back is replaced after one cooldown.
 
 ## Rate Limiting
 

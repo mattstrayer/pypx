@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 )
 
 const typingExtensionsJSON = `{
@@ -28,16 +29,24 @@ const typingExtensionsJSON = `{
 // project with typing_extensions after delay, or never when hang is true.
 func packageRouter(t *testing.T, delay time.Duration, hang bool, hits *atomic.Int64) (*chi.Mux, *PackageHandler) {
 	t.Helper()
+	// The fetch cache.Load starts outlives the request that asked for it, so a
+	// hanging upstream is released when the test ends, not when that fetch's
+	// own timeout does.
+	release := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		if hang {
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
 			return
 		}
 		time.Sleep(delay)
 		_, _ = w.Write([]byte(typingExtensionsJSON))
 	}))
 	t.Cleanup(upstream.Close)
+	t.Cleanup(func() { close(release) })
 
 	sqlite, err := cache.New(":memory:")
 	if err != nil {
@@ -142,5 +151,39 @@ func TestPackageGet_OversizedNameIsRefusedWithoutUpstreamRequest(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Errorf("PyPI requests = %d, want 0", hits.Load())
+	}
+}
+
+// panicOnSet is a cache whose writes of one key panic, standing in for a bug in
+// the code that runs on the shared fetch's goroutine.
+type panicOnSet struct {
+	cache.Cacher
+	key string
+}
+
+func (c panicOnSet) Set(key string, value []byte, ttl time.Duration) error {
+	if key == c.key {
+		panic("cache write failed")
+	}
+	return c.Cacher.Set(key, value, ttl)
+}
+
+// Source: AGENTS.md. singleflight runs the shared fetch on a goroutine that
+// chi's Recoverer does not cover, so a panic there must come back as a 502, not
+// end the process.
+func TestPackageGet_PanicInSharedFetchIsA502(t *testing.T) {
+	var hits atomic.Int64
+	router, h := packageRouter(t, 0, false, &hits)
+	h.cache = panicOnSet{Cacher: h.cache, key: "pkg:typing-extensions"}
+
+	before := safego.Panics()
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/packages/typing-extensions", nil))
+
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502", rec.Code)
+	}
+	if got := safego.Panics() - before; got != 1 {
+		t.Errorf("recovered panics = %d, want 1", got)
 	}
 }

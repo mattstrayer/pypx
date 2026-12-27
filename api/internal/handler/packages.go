@@ -18,6 +18,7 @@ import (
 	"github.com/pypx/api/internal/markdown"
 	"github.com/pypx/api/internal/rst"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/textfmt"
 	"golang.org/x/sync/singleflight"
 )
@@ -189,7 +190,15 @@ func (h *PackageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// that visitor leaves, which would fail every visitor waiting on the same
 	// call. Each caller stops waiting when its own request ends.
 	ctx := r.Context()
-	ch := h.sf.DoChan(cacheKey, func() (any, error) {
+	ch := h.sf.DoChan(cacheKey, func() (v any, err error) {
+		// singleflight runs this on its own goroutine, which chi's Recoverer
+		// does not cover, and ends the process on a panic that escapes it.
+		defer func() {
+			if p := recover(); p != nil {
+				safego.Recovered("PackageHandler.Get", p)
+				err = safego.ErrPanicked
+			}
+		}()
 		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.workTimeout)
 		defer cancel()
 		// The page being built is stamped fresh for packageTTL, so it must come
