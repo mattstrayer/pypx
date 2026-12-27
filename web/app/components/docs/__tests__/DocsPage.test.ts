@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { flushPromises } from "@vue/test-utils";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { enableAutoUnmount, flushPromises } from "@vue/test-utils";
 import { mockNuxtImport, mountSuspended } from "@nuxt/test-utils/runtime";
 import DocsPage from "~/pages/packages/[name]/docs.vue";
 import type { DocsResponse } from "~/types/api";
@@ -19,6 +19,40 @@ mockNuxtImport("useRoute", () => () => ({
 
 // The test build leaves out the OG image module, so its auto-import does not exist.
 vi.stubGlobal("defineOgImage", () => {});
+
+// mountSuspended leaves each page mounted, and every page reads the one docs-data-pkg
+// async data. A page left mounted renders each later test's docs again, so a test late
+// in the file paid for every page before it.
+enableAutoUnmount(afterEach);
+
+// The page renders its cards in idle-time batches. Without a native requestIdleCallback,
+// as in happy-dom, Nuxt's auto-imported one runs them on 1 ms timers, so how many ran
+// before each step would depend on the machine's speed. Here idle time comes only when
+// a test calls idle.run.
+const idle = vi.hoisted(() => {
+  const callbacks = new Map<number, IdleRequestCallback>();
+  let lastId = 0;
+  return {
+    request(callback: IdleRequestCallback) {
+      callbacks.set(++lastId, callback);
+      return lastId;
+    },
+    cancel(id: number) {
+      callbacks.delete(id);
+    },
+    run() {
+      // A Map's iterator reaches entries added during the loop, so the batch a callback
+      // asks for runs in this same loop.
+      for (const [id, callback] of callbacks) {
+        callbacks.delete(id);
+        callback({ didTimeout: false, timeRemaining: () => 50 });
+      }
+    },
+  };
+});
+
+mockNuxtImport("requestIdleCallback", () => idle.request);
+mockNuxtImport("cancelIdleCallback", () => idle.cancel);
 
 describe("docs page", () => {
   beforeEach(() => {
@@ -327,7 +361,9 @@ describe("docs page", () => {
     const modules = [
       {
         name: "pkg",
-        functions: cards(120),
+        // More cards than the page renders in its first batch, so some still wait when
+        // the jump comes.
+        functions: cards(30),
         classes: [],
         exceptions: [],
         constants: [{ name: "LIMIT", default: "10" }],
@@ -341,21 +377,24 @@ describe("docs page", () => {
       await flushPromises();
       expect(page.find("[data-testid='constants']").exists()).toBe(false);
       page.findComponent({ name: "DocsCommandPalette" }).vm.$emit("jump", id);
+      await nextTick();
+      await nextTick();
       return page;
     }
 
     it("renders the cards after a card target, and the sections after them", async () => {
-      const page = await jump("pkg.f50");
-      await vi.waitFor(() => expect(page.find("[id='sym-pkg.f50']").exists()).toBe(true));
-      await vi.waitFor(() => expect(page.find("[id='sym-pkg.f119']").exists()).toBe(true), 8000);
-      await vi.waitFor(() => expect(page.find("[data-testid='re-exports']").exists()).toBe(true));
-    }, 15000);
+      const page = await jump("pkg.f25");
+      expect(page.find("[id='sym-pkg.f25']").exists()).toBe(true);
+      expect(page.find("[id='sym-pkg.f29']").exists()).toBe(false);
+      idle.run();
+      await nextTick();
+      expect(page.find("[id='sym-pkg.f29']").exists()).toBe(true);
+      expect(page.find("[data-testid='re-exports']").exists()).toBe(true);
+    });
 
     it.each(["constants", "re-exports", "pkg.LIMIT"])("reaches %s at once", async (id) => {
       const page = await jump(id);
-      await nextTick();
-      await nextTick();
-      expect(page.find("[id='sym-pkg.f119']").exists()).toBe(true);
+      expect(page.find("[id='sym-pkg.f29']").exists()).toBe(true);
       expect(page.find("[data-testid='constants']").exists()).toBe(true);
       expect(page.find("[data-testid='re-exports']").exists()).toBe(true);
     });
