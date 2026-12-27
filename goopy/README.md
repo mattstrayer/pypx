@@ -122,7 +122,7 @@ The full data model lives in [`model/`](./model). Highlights: `Module`, `Class`,
 
 ### Extractor version
 
-`goopy.ExtractorVersion` is a constant that names the current extraction output. Callers that cache results should include it in the cache key. Any change that alters extraction output must raise it, so cached results regenerate.
+`goopy.ExtractorVersion` is a constant that names the current extraction output. Callers that cache results should include it in the cache key. Any change that alters extraction output must raise it, so cached results regenerate. `TestExtractionOutputMatchesExtractorVersion` extracts a fixed corpus (`internal/testdata/extraction`) and fails when its output changes under the same version; it prints the digest to add to `extractionDigests` beside the new version.
 
 ## Layout
 
@@ -146,7 +146,7 @@ goopy/
 go test -race -short ./...
 ```
 
-A separate slow ecosystem suite in `internal/ecosystem` downloads real wheels for popular packages (numpy, pandas, requests, and others) and checks extraction against griffe and the CPython AST. These tests call `testing.Short()`, so `go test -short ./...` skips them. Run them without `-short` and with a long `-timeout`, for example `go test ./internal/ecosystem/ -run TestASTConformance -count=1 -timeout 1200s`. The `goopy-ecosystem.yml` GitHub Actions workflow runs the suite on a schedule.
+A separate slow ecosystem suite in `internal/ecosystem` downloads real wheels for popular packages (numpy, pandas, requests, and others) and checks extraction against griffe and the CPython AST. These tests call `testing.Short()`, so `go test -short ./...` skips them. Run them without `-short` and with a long `-timeout`, for example `go test ./internal/ecosystem/ -run TestASTConformance -count=1 -timeout 1200s`. The `goopy-ecosystem.yml` GitHub Actions workflow runs `TestExtraction`, `TestParity`, `TestASTConformance`, `TestPublicAPICoverage`, `TestBundledStubs` and `TestMemberShape` on a schedule. `TestParity` fails when griffe cannot load more than three packages, when goopy lacks a module griffe has (test code, which goopy leaves out on purpose, excepted), and when a parameter or return that griffe finds documented loses its description in goopy.
 
 `internal/benchmark` times goopy on a fixed list of packages. Run it with `go test ./internal/benchmark/ -v -count=1 -timeout 600s`.
 

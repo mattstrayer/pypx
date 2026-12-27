@@ -48,6 +48,8 @@ type Parser struct {
 // New creates a parser for the given Python source bytes.
 // It initializes the lexer and primes the first lookahead token.
 func New(src []byte) *Parser {
+	// The parser slices src by token offsets, so it must hold what the lexer reads.
+	src = lexer.DecodeSource(src)
 	p := &Parser{
 		lex: lexer.New(src),
 		src: src,
@@ -1223,6 +1225,10 @@ func (p *Parser) parseTypeParams() []*ast.TypeParam {
 	for p.tok.Type != token.RBRACK && !p.atLineEnd() {
 		tp := &ast.TypeParam{Position: p.tok.Pos}
 		if p.at(token.STAR, token.DSTAR) {
+			tp.Star = 1
+			if p.tok.Type == token.DSTAR {
+				tp.Star = 2
+			}
 			p.next()
 		}
 		tp.Name = p.expectName()

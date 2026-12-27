@@ -2,6 +2,7 @@ package docstring
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/pypx/goopy/model"
 )
@@ -9,8 +10,8 @@ import (
 // parseNumPy parses a NumPy-style docstring.
 //
 // NumPy sections are delimited by a header line followed by a line of dashes.
-// Parameters: "name : type" header, indented description lines.
-// Returns: type on first line, indented description lines → single *DocReturn.
+// Parameters and Other Parameters: "name : type" header, indented description lines.
+// Returns and Yields: "name : type" or "type" entries → single *DocReturn.
 // Raises: exception type on first line, indented description lines → []*DocRaises.
 func parseNumPy(raw string) *model.Docstring {
 	doc := &model.Docstring{
@@ -21,11 +22,16 @@ func parseNumPy(raw string) *model.Docstring {
 	lines := strings.Split(raw, "\n")
 	sections := splitNumpySections(lines)
 
+	// Section order must not depend on map iteration: Other Parameters follow
+	// Parameters in doc.Params.
+	var other []*model.DocParam
 	for name, body := range sections {
 		normalized := strings.ToLower(strings.TrimSpace(name))
 		switch normalized {
 		case "parameters", "params":
 			doc.Params = parseNumpyParams(body)
+		case "other parameters":
+			other = parseNumpyParams(body)
 		case "returns", "return":
 			doc.Returns = parseNumpyReturn(body)
 		case "yields", "yield":
@@ -34,6 +40,7 @@ func parseNumPy(raw string) *model.Docstring {
 			doc.Raises = parseNumpyRaises(body)
 		}
 	}
+	doc.Params = append(doc.Params, other...)
 
 	return doc
 }
@@ -77,135 +84,142 @@ func splitNumpySections(lines []string) map[string][]string {
 	return result
 }
 
-// parseNumpyParams parses the body of a Parameters section.
-// Each entry starts with "name : type" (unindented or minimally indented),
-// followed by indented description lines.
-func parseNumpyParams(lines []string) []*model.DocParam {
-	var params []*model.DocParam
+// numpyEntry is one entry of a Parameters, Returns or Yields body: an
+// unindented header line and the more indented lines that describe it.
+type numpyEntry struct {
+	header      string
+	description string
+}
 
-	i := 0
-	for i < len(lines) {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-
-		// A parameter header is a non-empty line that is NOT indented more than
-		// the base indent level. We consider a line a param header if it is
-		// non-empty and the first character after the leading whitespace is not
-		// a space/tab beyond what a header would have. The simplest heuristic:
-		// param headers have no leading whitespace (after stripping the common
-		// indent), or they contain " : " which signals "name : type".
-		if trimmed == "" {
-			i++
+// splitNumpyEntries splits a section body into entries. Every line indented no
+// more than the body's least indented line starts an entry, so consecutive
+// headers without descriptions stay separate entries.
+func splitNumpyEntries(lines []string) []numpyEntry {
+	base := -1
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-
-		// Detect indent of this line.
-		indent := leadingSpaces(line)
-
-		// Look ahead to see if the next non-empty line is more indented
-		// (meaning this line is a header, not a description continuation).
-		isHeader := false
-		for j := i + 1; j < len(lines); j++ {
-			next := lines[j]
-			nextTrimmed := strings.TrimSpace(next)
-			if nextTrimmed == "" {
-				continue
-			}
-			if leadingSpaces(next) > indent {
-				isHeader = true
-			}
-			break
-		}
-
-		// Also treat it as a header if it's the last non-empty block.
-		if !isHeader {
-			// Check if there are no more non-empty lines after this one.
-			hasMore := false
-			for j := i + 1; j < len(lines); j++ {
-				if strings.TrimSpace(lines[j]) != "" {
-					hasMore = true
-					break
-				}
-			}
-			if !hasMore {
-				isHeader = true
-			}
-		}
-
-		if isHeader {
-			param := parseNumpyParamHeader(trimmed)
-			i++
-			// Collect description lines (more indented).
-			var descLines []string
-			for i < len(lines) {
-				next := lines[i]
-				nextTrimmed := strings.TrimSpace(next)
-				if nextTrimmed == "" {
-					i++
-					continue
-				}
-				if leadingSpaces(next) <= indent {
-					break
-				}
-				descLines = append(descLines, nextTrimmed)
-				i++
-			}
-			param.Description = strings.Join(descLines, " ")
-			params = append(params, param)
-		} else {
-			i++
+		if indent := leadingSpaces(line); base < 0 || indent < base {
+			base = indent
 		}
 	}
 
+	var entries []numpyEntry
+	var desc []string
+	flush := func() {
+		if len(entries) > 0 {
+			entries[len(entries)-1].description = strings.Join(desc, " ")
+		}
+		desc = nil
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case trimmed == "":
+		case leadingSpaces(line) <= base:
+			flush()
+			entries = append(entries, numpyEntry{header: trimmed})
+		case len(entries) > 0:
+			desc = append(desc, trimmed)
+		}
+	}
+	flush()
+	return entries
+}
+
+// parseNumpyParams parses the body of a Parameters or Other Parameters section.
+// An entry may name several parameters ("x1, x2 : array_like"), which share its
+// type and description.
+func parseNumpyParams(lines []string) []*model.DocParam {
+	var params []*model.DocParam
+	for _, entry := range splitNumpyEntries(lines) {
+		names, typ := cutNumpyHeader(entry.header)
+		typ = stripNumpyOptional(typ)
+		for name := range strings.SplitSeq(names, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				params = append(params, &model.DocParam{Name: name, Type: typ, Description: entry.description})
+			}
+		}
+	}
 	return params
 }
 
-// parseNumpyParamHeader parses a "name : type" or "name" header line.
-func parseNumpyParamHeader(s string) *model.DocParam {
-	param := &model.DocParam{}
-	parts := strings.SplitN(s, " : ", 2)
-	param.Name = strings.TrimSpace(parts[0])
-	if len(parts) == 2 {
-		param.Type = strings.TrimSpace(parts[1])
+// cutNumpyHeader splits "names : type". Many docstrings, joblib's among them,
+// write "names: type", so a colon with no space before it counts when what comes
+// before it is a plain name list.
+func cutNumpyHeader(header string) (names, typ string) {
+	if names, typ, ok := strings.Cut(header, " : "); ok {
+		return names, typ
 	}
-	return param
+	if names, typ, ok := strings.Cut(header, ":"); ok && isNameList(names) {
+		return names, typ
+	}
+	return header, ""
 }
 
-// parseNumpyReturn parses the body of a Returns section into a single *DocReturn.
-// The first non-empty line is the type; subsequent indented lines are the description.
-func parseNumpyReturn(lines []string) *model.DocReturn {
-	ret := &model.DocReturn{}
-
-	i := 0
-	// Skip leading blank lines.
-	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
-		i++
+// isNameList reports whether s is identifiers separated by commas, as in "x1, x2"
+// or "*args".
+func isNameList(s string) bool {
+	for name := range strings.SplitSeq(s, ",") {
+		name = strings.TrimLeft(strings.TrimSpace(name), "*")
+		if name == "" || strings.ContainsFunc(name, func(r rune) bool {
+			return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}) {
+			return false
+		}
 	}
-	if i >= len(lines) {
+	return true
+}
+
+// stripNumpyOptional removes the ", optional" marker NumPy appends to a type:
+// the signature shows the default, so the marker only clutters the type.
+func stripNumpyOptional(typ string) string {
+	typ = strings.TrimSpace(typ)
+	if before, ok := strings.CutSuffix(typ, ", optional"); ok {
+		return strings.TrimSpace(before)
+	}
+	return typ
+}
+
+// parseNumpyReturn parses the body of a Returns or Yields section. An entry is
+// "name : type" or just "type". One entry fills Name, Type and Description.
+// Several entries have no single type, so they merge into one description that
+// names each value.
+func parseNumpyReturn(lines []string) *model.DocReturn {
+	entries := splitNumpyEntries(lines)
+	if len(entries) == 0 {
+		return &model.DocReturn{}
+	}
+	parse := func(e numpyEntry) *model.DocReturn {
+		ret := &model.DocReturn{Description: e.description}
+		if name, typ, ok := strings.Cut(e.header, " : "); ok {
+			ret.Name, ret.Type = strings.TrimSpace(name), stripNumpyOptional(typ)
+		} else {
+			ret.Type = e.header
+		}
 		return ret
 	}
-
-	// First non-empty line is the type (may have no indent, or same indent as description).
-	typeIndent := leadingSpaces(lines[i])
-	ret.Type = strings.TrimSpace(lines[i])
-	i++
-
-	// Remaining non-empty lines that are more indented form the description.
-	var descLines []string
-	for i < len(lines) {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "" {
-			i++
-			continue
-		}
-		if leadingSpaces(lines[i]) > typeIndent {
-			descLines = append(descLines, trimmed)
-		}
-		i++
+	if len(entries) == 1 {
+		return parse(entries[0])
 	}
-	ret.Description = strings.Join(descLines, " ")
 
-	return ret
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		r := parse(e)
+		label := r.Name
+		switch {
+		case label == "":
+			label = r.Type
+		case r.Type != "":
+			label += " (" + r.Type + ")"
+		}
+		if r.Description != "" {
+			label += ": " + r.Description
+		}
+		parts = append(parts, label)
+	}
+	return &model.DocReturn{Description: strings.Join(parts, " ")}
 }
 
 // parseNumpyRaises parses the body of a Raises section into []*DocRaises.

@@ -188,6 +188,57 @@ func TestExtractPackageReexports(t *testing.T) {
 			aliases: map[string]string{"pkg.Z": "pkg.Y", "pkg.a.W": "pkg.Y", "pkg.sub.Y": "pkg.Y"},
 		},
 		{
+			// Source: pytest 9, whose import name is pytest and whose code lives
+			// in _pytest. pypx.app listed 58 _pytest.* modules.
+			name: "private top-level package beside a public one is not published",
+			files: map[string]string{
+				"pkg/__init__.py":  "from _pkg.core import Config, run\n__all__ = [\"Config\", \"run\"]\n",
+				"_pkg/__init__.py": "",
+				"_pkg/core.py":     "class Config: pass\ndef run(): pass\n",
+				"_pkg/helpers.py":  "def helper(): pass\n",
+			},
+			tops:    []string{"_pkg", "pkg"},
+			want:    map[string][]string{"pkg": {"Config", "run"}, "_pkg": nil, "_pkg.core": nil, "_pkg.helpers": nil},
+			origins: map[string]string{"pkg.run": "_pkg.core", "pkg.Config": "_pkg.core"},
+		},
+		{
+			name: "private top-level package alone stays public",
+			files: map[string]string{
+				"_only/__init__.py": "",
+				"_only/core.py":     "def run(): pass\n",
+			},
+			tops: []string{"_only"},
+			want: map[string][]string{"_only.core": {"run"}},
+		},
+		{
+			// Source: click 8.1.8 click.termui, which imports ProgressBar from a
+			// private module only for annotations. hasattr(click.termui,
+			// "ProgressBar") is False at runtime.
+			name: "import under TYPE_CHECKING is not published",
+			files: map[string]string{
+				"pkg/__init__.py": "import typing as t\nfrom ._types import Real\nif t.TYPE_CHECKING:\n    from ._types import OnlyForTyping\n",
+				"pkg/_types.py":   "class Real: pass\nclass OnlyForTyping: pass\n",
+			},
+			want:    map[string][]string{"pkg": {"Real"}},
+			origins: map[string]string{"pkg.Real": "pkg._types"},
+		},
+		{
+			name: "__all__ publishes an import under TYPE_CHECKING",
+			files: map[string]string{
+				"pkg/__init__.py": "from typing import TYPE_CHECKING\n__all__ = [\"OnlyForTyping\"]\nif TYPE_CHECKING:\n    from ._types import OnlyForTyping\n",
+				"pkg/_types.py":   "class OnlyForTyping: pass\n",
+			},
+			want: map[string][]string{"pkg": {"OnlyForTyping"}},
+		},
+		{
+			name: "import in the else branch of TYPE_CHECKING is published",
+			files: map[string]string{
+				"pkg/__init__.py": "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from ._types import Other\nelse:\n    from ._types import Runtime\n",
+				"pkg/_types.py":   "class Other: pass\nclass Runtime: pass\n",
+			},
+			want: map[string][]string{"pkg": {"Runtime"}},
+		},
+		{
 			name: "rename copied when no export keeps the name",
 			files: map[string]string{
 				"pkg/__init__.py": "from ._x import Y as Z\n",

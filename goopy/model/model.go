@@ -93,8 +93,9 @@ type Import struct {
 	Level  int
 	Name   string
 	Alias  string
-	// NotExported is true for a .pyi import that does not re-export its name.
-	// __all__ can still publish the name.
+	// NotExported is true for an import that does not re-export its name: a .pyi
+	// import without "as", or an import under "if TYPE_CHECKING". __all__ can
+	// still publish the name.
 	NotExported bool
 }
 
@@ -131,7 +132,25 @@ type Function struct {
 	Origin string `json:"origin,omitempty"`
 	// OriginName is the name in Origin, set if the re-export renames the function.
 	OriginName string `json:"-"`
+	// TypeParams lists the PEP 695 type parameters, as in "def f[T](x: T)".
+	TypeParams []*TypeParam `json:"type_params,omitempty"`
 }
+
+// TypeParam is a PEP 695 type parameter, with the PEP 696 default.
+type TypeParam struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// Bound is the bound as written, or the constraint tuple such as "(int, str)".
+	Bound   string `json:"bound,omitempty"`
+	Default string `json:"default,omitempty"`
+}
+
+// The kinds of type parameter: T, *Ts and **P.
+const (
+	TypeParamVar   = "typevar"
+	TypeParamTuple = "typevartuple"
+	TypeParamSpec  = "paramspec"
+)
 
 // Class represents a class.
 type Class struct {
@@ -150,6 +169,8 @@ type Class struct {
 	// Dataclass is set on a @dataclass class. The package resolver reads it to
 	// build the constructor of a subclass.
 	Dataclass *Dataclass `json:"-"`
+	// TypeParams lists the PEP 695 type parameters, as in "class Box[T]".
+	TypeParams []*TypeParam `json:"type_params,omitempty"`
 }
 
 // Dataclass is what a @dataclass decorator and class body declare.
@@ -198,6 +219,8 @@ type Attribute struct {
 type TypeAlias struct {
 	Name  string    `json:"name"`
 	Value *TypeExpr `json:"value"`
+	// TypeParams lists the PEP 695 type parameters, as in "type A[T] = list[T]".
+	TypeParams []*TypeParam `json:"type_params,omitempty"`
 	// Origin is the dotted module that defines this alias, set on a re-export.
 	Origin string `json:"origin,omitempty"`
 }
@@ -227,6 +250,9 @@ type DocParam struct {
 
 // DocReturn represents return value documentation.
 type DocReturn struct {
+	// Name is the value's name in a NumPy "name : type" entry. It is empty when
+	// the docstring names none or documents several values.
+	Name        string `json:"name,omitempty"`
 	Type        string `json:"type,omitempty"`
 	Description string `json:"description,omitempty"`
 }

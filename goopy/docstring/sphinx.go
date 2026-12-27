@@ -105,14 +105,13 @@ func parseSphinx(raw string) *model.Docstring {
 			continue
 		}
 
-		directive := rest[:colonIdx]        // e.g. "param x", "type x", "returns", "rtype", "raises ValueError"
+		directive := rest[:colonIdx]                        // e.g. "param x", "type x", "returns", "rtype", "raises ValueError"
 		description := strings.TrimSpace(rest[colonIdx+1:]) // text after closing `:`
 
-		// Dispatch by directive prefix.
-		switch {
-		case strings.HasPrefix(directive, "param "):
+		field, paramPart, _ := strings.Cut(directive, " ")
+		switch field {
+		case "param", "parameter", "arg", "argument", "key", "keyword", "kwarg":
 			// ":param name: desc"  or  ":param type name: desc"
-			paramPart := strings.TrimPrefix(directive, "param ")
 			name, typ := parseSphinxParamDirective(paramPart)
 			p := getOrCreateParam(paramsByName, name)
 			if typ != "" && p.Type == "" {
@@ -133,7 +132,7 @@ func parseSphinx(raw string) *model.Docstring {
 			lastKind = kindParam
 			lastParam = p
 
-		case strings.HasPrefix(directive, "type "):
+		case "type":
 			// ":type name: typename"
 			name := strings.TrimSpace(strings.TrimPrefix(directive, "type "))
 			p := getOrCreateParam(paramsByName, name)
@@ -144,7 +143,7 @@ func parseSphinx(raw string) *model.Docstring {
 			}
 			lastKind = kindNone // :type lines don't have multi-line continuations
 
-		case directive == "returns" || directive == "return":
+		case "returns", "return":
 			if doc.Returns == nil {
 				doc.Returns = &model.DocReturn{}
 			}
@@ -159,14 +158,14 @@ func parseSphinx(raw string) *model.Docstring {
 			lastParam = nil
 			lastRaises = nil
 
-		case directive == "rtype":
+		case "rtype":
 			if doc.Returns == nil {
 				doc.Returns = &model.DocReturn{}
 			}
 			doc.Returns.Type = description
 			lastKind = kindNone
 
-		case strings.HasPrefix(directive, "raises ") || strings.HasPrefix(directive, "raise "):
+		case "raises", "raise":
 			excType := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(directive, "raises "), "raise "))
 			r := &model.DocRaises{Type: excType, Description: description}
 			doc.Raises = append(doc.Raises, r)

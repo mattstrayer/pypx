@@ -11,15 +11,26 @@ Output JSON shape:
   "name": "package",
   "modules": {
     "module.name": {
-      "functions": {"func_name": {"params": ["a", "b"], "has_docstring": true}},
+      "functions": {"func_name": {
+        "params": ["a", "b"],
+        "has_docstring": true,
+        "doc_params": ["a"],
+        "has_returns": true
+      }},
       "classes": {"ClassName": {"methods": ["method1"], "has_docstring": true}}
     }
   }
 }
+
+doc_params lists the parameters griffe's docstring parser finds in the
+Parameters, Other Parameters and Keyword Arguments sections with a description,
+with leading stars and backslashes removed. has_returns is true if it finds a
+Returns or Yields section with an entry.
 """
 
 import io
 import json
+import logging
 import os
 import re
 import sys
@@ -28,6 +39,10 @@ import zipfile
 
 import griffe
 import httpx
+
+# griffe warns about every docstring it cannot parse. Those warnings are noise
+# here: a docstring it fails on simply yields no sections.
+logging.getLogger("griffe").setLevel(logging.CRITICAL)
 
 
 def normalize_name(name: str) -> str:
@@ -54,11 +69,46 @@ def get_top_level_packages(zf: zipfile.ZipFile, pkg_name: str) -> list[str]:
     return list(tops) if tops else [normalize_name(pkg_name)]
 
 
+DOC_PARAM_SECTIONS = {"parameters", "other parameters", "keyword arguments"}
+DOC_RETURN_SECTIONS = {"returns", "yields"}
+
+
+def bare_param_name(name: str) -> str:
+    """Strip the stars and backslashes docstrings put before *args and **kwargs."""
+    return name.replace("\\", "").lstrip("*")
+
+
+def docstring_sections(member) -> dict:
+    """Return the parameters and return entries griffe parses from a docstring.
+
+    The style is detected by griffe, which is what a reader of the reference
+    documentation would see. A docstring griffe cannot parse has no sections.
+    """
+    out = {"doc_params": [], "has_returns": False}
+    if not (member.docstring and member.docstring.value):
+        return out
+    try:
+        sections = member.docstring.parse("auto")
+    except Exception:
+        return out
+    for section in sections:
+        kind = section.kind.value
+        if kind in DOC_PARAM_SECTIONS:
+            out["doc_params"].extend(
+                bare_param_name(p.name) for p in section.value if p.description.strip()
+            )
+        elif kind in DOC_RETURN_SECTIONS and section.value:
+            out["has_returns"] = True
+    return out
+
+
 def extract_member_info(member) -> dict:
     """Extract normalized info from a griffe member."""
     info = {
         "has_docstring": bool(member.docstring and member.docstring.value),
     }
+    if member.kind.value == "function":
+        info.update(docstring_sections(member))
     if hasattr(member, "parameters"):
         info["params"] = [p.name for p in member.parameters]
     if member.kind.value == "class":
@@ -175,13 +225,22 @@ def extract(name: str, version: str) -> dict:
             with open(filepath, "wb") as fh:
                 fh.write(content)
 
+        # A private top-level package holds the code of a public one, as _pytest
+        # does for pytest. goopy publishes it under the public name, so it is
+        # not compared as modules of its own.
+        has_public_top = any(not p.startswith("_") for p in top_pkgs)
+
         for pkg_name in top_pkgs:
+            if has_public_top and pkg_name.startswith("_"):
+                continue
             try:
                 module = griffe.load(pkg_name, search_paths=[tmpdir])
             except Exception:
                 continue
 
-            # Walk all submodules, skipping private ones
+            # Walk all submodules, skipping private ones. An alias to a module
+            # is an import, not a submodule: following it loops through import
+            # cycles until the recursion limit or the caller's timeout.
             def walk_all(mod, path=""):
                 full_name = f"{path}.{mod.name}" if path else mod.name
                 # Skip private modules (match goopy behavior)
@@ -194,7 +253,7 @@ def extract(name: str, version: str) -> dict:
                         modules[full_name] = mod_info
 
                 for child_name, child in mod.members.items():
-                    if child.kind.value == "module":
+                    if not child.is_alias and child.kind.value == "module":
                         walk_all(child, full_name)
 
             walk_all(module)

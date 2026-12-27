@@ -65,12 +65,14 @@ type DocModule struct {
 	Aliases []DocAlias `json:"aliases,omitempty"`
 }
 
-// DocConstant is a module constant or type alias. No extracted one has a docstring,
-// and it is never a property, so it has only these fields of DocAttribute.
+// DocConstant is a module constant or type alias. It is never a property, so it
+// has only these fields of DocAttribute. Only a constant has a description, from
+// the string after its assignment.
 type DocConstant struct {
-	Name    string `json:"name"`
-	Type    string `json:"type,omitempty"`
-	Default string `json:"default,omitempty"`
+	Name        string `json:"name"`
+	Type        string `json:"type,omitempty"`
+	Description string `json:"description,omitempty"`
+	Default     string `json:"default,omitempty"`
 	// DefaultDigest identifies the full value when Default is truncated, so a diff
 	// sees a change past the cut.
 	DefaultDigest string `json:"default_digest,omitempty"`
@@ -861,6 +863,12 @@ func convertFunction(fn *model.Function, stubFn *model.Function) DocSymbol {
 	} else if stubFn != nil && stubFn.Returns != nil && stubFn.Returns.Raw != "" {
 		sym.Returns = &DocReturn{Type: stubFn.Returns.Raw}
 	}
+	if fn.Docstring != nil && fn.Docstring.Returns != nil && fn.Docstring.Returns.Description != "" {
+		if sym.Returns == nil {
+			sym.Returns = &DocReturn{}
+		}
+		sym.Returns.Description = fn.Docstring.Returns.Description
+	}
 
 	// Generators document Yields in place of Returns; show it as the return description.
 	if fn.Docstring != nil && fn.Docstring.Returns == nil && fn.Docstring.Yields != nil {
@@ -877,7 +885,11 @@ func convertFunction(fn *model.Function, stubFn *model.Function) DocSymbol {
 	if sym.Returns != nil {
 		returnType = sym.Returns.Type
 	}
-	sym.Signature = functionSignature(fn.IsAsync, fn.Name, sym.Parameters, returnType)
+	typeParams := fn.TypeParams
+	if len(typeParams) == 0 && stubFn != nil {
+		typeParams = stubFn.TypeParams
+	}
+	sym.Signature = functionSignature(fn.IsAsync, fn.Name+typeParamsText(typeParams), sym.Parameters, returnType)
 
 	// Raises: populate from docstring (stubs don't carry raise docs).
 	if fn.Docstring != nil && len(fn.Docstring.Raises) > 0 {
@@ -1084,7 +1096,7 @@ func servedDefault(value string) (shown, digest string) {
 func moduleConstants(mod *model.Module) []DocConstant {
 	var out []DocConstant
 	for _, a := range mod.Attributes {
-		c := DocConstant{Name: a.Name}
+		c := DocConstant{Name: a.Name, Description: cleanDocstringText(a.Docstring)}
 		if a.Type != nil {
 			c.Type = a.Type.Raw
 		}
@@ -1222,7 +1234,7 @@ func overloadSignature(name string, o *model.Function) string {
 	for i, p := range o.Parameters {
 		params[i] = DocParam{Name: p.Name, Kind: string(p.Kind), Type: typeRaw(p.Type), Default: p.Default}
 	}
-	return functionSignature(o.IsAsync, name, params, typeRaw(o.Returns))
+	return functionSignature(o.IsAsync, name+typeParamsText(o.TypeParams), params, typeRaw(o.Returns))
 }
 
 func typeRaw(t *model.TypeExpr) string {
@@ -1259,10 +1271,37 @@ func joinSignature(isAsync bool, name string, params []string, returnType string
 	return b.String()
 }
 
+// typeParamsText renders PEP 695 type parameters as "[T: int, *Ts, **P, V = str]",
+// or "" for none.
+func typeParamsText(params []*model.TypeParam) string {
+	if len(params) == 0 {
+		return ""
+	}
+	parts := make([]string, len(params))
+	for i, p := range params {
+		s := p.Name
+		switch p.Kind {
+		case model.TypeParamTuple:
+			s = "*" + s
+		case model.TypeParamSpec:
+			s = "**" + s
+		}
+		if p.Bound != "" {
+			s += ": " + p.Bound
+		}
+		if p.Default != "" {
+			s += " = " + p.Default
+		}
+		parts[i] = s
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
 func buildClassSignature(cls *model.Class) string {
 	var b strings.Builder
 	b.WriteString("class ")
 	b.WriteString(cls.Name)
+	b.WriteString(typeParamsText(cls.TypeParams))
 	if len(cls.BaseClasses) > 0 {
 		b.WriteByte('(')
 		for i, base := range cls.BaseClasses {
@@ -1614,7 +1653,7 @@ func attributeInputFrom(a DocAttribute) textfmt.DocAttributeInput {
 }
 
 func constantInputFrom(c DocConstant) textfmt.DocAttributeInput {
-	return textfmt.DocAttributeInput{Name: c.Name, Type: c.Type, Default: c.Default}
+	return textfmt.DocAttributeInput{Name: c.Name, Type: c.Type, Default: c.Default, Description: c.Description}
 }
 
 // GetSymbol handles GET /api/packages/{name}/docs/{symbol}.txt.

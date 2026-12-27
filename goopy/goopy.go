@@ -19,7 +19,9 @@ import (
 
 // ExtractorVersion identifies the output of this extractor. Bump it in any change
 // that alters extraction output, so cached results are regenerated.
-const ExtractorVersion = 4
+// TestExtractionOutputMatchesExtractorVersion fails until you do, and tells you
+// the digest to record.
+const ExtractorVersion = 5
 
 // parallelThreshold is the minimum number of files needed to use goroutine
 // parallelism. Below this threshold, serial extraction avoids goroutine overhead.
@@ -104,13 +106,13 @@ func extractPackage(ctx context.Context, name string, files map[string][]byte, t
 		wg.Wait()
 	}
 
-	r := &resolver{modules: make(map[string]*parsedModule, len(items))}
+	r := &resolver{modules: make(map[string]*parsedModule, len(items)), privateTop: privateTopLevels(topLevelPkgs)}
 	var parsed []*parsedModule
 	for i, mod := range results {
 		if mod == nil {
 			continue
 		}
-		pm := newParsedModule(mod, items[i].path)
+		pm := r.newParsedModule(mod, items[i].path)
 		r.modules[mod.Name] = pm
 		parsed = append(parsed, pm)
 	}
@@ -346,12 +348,13 @@ type parsedModule struct {
 	importSources map[*model.Import]string
 }
 
-func newParsedModule(mod *model.Module, path string) *parsedModule {
+func (r *resolver) newParsedModule(mod *model.Module, path string) *parsedModule {
+	top, _, _ := strings.Cut(path, "/")
 	pm := &parsedModule{
 		mod:      mod,
 		path:     path,
 		isPkg:    strings.HasSuffix(path, "/__init__.py"),
-		public:   !isPrivateModule(path),
+		public:   !r.privateTop[strings.TrimSuffix(top, ".py")] && !isPrivateModule(path),
 		defs:     map[string]definition{},
 		attrs:    map[string]definition{},
 		stubOnly: map[string]definition{},
@@ -465,7 +468,7 @@ func (r *resolver) settleStubDefinitions(parsed []*parsedModule) {
 		if j := joins[pm]; j != nil {
 			extractor.AddStubDefinitions(pm.mod, *j)
 		}
-		*pm = *newParsedModule(pm.mod, pm.path)
+		*pm = *r.newParsedModule(pm.mod, pm.path)
 	}
 	r.stars = nil
 }
@@ -481,6 +484,8 @@ func (pm *parsedModule) definesDirectly(name string) bool {
 // nothing.
 type resolver struct {
 	modules map[string]*parsedModule
+	// privateTop holds the top-level packages that are private as a whole.
+	privateTop map[string]bool
 	// stars caches the names "from mod import *" binds, per module.
 	stars map[string]map[string]bool
 }
@@ -1074,6 +1079,26 @@ func isTestModule(path string, testDirs map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// privateTopLevels returns the top-level packages whose code is private as a
+// whole: a name that starts with an underscore, when the distribution has
+// another top-level package that does not. pytest keeps its code in _pytest and
+// exports it from pytest, so the _pytest.* paths are not API. A distribution
+// whose only top-level package is private keeps it public, since nothing else
+// would hold its documentation.
+func privateTopLevels(topLevelPkgs []string) map[string]bool {
+	hasPublic := slices.ContainsFunc(topLevelPkgs, func(name string) bool { return !strings.HasPrefix(name, "_") })
+	if !hasPublic {
+		return nil
+	}
+	private := map[string]bool{}
+	for _, name := range topLevelPkgs {
+		if strings.HasPrefix(name, "_") {
+			private[name] = true
+		}
+	}
+	return private
 }
 
 // isPrivateModule returns true if any path component (other than __init__.py)

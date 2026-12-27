@@ -62,7 +62,7 @@ func collapseDefinitions(fns *[]*model.Function, classes *[]*model.Class, attrs 
 // found. It recurses into PassThrough and If bodies so that nested definitions
 // (e.g. inside try/except or if TYPE_CHECKING blocks) are not silently dropped.
 func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[string]struct{}) {
-	for _, stmt := range stmts {
+	for i, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *ast.FunctionDef:
 			fn := e.extractFunction(s, false)
@@ -85,6 +85,7 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 			if attr == nil || attr.Name == "__all__" {
 				continue
 			}
+			attr.Docstring = attributeDocstring(stmts, i)
 			if isPublic(attr.Name, exports) {
 				m.Attributes = append(m.Attributes, attr)
 			} else {
@@ -94,11 +95,11 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 		case *ast.Assign:
 			// Extract __all__ is handled separately; skip it here.
 			// Also extract simple module-level assignments as attributes.
-			addAttr := func(name, value string) {
+			addAttr := func(name, value string, doc *model.Docstring) {
 				if name == "__all__" {
 					return
 				}
-				attr := &model.Attribute{Name: name, Value: value}
+				attr := &model.Attribute{Name: name, Value: value, Docstring: doc}
 				if isPublic(name, exports) {
 					m.Attributes = append(m.Attributes, attr)
 				} else {
@@ -108,7 +109,12 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 			for _, target := range s.Targets {
 				switch t := target.(type) {
 				case *ast.Name:
-					addAttr(t.Name, exprToString(s.Value))
+					// "a = b = 1" has no single attribute for the string to describe.
+					var doc *model.Docstring
+					if len(s.Targets) == 1 {
+						doc = attributeDocstring(stmts, i)
+					}
+					addAttr(t.Name, exprToString(s.Value), doc)
 				case *ast.Tuple:
 					// "a, b = 1, 2" pairs values with names. For any other value
 					// the parts are unknown, so the attributes have no value.
@@ -122,15 +128,16 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 						if values != nil && len(values.Elts) == len(t.Elts) {
 							value = exprToString(values.Elts[i])
 						}
-						addAttr(n.Name, value)
+						addAttr(n.Name, value, nil)
 					}
 				}
 			}
 
 		case *ast.TypeAliasDef:
 			ta := &model.TypeAlias{
-				Name:  s.Name,
-				Value: exprToTypeExpr(s.Value),
+				Name:       s.Name,
+				Value:      exprToTypeExpr(s.Value),
+				TypeParams: extractTypeParams(s.TypeParams),
 			}
 			if isPublic(s.Name, exports) {
 				m.TypeAliases = append(m.TypeAliases, ta)
@@ -168,19 +175,39 @@ func (e *Extractor) extractStmts(stmts []ast.Stmt, m *model.Module, exports map[
 			e.extractStmts(s.Body, m, exports)
 
 		case *ast.If:
-			// Recurse into both branches (handles if TYPE_CHECKING, etc.).
+			// Recurse into both branches. A TYPE_CHECKING body runs only under a
+			// type checker, so its imports bind no name at runtime.
+			first := len(m.ImportFroms)
 			e.extractStmts(s.Body, m, exports)
+			if isTypeCheckingTest(s.Test) {
+				for _, imp := range m.ImportFroms[first:] {
+					imp.NotExported = true
+				}
+			}
 			e.extractStmts(s.Orelse, m, exports)
 		}
 	}
 }
 
+// isTypeCheckingTest reports whether test is TYPE_CHECKING or an attribute of
+// that name, such as typing.TYPE_CHECKING or t.TYPE_CHECKING.
+func isTypeCheckingTest(test ast.Expr) bool {
+	switch t := test.(type) {
+	case *ast.Name:
+		return t.Name == "TYPE_CHECKING"
+	case *ast.Attribute:
+		return t.Attr == "TYPE_CHECKING"
+	}
+	return false
+}
+
 // extractFunction converts an AST FunctionDef into a model Function.
 func (e *Extractor) extractFunction(fd *ast.FunctionDef, isMethod bool) *model.Function {
 	fn := &model.Function{
-		Name:     fd.Name,
-		IsAsync:  fd.IsAsync,
-		IsMethod: isMethod,
+		Name:       fd.Name,
+		IsAsync:    fd.IsAsync,
+		IsMethod:   isMethod,
+		TypeParams: extractTypeParams(fd.TypeParams),
 	}
 
 	// Decorators.
@@ -221,7 +248,8 @@ func (e *Extractor) extractFunction(fd *ast.FunctionDef, isMethod bool) *model.F
 // extractClass converts an AST ClassDef into a model Class.
 func (e *Extractor) extractClass(cd *ast.ClassDef, moduleExports map[string]struct{}) *model.Class {
 	cls := &model.Class{
-		Name: cd.Name,
+		Name:       cd.Name,
+		TypeParams: extractTypeParams(cd.TypeParams),
 	}
 
 	// Decorators.
@@ -318,7 +346,7 @@ func InheritConstructor(cls *model.Class, ctor *model.Function) {
 // into If and PassThrough bodies like extractStmts. __init__ lands in cls.Methods
 // until extractClass moves it to cls.Constructor.
 func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, moduleExports map[string]struct{}) {
-	for _, stmt := range stmts {
+	for i, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *ast.FunctionDef:
 			if isPrivateMember(s.Name) {
@@ -340,6 +368,7 @@ func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, module
 		case *ast.AnnAssign:
 			attr := e.extractAttribute(s)
 			if attr != nil && !isPrivateMember(attr.Name) {
+				attr.Docstring = attributeDocstring(stmts, i)
 				cls.Attributes = append(cls.Attributes, attr)
 			}
 
@@ -352,6 +381,9 @@ func (e *Extractor) extractClassStmts(stmts []ast.Stmt, cls *model.Class, module
 					attr := &model.Attribute{
 						Name:  n.Name,
 						Value: exprToString(s.Value),
+					}
+					if len(s.Targets) == 1 {
+						attr.Docstring = attributeDocstring(stmts, i)
 					}
 					cls.Attributes = append(cls.Attributes, attr)
 				}
@@ -694,7 +726,7 @@ func (e *Extractor) extractPropertyAttribute(fd *ast.FunctionDef) *model.Attribu
 // extractInitAttributes extracts self.x = ... assignments from __init__ body.
 func (e *Extractor) extractInitAttributes(fd *ast.FunctionDef) []*model.Attribute {
 	var attrs []*model.Attribute
-	for _, stmt := range fd.Body {
+	for i, stmt := range fd.Body {
 		switch s := stmt.(type) {
 		case *ast.Assign:
 			for _, target := range s.Targets {
@@ -703,11 +735,15 @@ func (e *Extractor) extractInitAttributes(fd *ast.FunctionDef) []*model.Attribut
 						if isPrivateMember(a.Attr) {
 							continue
 						}
-						attrs = append(attrs, &model.Attribute{
+						attr := &model.Attribute{
 							Name:     a.Attr,
 							Value:    exprToString(s.Value),
 							Instance: true,
-						})
+						}
+						if len(s.Targets) == 1 {
+							attr.Docstring = attributeDocstring(fd.Body, i)
+						}
+						attrs = append(attrs, attr)
 					}
 				}
 			}
@@ -718,9 +754,10 @@ func (e *Extractor) extractInitAttributes(fd *ast.FunctionDef) []*model.Attribut
 						continue
 					}
 					attr := &model.Attribute{
-						Name:     a.Attr,
-						Type:     exprToTypeExpr(s.Annotation),
-						Instance: true,
+						Name:      a.Attr,
+						Type:      exprToTypeExpr(s.Annotation),
+						Docstring: attributeDocstring(fd.Body, i),
+						Instance:  true,
 					}
 					if s.Value != nil {
 						attr.Value = exprToString(s.Value)
@@ -747,6 +784,28 @@ func (e *Extractor) extractAttribute(s *ast.AnnAssign) *model.Attribute {
 		attr.Value = exprToString(s.Value)
 	}
 	return attr
+}
+
+// extractTypeParams converts PEP 695 type parameters into model form.
+func extractTypeParams(params []*ast.TypeParam) []*model.TypeParam {
+	var out []*model.TypeParam
+	for _, p := range params {
+		tp := &model.TypeParam{Name: p.Name, Kind: model.TypeParamVar}
+		switch p.Star {
+		case 1:
+			tp.Kind = model.TypeParamTuple
+		case 2:
+			tp.Kind = model.TypeParamSpec
+		}
+		if p.Bound != nil {
+			tp.Bound = exprToString(p.Bound)
+		}
+		if p.Default != nil {
+			tp.Default = exprToString(p.Default)
+		}
+		out = append(out, tp)
+	}
+	return out
 }
 
 // extractParameters converts AST Arguments into model Parameters.
@@ -830,20 +889,37 @@ func extractParameters(args *ast.Arguments) []*model.Parameter {
 	return params
 }
 
-// attachDocParams matches parsed docstring params to function parameters.
+// attachDocParams matches parsed docstring params to function parameters by
+// name. Escapes and leading stars are dropped, because docstrings write
+// "*args" or "\*\*kwargs" for the parameter "args" or "kwargs", and some
+// write them for a plain parameter, as joblib does for args=() and
+// kwargs=dict(). Names are unique in a signature, so the name decides.
 func attachDocParams(params []*model.Parameter, docParams []*model.DocParam) {
 	if len(docParams) == 0 {
 		return
 	}
-	byName := make(map[string]*model.DocParam, len(docParams))
 	for _, dp := range docParams {
-		byName[dp.Name] = dp
-	}
-	for _, p := range params {
-		if dp, ok := byName[p.Name]; ok {
-			p.DocParam = dp
+		name := strings.TrimLeft(strings.ReplaceAll(dp.Name, `\`, ""), "*")
+		for _, p := range params {
+			if p.Name == name {
+				p.DocParam = dp
+				break
+			}
 		}
 	}
+}
+
+// attributeDocstring returns the docstring of the assignment at stmts[i]: a
+// string literal as the very next statement, the convention griffe, Sphinx
+// autodoc and pdoc read. The caller passes only assignments to one name.
+func attributeDocstring(stmts []ast.Stmt, i int) *model.Docstring {
+	if i+1 >= len(stmts) {
+		return nil
+	}
+	if ds := extractDocstring(stmts[i+1]); ds != "" {
+		return docstring.Parse(ds)
+	}
+	return nil
 }
 
 // extractDocstring checks if stmt is an expression statement containing a string

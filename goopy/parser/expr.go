@@ -658,14 +658,14 @@ func (p *Parser) parseString() ast.Expr {
 	p.next()
 
 	lit := t.Lit
-	value := stripQuotes(lit)
+	value := stringValue(lit)
 	kind := stringKind(lit)
 
 	// Concatenate adjacent strings. One f-string makes the whole expression an
 	// f-string, as in CPython.
 	for p.tok.Type == token.STRING {
 		lit += " " + p.tok.Lit
-		value += stripQuotes(p.tok.Lit)
+		value += stringValue(p.tok.Lit)
 		if k := stringKind(p.tok.Lit); k == "fstr" {
 			kind = k
 		}
