@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -87,5 +88,61 @@ func TestExtrasHandler_ReportsPEP792ProjectStatus(t *testing.T) {
 	}
 	if text := get("/api/packages/requests/extras.txt"); strings.Contains(text, "project_status") {
 		t.Errorf("an active project must not add a project_status line:\n%s", text)
+	}
+}
+
+// A Simple API outage must not hide the project status for a day: the answer
+// is served without it but not stored, and the next visitor gets it.
+func TestExtrasHandler_SimpleAPIOutageIsNotCached(t *testing.T) {
+	var down atomic.Bool
+	down.Store(true)
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/simple/") {
+			http.NotFound(w, r)
+			return
+		}
+		if down.Load() {
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
+		body, err := os.ReadFile(filepath.Join("..", "pypi", "testdata", "simple-typed-ast.json"))
+		if err != nil {
+			t.Error(err)
+		}
+		w.Write(body) //nolint:errcheck
+	}))
+	defer pypiSrv.Close()
+	condaSrv := httptest.NewServer(http.HandlerFunc(http.NotFound))
+	defer condaSrv.Close()
+
+	c := handler.NewTTLCache()
+	h := handler.NewExtrasHandler(pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL)), conda.NewClient(conda.WithBaseURL(condaSrv.URL)), nil, nil, c)
+	r := extrasRouter(h)
+
+	rec := serve(r, "/api/packages/typed-ast/extras")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "project_status") {
+		t.Errorf("body = %s, want no project_status while the Simple API is down", rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=60" {
+		t.Errorf("Cache-Control = %q, want public, max-age=60", got)
+	}
+	if c.Wrote("extras:typed-ast") {
+		t.Fatal("the answer built during the outage was stored")
+	}
+
+	down.Store(false)
+	rec = serve(r, "/api/packages/typed-ast/extras")
+	var resp handler.ExtrasResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.ProjectStatus == nil || resp.ProjectStatus.Status != "archived" {
+		t.Errorf("after recovery project_status = %+v, want archived", resp.ProjectStatus)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=86400" {
+		t.Errorf("after recovery Cache-Control = %q, want the full day", got)
 	}
 }
