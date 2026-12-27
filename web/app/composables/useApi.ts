@@ -47,20 +47,31 @@ export function useApi() {
     }
   }
 
+  // The name comes from a route param that Vue Router has already decoded, so
+  // "..%2Fhealth" arrives as "../health" and would address another API route.
+  // A name the API would reject can only be a missing package: fail it as a 404
+  // here, before any request, and encode the segment for good measure.
+  function packagePath(name: string, suffix = ""): string {
+    if (!isValidPackageName(name)) {
+      throw createError({ statusCode: 404, statusMessage: "Package not found" });
+    }
+    return `/packages/${encodeURIComponent(name)}${suffix}`;
+  }
+
   async function fetchPackage(name: string): Promise<PackageData> {
-    return request(`/packages/${name}`);
+    return request(packagePath(name));
   }
 
   async function fetchVersions(name: string): Promise<VersionInfo[]> {
-    return request(`/packages/${name}/versions`);
+    return request(packagePath(name, "/versions"));
   }
 
   async function fetchDependencies(name: string): Promise<DependencyTree> {
-    return request(`/packages/${name}/dependencies`);
+    return request(packagePath(name, "/dependencies"));
   }
 
   async function fetchStats(name: string, period?: string): Promise<StatsData> {
-    return request(`/packages/${name}/stats`, period ? { period } : undefined);
+    return request(packagePath(name, "/stats"), period ? { period } : undefined);
   }
 
   async function searchPackages(query: string, limit = 20): Promise<SearchResult[]> {
@@ -68,23 +79,23 @@ export function useApi() {
   }
 
   async function fetchChangelog(name: string): Promise<ChangelogData> {
-    return request(`/packages/${name}/changelog`);
+    return request(packagePath(name, "/changelog"));
   }
 
   async function fetchSecurity(name: string, version?: string): Promise<SecurityData> {
-    return request(`/packages/${name}/security`, version ? { version } : undefined);
+    return request(packagePath(name, "/security"), version ? { version } : undefined);
   }
 
   async function fetchExtras(name: string): Promise<ExtrasData> {
-    return request(`/packages/${name}/extras`);
+    return request(packagePath(name, "/extras"));
   }
 
   async function fetchDocs(name: string, options?: { timeout?: number }): Promise<DocsData> {
-    return request(`/packages/${name}/docs`, undefined, options);
+    return request(packagePath(name, "/docs"), undefined, options);
   }
 
   async function fetchDocsStatus(name: string): Promise<{ available: boolean }> {
-    return request(`/packages/${name}/docs/status`);
+    return request(packagePath(name, "/docs/status"));
   }
 
   async function fetchPopular(
@@ -98,7 +109,7 @@ export function useApi() {
   }
 
   async function fetchDiff(name: string, from: string, to: string): Promise<DiffData> {
-    return request(`/packages/${name}/diff`, { from, to });
+    return request(packagePath(name, "/diff"), { from, to });
   }
 
   return {

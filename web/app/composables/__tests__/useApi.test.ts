@@ -173,4 +173,56 @@ describe("useApi", () => {
       expect(opts.headers).toBeUndefined();
     });
   });
+
+  // Source: PYPX-49 — /packages/..%2Fhealth made the server fetch other API
+  // routes, because the decoded route param was concatenated into the path.
+  describe("package name in the path", () => {
+    const byName = [
+      "fetchPackage",
+      "fetchVersions",
+      "fetchDependencies",
+      "fetchStats",
+      "fetchChangelog",
+      "fetchSecurity",
+      "fetchExtras",
+      "fetchDocs",
+      "fetchDocsStatus",
+    ] as const;
+    const hostile = ["../health", "..", "a/b", "requests?x=1", "requests#x", "a%2Fb", "", "a b"];
+
+    it.each(byName)("%s sends no request for a name that could reach another route", async (fn) => {
+      const mockFetch = vi.fn().mockResolvedValue({});
+      vi.stubGlobal("$fetch", mockFetch);
+      const api = (await importUseApi())();
+
+      for (const name of hostile) {
+        await expect(api[fn](name)).rejects.toMatchObject({ statusCode: 404 });
+      }
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it("diff sends no request for an invalid name either", async () => {
+      const mockFetch = vi.fn().mockResolvedValue({});
+      vi.stubGlobal("$fetch", mockFetch);
+      const { fetchDiff } = (await importUseApi())();
+
+      await expect(fetchDiff("../health", "1.0", "2.0")).rejects.toMatchObject({ statusCode: 404 });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it.each(["requests", "zope.interface", "Typing_Extensions", "a", "types-PyYAML"])(
+      "keeps the valid name %s as one path segment",
+      async (name) => {
+        const mockFetch = vi.fn().mockResolvedValue({});
+        vi.stubGlobal("$fetch", mockFetch);
+        const { fetchVersions } = (await importUseApi())();
+
+        await fetchVersions(name);
+
+        expect(mockFetch.mock.calls[0]![0]).toBe(
+          `/api/packages/${encodeURIComponent(name)}/versions`,
+        );
+      },
+    );
+  });
 });
