@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -274,8 +275,9 @@ func sanitizeFTSQuery(q string) string {
 }
 
 // Search performs a prefix-aware full-text search and returns up to limit
-// results ordered by exact-name match first, then downloads descending.
-func (idx *Index) Search(query string, limit int) ([]PackageEntry, error) {
+// results ordered by exact-name match first, then downloads descending. When
+// ctx ends, SQLite stops the query and Search returns ctx's error.
+func (idx *Index) Search(ctx context.Context, query string, limit int) ([]PackageEntry, error) {
 	if limit <= 0 {
 		limit = 10
 	}
@@ -290,7 +292,7 @@ func (idx *Index) Search(query string, limit int) ([]PackageEntry, error) {
 	// sqlite fts5 treats "foo"* as a prefix query on the phrase "foo".
 	ftsQuery := fmt.Sprintf(`"%s"*`, clean)
 
-	rows, err := idx.db.Query(`
+	rows, err := idx.db.QueryContext(ctx, `
 		SELECT m.name, m.summary, m.downloads
 		FROM packages_fts f
 		JOIN packages_meta m ON m.name = f.name
@@ -323,12 +325,12 @@ func (idx *Index) Search(query string, limit int) ([]PackageEntry, error) {
 // TopByDownloads returns the top limit packages ordered by downloads descending,
 // excluding packages with zero downloads (those not yet synced from the top
 // packages dataset).
-func (idx *Index) TopByDownloads(limit int) ([]PackageEntry, error) {
+func (idx *Index) TopByDownloads(ctx context.Context, limit int) ([]PackageEntry, error) {
 	if limit <= 0 {
 		limit = 12
 	}
 
-	rows, err := idx.db.Query(`
+	rows, err := idx.db.QueryContext(ctx, `
 		SELECT name, summary, downloads
 		FROM packages_meta
 		WHERE downloads > 0
@@ -441,8 +443,8 @@ func (idx *Index) UpdateSummariesBatch(entries []PackageEntry) error {
 // case-insensitive (PEP 503 normalization is the caller's responsibility for
 // non-ASCII normalization, but lowercase comparison handles ASCII).
 // Returns ok=false when the package is not in the index (no error).
-func (idx *Index) Lookup(name string) (PackageEntry, bool, error) {
-	row := idx.db.QueryRow(`
+func (idx *Index) Lookup(ctx context.Context, name string) (PackageEntry, bool, error) {
+	row := idx.db.QueryRowContext(ctx, `
 		SELECT name, summary, downloads
 		FROM packages_meta
 		WHERE lower(name) = lower(?)

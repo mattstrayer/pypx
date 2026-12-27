@@ -181,7 +181,7 @@ func TestStart_RetriesAFailedBootSync(t *testing.T) {
 	if !slices.Equal(got, wantOrder) {
 		t.Errorf("upstream requests = %v, want %v", got, wantOrder)
 	}
-	results, err := r.idx.Search("requests", 10)
+	results, err := r.idx.Search(t.Context(), "requests", 10)
 	if err != nil || len(results) == 0 || results[0].Name != "requests" {
 		t.Fatalf("Search(requests) = %v, %v; want requests first", results, err)
 	}
@@ -224,7 +224,7 @@ func TestStart_GivesUpOnAStepAndRunsTheNext(t *testing.T) {
 	if topRequests != 3 {
 		t.Errorf("top-packages requested %d times, want 3 (RetryAttempts)", topRequests)
 	}
-	entry, ok, err := r.idx.Lookup("requests")
+	entry, ok, err := r.idx.Lookup(t.Context(), "requests")
 	if err != nil || !ok || entry.Summary != "Python HTTP for Humans." {
 		t.Errorf("Lookup(requests) = %+v, %v, %v; want the summary written after the downloads step gave up", entry, ok, err)
 	}
@@ -336,13 +336,13 @@ func TestSyncTopSummaries_WritesSummariesAndClearsThePopularCache(t *testing.T) 
 		"urllib3":  "HTTP library with thread-safe connection pooling, file post, and more.",
 		"flask":    "", // third by downloads, outside topN 2
 	} {
-		entry, ok, err := r.idx.Lookup(name)
+		entry, ok, err := r.idx.Lookup(t.Context(), name)
 		if err != nil || !ok || entry.Summary != want {
 			t.Errorf("Lookup(%q) = %+v, %v, %v; want summary %q", name, entry, ok, err, want)
 		}
 	}
 	// The summary is searchable too, not only stored.
-	if found, err := r.idx.Search("humans", 5); err != nil || len(found) != 1 || found[0].Name != "requests" {
+	if found, err := r.idx.Search(t.Context(), "humans", 5); err != nil || len(found) != 1 || found[0].Name != "requests" {
 		t.Errorf("Search(humans) = %v, %v; want requests", found, err)
 	}
 	for key, want := range map[string]bool{"popular:1": false, "popular:50": false, "popular:51": true, "pkg:requests": true} {
@@ -366,7 +366,7 @@ func TestSyncTopSummaries_KeepsGoingWhenOnePackageFails(t *testing.T) {
 		t.Fatalf("SyncTopSummaries: %v", err)
 	}
 	for name, want := range map[string]string{"requests": "Python HTTP for Humans.", "urllib3": ""} {
-		if entry, _, _ := r.idx.Lookup(name); entry.Summary != want {
+		if entry, _, _ := r.idx.Lookup(t.Context(), name); entry.Summary != want {
 			t.Errorf("%s summary = %q, want %q", name, entry.Summary, want)
 		}
 	}

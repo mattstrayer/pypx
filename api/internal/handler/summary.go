@@ -39,7 +39,7 @@ func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pkg := buildPackageResponse(resp)
+	pkg := buildPackageMetadata(resp)
 	pkgInput := packageInputFrom(pkg)
 
 	// Best-effort security: ignore errors, omit section if it fails.

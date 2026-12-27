@@ -3,10 +3,15 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/pypx/api/internal/changelog"
 )
 
 // ---------------------------------------------------------------------------
@@ -387,6 +392,35 @@ func TestFetchRawFile_NoneFound_ReturnsEmpty(t *testing.T) {
 	}
 	if content != "" || filename != "" {
 		t.Errorf("expected empty result, got content=%q filename=%q", content, filename)
+	}
+}
+
+// GitHub's contents API serves raw files up to 100 MB, and any package can name
+// a repository holding one. A file over the cap is refused, not truncated, and
+// the client does not go on to fetch the next candidate name.
+func TestFetchRawFile_OversizedFileIsRefused(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path == "/repos/owner/repo/contents/CHANGELOG.md" {
+			fmt.Fprint(w, strings.Repeat("x", changelog.MaxFileBytes+1))
+			return
+		}
+		fmt.Fprint(w, "## 1.0.0\nsmall")
+	}))
+	defer srv.Close()
+
+	c := NewClient(WithBaseURL(srv.URL))
+	content, filename, err := c.FetchRawFile(context.Background(), "owner", "repo", []string{"CHANGELOG.md", "CHANGES.md"})
+
+	if !errors.Is(err, changelog.ErrFileTooLarge) {
+		t.Fatalf("err = %v, want ErrFileTooLarge", err)
+	}
+	if content != "" || filename != "" {
+		t.Errorf("got content of %d bytes and filename %q, want none", len(content), filename)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("client made %d requests, want 1 (no fallback to CHANGES.md)", n)
 	}
 }
 

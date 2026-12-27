@@ -3,6 +3,7 @@ package rst_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pypx/api/internal/rst"
 )
@@ -469,5 +470,90 @@ func TestRender_SafeURLsStillRender(t *testing.T) {
 	got, _ := rst.Render(".. image:: data:image/png;base64,AAAA\n")
 	if !strings.Contains(got, `<img src="data:image/png;base64,AAAA"`) {
 		t.Errorf("raster data image should render, got %q", got)
+	}
+}
+
+// ── Hostile input ────────────────────────────────────────────────────────────
+
+// A line made only of \f, \v or \r followed a one-character line used to be
+// taken for a section underline, and Render then indexed an empty string. The
+// first input is the three-byte description that crashed the API through
+// /api/compare; it must render as plain paragraphs instead of panicking.
+func TestRender_WhitespaceOnlyUnderlineIsNotAHeading(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"form feed", "0\n\f", "<p>0</p>\n"},
+		{"form feed and trailing newline", "A\n\f\n", "<p>A</p>\n"},
+		{"vertical tab", "a\n\v", "<p>a</p>\n"},
+		{"lone carriage return", "0\n\r", "<p>0</p>\n"},
+		{"no-break space", "T\n\u00a0\n", "<p>T</p>\n"},
+		{"repeated form feeds under a title", "Title\n\f\f\f\f\f\n\nbody\n", "<p>Title</p>\n<p>body</p>\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := rst.Render(tc.input)
+			if err != nil {
+				t.Fatalf("Render(%q) error: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Errorf("Render(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+// docutils underlines a title with punctuation only. A run of letters under a
+// line is body text, not a heading.
+func TestRender_AlphanumericRunIsNotAnUnderline(t *testing.T) {
+	got, _ := rst.Render("Title\nTTTTT\n")
+	if got != "<p>Title TTTTT</p>\n" {
+		t.Errorf("got %q, want a paragraph", got)
+	}
+}
+
+// docutils ignores trailing whitespace after an underline.
+func TestRender_UnderlineTrailingWhitespaceIgnored(t *testing.T) {
+	got, _ := rst.Render("Title\n=====  \t\n")
+	if got != "<h1>Title</h1>\n" {
+		t.Errorf("got %q, want an h1", got)
+	}
+}
+
+// An underline must start in column 0, as in docutils.
+func TestRender_IndentedUnderlineIsNotAnUnderline(t *testing.T) {
+	got, _ := rst.Render("Title\n  =====\n")
+	if got != "<p>Title =====</p>\n" {
+		t.Errorf("got %q, want a paragraph", got)
+	}
+}
+
+// Blank lines between two indented lines belong to the block, one for one.
+func TestRender_LiteralBlockKeepsInnerBlankLines(t *testing.T) {
+	got, _ := rst.Render("Example::\n\n    a\n\n\n    b\n\nafter\n")
+	want := "<p>Example:</p>\n<pre><code>a\n\n\nb</code></pre>\n<p>after</p>\n"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// 80,000 blank lines (a 78 KiB description) inside an indented block took
+// 8.5 to 10.5 s when the scan over each blank run restarted at every blank
+// line; the linear scan takes milliseconds. The 2 s limit leaves a 400-fold
+// margin on a loaded machine and still fails on the quadratic code.
+func TestRender_ManyBlankLinesInBlockIsLinear(t *testing.T) {
+	src := "Example::\n\n    a\n" + strings.Repeat("\n", 80000) + "    b\n"
+
+	start := time.Now()
+	got, _ := rst.Render(src)
+	elapsed := time.Since(start)
+
+	if elapsed > 2*time.Second {
+		t.Errorf("Render of %d KiB took %s, want under 2s", len(src)>>10, elapsed)
+	}
+	if want := "<pre><code>a" + strings.Repeat("\n", 80001) + "b</code></pre>"; !strings.Contains(got, want) {
+		t.Errorf("block lost or gained blank lines: output is %d bytes", len(got))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/pypx/api/internal/safego"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -13,9 +14,10 @@ var refreshGroup singleflight.Group
 // RefreshInBackground runs fetch in a goroutine and stores its result under
 // key with ttl. Concurrent calls for the same key while a refresh is in
 // flight are coalesced into one. Errors are logged, never returned — SWR
-// refreshes are best-effort.
+// refreshes are best-effort. A panic in fetch is recovered and counted: this
+// goroutine is not under the request's Recoverer, so it would end the process.
 func RefreshInBackground(c Cacher, key string, ttl time.Duration, fetch func() ([]byte, error)) {
-	go func() {
+	safego.Go("cache.RefreshInBackground", func() {
 		_, _, _ = refreshGroup.Do(key, func() (any, error) {
 			data, err := fetch()
 			if err != nil {
@@ -27,5 +29,5 @@ func RefreshInBackground(c Cacher, key string, ttl time.Duration, fetch func() (
 			}
 			return nil, nil
 		})
-	}()
+	})
 }

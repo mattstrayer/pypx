@@ -3,13 +3,14 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/pypx/api/internal/changelog"
 	"github.com/pypx/api/internal/circuitbreaker"
 )
 
@@ -298,7 +299,8 @@ func (c *Client) FetchRepoInfo(ctx context.Context, owner, repo string) (*RepoIn
 }
 
 // FetchRawFile tries each candidate filename in order and returns the content and
-// matched filename of the first one found. Returns ("", "", nil) if none exist.
+// matched filename of the first one found. Returns ("", "", nil) if none exist
+// and changelog.ErrFileTooLarge when the first one found is over the size cap.
 func (c *Client) FetchRawFile(ctx context.Context, owner, repo string, candidates []string) (content, filename string, err error) {
 	for _, name := range candidates {
 		url := fmt.Sprintf("%s/repos/%s/%s/contents/%s", c.baseURL, owner, repo, name)
@@ -322,13 +324,17 @@ func (c *Client) FetchRawFile(ctx context.Context, owner, repo string, candidate
 			_ = resp.Body.Close()
 			continue
 		}
-		var buf strings.Builder
-		_, err = io.Copy(&buf, resp.Body)
+		content, err := changelog.ReadFile(resp.Body)
 		_ = resp.Body.Close()
+		if errors.Is(err, changelog.ErrFileTooLarge) {
+			// Stop here: a later candidate would be a different file, and the
+			// repository has already shown it holds an oversized one.
+			return "", "", fmt.Errorf("github: %s/%s/%s: %w", owner, repo, name, err)
+		}
 		if err != nil {
 			continue
 		}
-		return buf.String(), name, nil
+		return content, name, nil
 	}
 	return "", "", nil
 }

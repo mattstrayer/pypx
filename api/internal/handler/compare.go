@@ -11,6 +11,7 @@ import (
 
 	"github.com/pypx/api/internal/osv"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/search"
 	"github.com/pypx/api/internal/textfmt"
 )
@@ -73,14 +74,18 @@ func (h *CompareHandler) build(ctx context.Context, names []string) *textfmt.Com
 		skipped *textfmt.SkippedPackage
 	}
 	results := make([]slot, len(names))
+	// Every slot starts as a failure, so a package whose goroutine panicked is
+	// reported as skipped instead of silently missing from the comparison.
+	for i, name := range names {
+		results[i] = slot{skipped: &textfmt.SkippedPackage{Name: name, Reason: "fetch error"}}
+	}
 	var wg sync.WaitGroup
 	wg.Add(len(names))
 	for i, name := range names {
-		i, name := i, name
-		go func() {
+		safego.Go("compare.fetchOne", func() {
 			defer wg.Done()
 			results[i] = h.fetchOne(ctx, name)
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -150,7 +155,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 		return
 	}
 
-	pkg := buildPackageResponse(resp)
+	pkg := buildPackageMetadata(resp)
 	row := textfmt.ComparePackageInput{
 		Name:             pkg.Name,
 		Version:          pkg.Version,
@@ -172,19 +177,19 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 
 	var sg sync.WaitGroup
 	sg.Add(3)
-	go func() {
+	safego.Go("compare.vulns", func() {
 		defer sg.Done()
 		if vulns, verr := h.osv.FetchVulns(ctx2, name, ""); verr == nil {
 			row.VulnCount = len(vulns)
 		}
-	}()
-	go func() {
+	})
+	safego.Go("compare.downloads", func() {
 		defer sg.Done()
-		if entry, ok, lerr := h.search.Lookup(name); lerr == nil && ok {
+		if entry, ok, lerr := h.search.Lookup(ctx2, name); lerr == nil && ok {
 			row.Downloads30d = entry.Downloads
 		}
-	}()
-	go func() {
+	})
+	safego.Go("compare.typed", func() {
 		defer sg.Done()
 		ts := pypi.CheckTypeSupport(ctx2, h.pypi, name)
 		switch ts.Status {
@@ -195,7 +200,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 		default:
 			row.Typed = "no"
 		}
-	}()
+	})
 	sg.Wait()
 
 	out.input = &row

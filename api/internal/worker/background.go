@@ -243,7 +243,7 @@ func (w *Worker) SyncTopSummaries(ctx context.Context, topN int) error {
 	}
 	log.Printf("worker: starting summary sync for top %d packages", topN)
 
-	top, err := w.index.TopByDownloads(topN)
+	top, err := w.index.TopByDownloads(ctx, topN)
 	if err != nil {
 		return fmt.Errorf("worker: read top packages: %w", err)
 	}

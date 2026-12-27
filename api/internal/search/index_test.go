@@ -58,7 +58,7 @@ func TestIndexAndSearch(t *testing.T) {
 		mustUpsert(t, idx, p)
 	}
 
-	results, err := idx.Search("requests", 10)
+	results, err := idx.Search(t.Context(), "requests", 10)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestSearchPrefix(t *testing.T) {
 		mustUpsert(t, idx, p)
 	}
 
-	results, err := idx.Search("flask", 10)
+	results, err := idx.Search(t.Context(), "flask", 10)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestSearchInjection(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			results, err := idx.Search(tc.query, 10)
+			results, err := idx.Search(t.Context(), tc.query, 10)
 			if err != nil {
 				t.Errorf("Search(%q) returned error: %v", tc.query, err)
 			}
@@ -169,7 +169,7 @@ func TestUpdateDownloadsBatch(t *testing.T) {
 		t.Fatalf("UpdateDownloadsBatch: %v", err)
 	}
 
-	results, err := idx.Search("flask", 10)
+	results, err := idx.Search(t.Context(), "flask", 10)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestUpdateDownloadsBatch_CaseInsensitive(t *testing.T) {
 
 	// All three should have non-zero downloads.
 	for _, name := range []string{"flask", "jinja2", "requests"} {
-		results, err := idx.Search(name, 1)
+		results, err := idx.Search(t.Context(), name, 1)
 		if err != nil {
 			t.Fatalf("Search(%q): %v", name, err)
 		}
@@ -249,7 +249,7 @@ func TestUpsertBatch_NoDuplicates(t *testing.T) {
 	}
 
 	// Search should return exactly 1 result for "django", not 2.
-	results, err := idx.Search("django", 10)
+	results, err := idx.Search(t.Context(), "django", 10)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestNewIndex_RebuildsFTSFromMeta(t *testing.T) {
 	defer idx2.Close()
 
 	// Search should still work and downloads should be preserved.
-	results, err := idx2.Search("flask", 1)
+	results, err := idx2.Search(t.Context(), "flask", 1)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestNewIndex_RebuildsFTSFromMeta(t *testing.T) {
 	}
 
 	// No duplicates after rebuild.
-	results, _ = idx2.Search("django", 10)
+	results, _ = idx2.Search(t.Context(), "django", 10)
 	if len(results) != 1 {
 		t.Errorf("expected 1 result for django after rebuild, got %d", len(results))
 	}
@@ -360,7 +360,7 @@ func TestNewIndexSkipsRebuildWhenClean(t *testing.T) {
 	if got := rebuildCount(t, idx2); got != 1 {
 		t.Errorf("after clean reopen: rebuild_count = %d, want 1 (skip path)", got)
 	}
-	results, err := idx2.Search("requests", 10)
+	results, err := idx2.Search(t.Context(), "requests", 10)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
@@ -439,7 +439,7 @@ func TestNewIndexRebuildsOnSchemaVersionMismatch(t *testing.T) {
 	if got := rebuildCount(t, idx2); got != 2 {
 		t.Errorf("after schema mismatch reopen: rebuild_count = %d, want 2", got)
 	}
-	results, err := idx2.Search("requests", 10)
+	results, err := idx2.Search(t.Context(), "requests", 10)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
@@ -480,7 +480,7 @@ func TestNewIndexUpsertAfterSkip(t *testing.T) {
 	}
 
 	for _, name := range []string{"requests", "flask"} {
-		results, err := idx2.Search(name, 1)
+		results, err := idx2.Search(t.Context(), name, 1)
 		if err != nil {
 			t.Fatalf("Search(%q): %v", name, err)
 		}
@@ -495,7 +495,7 @@ func TestNewIndexUpsertAfterSkip(t *testing.T) {
 func TestSearchEmpty(t *testing.T) {
 	idx := mustNewIndex(t)
 
-	results, err := idx.Search("nonexistent", 10)
+	results, err := idx.Search(t.Context(), "nonexistent", 10)
 	if err != nil {
 		t.Fatalf("Search on empty index: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestTopByDownloads(t *testing.T) {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
 
-	results, err := idx.TopByDownloads(3)
+	results, err := idx.TopByDownloads(t.Context(), 3)
 	if err != nil {
 		t.Fatalf("TopByDownloads: %v", err)
 	}
@@ -555,7 +555,7 @@ func TestTopByDownloads_Empty(t *testing.T) {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
 
-	results, err := idx.TopByDownloads(10)
+	results, err := idx.TopByDownloads(t.Context(), 10)
 	if err != nil {
 		t.Fatalf("TopByDownloads: %v", err)
 	}
@@ -607,7 +607,7 @@ func TestNewIndex_AtomicFTSRebuild(t *testing.T) {
 
 	// Both packages must be searchable after the rebuild.
 	for _, name := range []string{"numpy", "scipy"} {
-		results, err := idx2.Search(name, 1)
+		results, err := idx2.Search(t.Context(), name, 1)
 		if err != nil {
 			t.Errorf("Search(%q) after atomic rebuild: %v", name, err)
 			continue
@@ -623,7 +623,7 @@ func TestNewIndex_AtomicFTSRebuild(t *testing.T) {
 
 	// Exactly one row per package — no duplicate FTS entries.
 	for _, name := range []string{"numpy", "scipy"} {
-		results, err := idx2.Search(name, 10)
+		results, err := idx2.Search(t.Context(), name, 10)
 		if err != nil {
 			t.Errorf("Search(%q) duplicate check: %v", name, err)
 			continue
@@ -653,7 +653,7 @@ func TestTopByDownloads_DefaultLimit(t *testing.T) {
 		t.Fatalf("UpsertBatch: %v", err)
 	}
 
-	results, err := idx.TopByDownloads(0)
+	results, err := idx.TopByDownloads(t.Context(), 0)
 	if err != nil {
 		t.Fatalf("TopByDownloads(0): %v", err)
 	}
@@ -748,7 +748,7 @@ func TestIndexLookup(t *testing.T) {
 	}
 
 	// Found: exact match
-	entry, ok, err := idx.Lookup("httpx")
+	entry, ok, err := idx.Lookup(t.Context(), "httpx")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -760,13 +760,13 @@ func TestIndexLookup(t *testing.T) {
 	}
 
 	// Case-insensitive (PEP 503: package names are case-insensitive)
-	entry, ok, _ = idx.Lookup("HTTPX")
+	entry, ok, _ = idx.Lookup(t.Context(), "HTTPX")
 	if !ok || entry.Name != "httpx" {
 		t.Errorf("case-insensitive lookup failed, got %+v", entry)
 	}
 
 	// Not found
-	_, ok, err = idx.Lookup("does-not-exist")
+	_, ok, err = idx.Lookup(t.Context(), "does-not-exist")
 	if err != nil {
 		t.Fatalf("unexpected err on miss: %v", err)
 	}

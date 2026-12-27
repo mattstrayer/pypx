@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
@@ -335,7 +338,71 @@ func normalizeLicense(info pypi.PackageInfo) string {
 	return ""
 }
 
+// maxRenderedDescription caps the description bytes either renderer receives.
+// A longer description is cut before rendering, so a hostile one costs a fixed
+// amount of CPU and a fixed-size response. It is the cap on the renderers'
+// input, not on the raw Description field.
+const maxRenderedDescription = 512 << 10
+
+// descriptionCutWindow is how far back from the cap a cut looks for a line
+// break. A description with no break inside it is cut at the cap itself.
+const descriptionCutWindow = 4 << 10
+
+// cutDescription returns desc unchanged when it fits the render cap. Otherwise
+// it returns a prefix that ends at a line break near the cap, or at the last
+// whole rune before it, and reports true.
+func cutDescription(desc string) (string, bool) {
+	if len(desc) <= maxRenderedDescription {
+		return desc, false
+	}
+	cut := maxRenderedDescription
+	if nl := strings.LastIndexByte(desc[:cut], '\n'); nl >= cut-descriptionCutWindow {
+		cut = nl
+	}
+	for cut > 0 && !utf8.RuneStart(desc[cut]) {
+		cut--
+	}
+	return desc[:cut], true
+}
+
+// renderDescription renders a package description to HTML for the page. A
+// description over maxRenderedDescription is cut and followed by a notice that
+// links to the project on PyPI.
+func renderDescription(info pypi.PackageInfo) string {
+	desc, cut := cutDescription(info.Description)
+
+	var out string
+	switch {
+	case strings.Contains(info.DescriptionType, "text/markdown"):
+		out, _ = markdown.RenderSafe(desc)
+	case strings.Contains(info.DescriptionType, "text/x-rst"),
+		strings.Contains(info.DescriptionType, "text/x-restructuredtext"):
+		out, _ = rst.Render(desc)
+	case info.DescriptionType == "" && looksLikeRST(desc):
+		out, _ = rst.Render(desc)
+	case info.DescriptionType == "":
+		out, _ = markdown.RenderSafe(desc)
+	}
+
+	if cut {
+		out += `<p><em>This description is too long to show in full. Read the rest on <a href="` +
+			html.EscapeString("https://pypi.org/project/"+url.PathEscape(info.Name)+"/") + `">PyPI</a>.</em></p>` + "\n"
+	}
+	return out
+}
+
+// buildPackageResponse builds the full JSON response for a package page,
+// including the rendered description.
 func buildPackageResponse(r *pypi.PyPIResponse) PackageResponse {
+	pkg := buildPackageMetadata(r)
+	pkg.DescriptionHTML = renderDescription(r.Info)
+	return pkg
+}
+
+// buildPackageMetadata builds every PackageResponse field except
+// DescriptionHTML. The plain-text, summary and compare endpoints read none of
+// the rendered HTML, so they call this and skip the render.
+func buildPackageMetadata(r *pypi.PyPIResponse) PackageResponse {
 	info := r.Info
 
 	files := make([]FileInfo, 0, len(r.URLs))
@@ -349,26 +416,12 @@ func buildPackageResponse(r *pypi.PyPIResponse) PackageResponse {
 		})
 	}
 
-	var descHTML string
-	switch {
-	case strings.Contains(info.DescriptionType, "text/markdown"):
-		descHTML, _ = markdown.RenderSafe(info.Description)
-	case strings.Contains(info.DescriptionType, "text/x-rst"),
-		strings.Contains(info.DescriptionType, "text/x-restructuredtext"):
-		descHTML, _ = rst.Render(info.Description)
-	case info.DescriptionType == "" && looksLikeRST(info.Description):
-		descHTML, _ = rst.Render(info.Description)
-	case info.DescriptionType == "":
-		descHTML, _ = markdown.RenderSafe(info.Description)
-	}
-
 	return PackageResponse{
 		Name:            info.Name,
 		Version:         info.Version,
 		Summary:         info.Summary,
 		Description:     info.Description,
 		DescType:        info.DescriptionType,
-		DescriptionHTML: descHTML,
 		License:         normalizeLicense(info),
 		Author:         info.Author,
 		AuthorEmail:    info.AuthorEmail,
@@ -443,7 +496,7 @@ func (h *PackageHandler) GetText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pkg := buildPackageResponse(resp)
+	pkg := buildPackageMetadata(resp)
 	input := packageInputFrom(pkg)
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

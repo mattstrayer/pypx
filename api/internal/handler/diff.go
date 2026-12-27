@@ -14,6 +14,7 @@ import (
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/enrichment"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/textfmt"
 )
 
@@ -85,40 +86,46 @@ func (h *DiffHandler) build(ctx context.Context, name, from, to string) buildRes
 		return buildResult{status: http.StatusBadRequest, errMsg: "to version does not exist: " + to}
 	}
 
-	// Fan out three best-effort fetches.
-	in := &textfmt.DiffInput{Package: name, From: from, To: to}
+	// Fan out three best-effort fetches. Each section starts as unavailable, so
+	// a goroutine that panics reads as a failed section, not as "no changes".
+	const sectionPanicked = "fetch error"
+	in := &textfmt.DiffInput{
+		Package:               name,
+		From:                  from,
+		To:                    to,
+		ChangelogUnavailable:  sectionPanicked,
+		DepChangesUnavailable: sectionPanicked,
+		APIChangesUnavailable: sectionPanicked,
+	}
 	var wg sync.WaitGroup
 	wg.Add(3)
 
-	go func() {
+	safego.Go("diff.changelog", func() {
 		defer wg.Done()
 		entries, unavailable := h.changelog.fetchChangelogSlice(ctx, name, from, to)
-		if unavailable != "" {
-			in.ChangelogUnavailable = unavailable
-		} else {
+		in.ChangelogUnavailable = unavailable
+		if unavailable == "" {
 			in.Changelog = entries
 		}
-	}()
+	})
 
-	go func() {
+	safego.Go("diff.deps", func() {
 		defer wg.Done()
 		dd, unavailable := h.fetchDepDiff(ctx, name, from, to)
-		if unavailable != "" {
-			in.DepChangesUnavailable = unavailable
-		} else {
+		in.DepChangesUnavailable = unavailable
+		if unavailable == "" {
 			in.DepChanges = dd
 		}
-	}()
+	})
 
-	go func() {
+	safego.Go("diff.api", func() {
 		defer wg.Done()
 		ad, unavailable := h.fetchAPIDiff(ctx, name, from, to)
-		if unavailable != "" {
-			in.APIChangesUnavailable = unavailable
-		} else {
+		in.APIChangesUnavailable = unavailable
+		if unavailable == "" {
 			in.APIChanges = ad
 		}
-	}()
+	})
 
 	wg.Wait()
 	return buildResult{in: in}
@@ -210,24 +217,30 @@ func (h *DiffHandler) fetchDepDiff(ctx context.Context, name, from, to string) (
 	fromCh := make(chan result, 1)
 	toCh := make(chan result, 1)
 
-	go func() {
+	// Each goroutine sends exactly one result even if it panics, because the
+	// caller blocks on both channels.
+	safego.Go("diff.deps.from", func() {
+		res := result{err: safego.ErrPanicked}
+		defer func() { fromCh <- res }()
 		resp, err := h.pypi.FetchPackageAtVersion(ctx, name, from)
 		if err != nil {
-			fromCh <- result{nil, err}
+			res = result{nil, err}
 			return
 		}
 		tree := enrichment.ParseDependencies(resp.Info.RequiresDist)
-		fromCh <- result{tree.Required, nil}
-	}()
-	go func() {
+		res = result{tree.Required, nil}
+	})
+	safego.Go("diff.deps.to", func() {
+		res := result{err: safego.ErrPanicked}
+		defer func() { toCh <- res }()
 		resp, err := h.pypi.FetchPackageAtVersion(ctx, name, to)
 		if err != nil {
-			toCh <- result{nil, err}
+			res = result{nil, err}
 			return
 		}
 		tree := enrichment.ParseDependencies(resp.Info.RequiresDist)
-		toCh <- result{tree.Required, nil}
-	}()
+		res = result{tree.Required, nil}
+	})
 
 	fromRes := <-fromCh
 	toRes := <-toCh
@@ -278,14 +291,18 @@ func (h *DiffHandler) fetchAPIDiff(ctx context.Context, name, from, to string) (
 	fromCh := make(chan result, 1)
 	toCh := make(chan result, 1)
 
-	go func() {
+	safego.Go("diff.api.from", func() {
+		res := result{err: safego.ErrPanicked}
+		defer func() { fromCh <- res }()
 		resp, _, err := h.docs.fetchDocsAtVersion(ctx, name, from)
-		fromCh <- result{resp, err}
-	}()
-	go func() {
+		res = result{resp, err}
+	})
+	safego.Go("diff.api.to", func() {
+		res := result{err: safego.ErrPanicked}
+		defer func() { toCh <- res }()
 		resp, _, err := h.docs.fetchDocsAtVersion(ctx, name, to)
-		toCh <- result{resp, err}
-	}()
+		res = result{resp, err}
+	})
 
 	fromRes := <-fromCh
 	toRes := <-toCh

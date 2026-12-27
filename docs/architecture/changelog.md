@@ -46,7 +46,14 @@ type Entry struct {
 }
 ```
 
-The registry fires all sources with `go func()` goroutines, collects results into a channel, and after all goroutines complete, picks the first non-empty result sorted by `Priority()`.
+The registry fires all sources in goroutines started with `safego.Go`, collects results into a channel, and after all goroutines complete, picks the first non-empty result sorted by `Priority()`. A source that panics counts as a failed source.
+
+### Limits
+
+Any package can point at a repository with a very large changelog or very long release notes, so the response is bounded:
+
+- A changelog file over 2 MiB is not read; its source is dropped (`changelog.ErrFileTooLarge`) instead of truncated, because a cut file ends mid-entry.
+- At most 200 entries are kept (the newest first), each body is cut to 32 KiB, and entries stop once their bodies together pass 2 MiB.
 
 ## Source Implementations
 

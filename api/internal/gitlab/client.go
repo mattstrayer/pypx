@@ -3,14 +3,15 @@ package gitlab
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/pypx/api/internal/changelog"
 	"github.com/pypx/api/internal/circuitbreaker"
 )
 
@@ -175,6 +176,7 @@ func (c *Client) FetchReleases(ctx context.Context, projectPath string) ([]Relea
 }
 
 // FetchRawFile fetches the first file in candidates that exists in the repo.
+// It returns changelog.ErrFileTooLarge when that file is over the size cap.
 // NOTE: Do NOT use defer inside the loop — bodies are closed explicitly before continue.
 func (c *Client) FetchRawFile(ctx context.Context, projectPath string, candidates []string) (content, filename string, err error) {
 	for _, name := range candidates {
@@ -192,12 +194,17 @@ func (c *Client) FetchRawFile(ctx context.Context, projectPath string, candidate
 			_ = resp.Body.Close()
 			continue
 		}
-		body, err := io.ReadAll(resp.Body)
+		content, err := changelog.ReadFile(resp.Body)
 		_ = resp.Body.Close()
+		if errors.Is(err, changelog.ErrFileTooLarge) {
+			// Stop here: a later candidate would be a different file, and the
+			// project has already shown it holds an oversized one.
+			return "", "", fmt.Errorf("gitlab: %s/%s: %w", projectPath, name, err)
+		}
 		if err != nil {
 			continue
 		}
-		return string(body), name, nil
+		return content, name, nil
 	}
 	return "", "", nil
 }

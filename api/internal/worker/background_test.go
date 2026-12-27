@@ -65,7 +65,7 @@ func TestSyncIndex_JSONFormat(t *testing.T) {
 
 	// All three packages should be searchable.
 	for _, name := range []string{"requests", "flask", "django"} {
-		results, err := idx.Search(name, 10)
+		results, err := idx.Search(t.Context(), name, 10)
 		if err != nil {
 			t.Fatalf("Search(%q): %v", name, err)
 		}
@@ -102,7 +102,7 @@ func TestSyncIndex_LargeBody(t *testing.T) {
 	}
 	for _, i := range []int{0, 4999, 5000, 9999, 10000, 20000, n - 1} {
 		name := fmt.Sprintf("pkg-%d", i)
-		res, err := idx.Search(name, 1)
+		res, err := idx.Search(t.Context(), name, 1)
 		if err != nil || len(res) == 0 || res[0].Name != name {
 			t.Errorf("Search(%q) = %v, %v", name, res, err)
 		}
@@ -135,7 +135,7 @@ func TestSyncIndex_PreservesCase(t *testing.T) {
 		t.Fatalf("SyncIndex failed: %v", err)
 	}
 
-	results, _ := idx.Search("flask", 1)
+	results, _ := idx.Search(t.Context(), "flask", 1)
 	if len(results) == 0 {
 		t.Fatal("no results for flask")
 	}
@@ -170,7 +170,7 @@ func TestSyncDownloads_EndToEnd(t *testing.T) {
 	}
 
 	// flask should be first (exact match), django second (30M > 0).
-	results, err := idx.Search("flask", 10)
+	results, err := idx.Search(t.Context(), "flask", 10)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestSyncDownloads_EndToEnd(t *testing.T) {
 	}
 
 	// obscure-pkg should have 0 downloads (not in top packages list).
-	results, _ = idx.Search("obscure-pkg", 1)
+	results, _ = idx.Search(t.Context(), "obscure-pkg", 1)
 	if len(results) > 0 && results[0].Downloads != 0 {
 		t.Errorf("expected obscure-pkg downloads=0, got %d", results[0].Downloads)
 	}
@@ -224,7 +224,7 @@ func TestSyncDownloads_CaseInsensitive(t *testing.T) {
 		{"jinja2", "Jinja2", 300_000_000},
 		{"markupsafe", "MarkupSafe", 400_000_000},
 	} {
-		results, err := idx.Search(tc.query, 1)
+		results, err := idx.Search(t.Context(), tc.query, 1)
 		if err != nil {
 			t.Fatalf("Search(%q): %v", tc.query, err)
 		}
@@ -286,7 +286,7 @@ func TestSyncIndex_Idempotent(t *testing.T) {
 	}
 
 	// Should have exactly 1 result for "django", not 2.
-	results, _ := idx.Search("django", 10)
+	results, _ := idx.Search(t.Context(), "django", 10)
 	if len(results) != 1 {
 		t.Errorf("expected 1 result for 'django' after double sync, got %d", len(results))
 	}

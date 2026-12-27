@@ -192,3 +192,40 @@ func TestRegistry_RunsInParallel(t *testing.T) {
 		t.Errorf("result.Source = %q, want c", result.Source)
 	}
 }
+
+// panickingSource stands in for a source whose parser hit a bug on a hostile
+// file.
+type panickingSource struct{ name string }
+
+func (s *panickingSource) Name() string { return s.name }
+func (s *panickingSource) Fetch(context.Context) ([]changelog.Entry, error) {
+	var entries []changelog.Entry
+	return entries[:1], nil // slice bounds out of range
+}
+
+// A source that panics is a failed source: the registry moves on to the next
+// one instead of ending the process or waiting for an outcome that never
+// arrives.
+func TestRegistry_PanickingSourceIsSkipped(t *testing.T) {
+	reg := changelog.NewRegistry(
+		&panickingSource{name: "boom"},
+		&stubSource{name: "has_data", entries: []changelog.Entry{{Version: "1.0.0"}}},
+	)
+
+	result := reg.Fetch(context.Background())
+
+	if result.Source != "has_data" {
+		t.Errorf("result.Source = %q, want has_data", result.Source)
+	}
+	if len(result.Entries) != 1 || result.Entries[0].Version != "1.0.0" {
+		t.Errorf("unexpected entries: %+v", result.Entries)
+	}
+}
+
+func TestRegistry_AllSourcesPanicking_ReturnsNone(t *testing.T) {
+	reg := changelog.NewRegistry(&panickingSource{name: "a"}, &panickingSource{name: "b"})
+
+	if got := reg.Fetch(context.Background()).Source; got != "none" {
+		t.Errorf("result.Source = %q, want none", got)
+	}
+}

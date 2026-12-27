@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+
+	"github.com/pypx/api/internal/safego"
 )
 
 // Registry fires all sources concurrently and returns the highest-priority
@@ -53,14 +55,18 @@ func (r *Registry) Fetch(ctx context.Context) Result {
 	ch := make(chan outcome, len(r.sources))
 
 	for i, src := range r.sources {
-		go func(priority int, s Source) {
-			entries, err := s.Fetch(ctx)
+		safego.Go("changelog.Registry.Fetch", func() {
+			// A source that panics reports failure, so Fetch still receives one
+			// outcome per source and never waits on a goroutine that is gone.
+			out := outcome{priority: i, err: safego.ErrPanicked}
+			defer func() { ch <- out }()
+			entries, err := src.Fetch(ctx)
 			// Suppress spurious logs from losers we cancelled after a winner.
 			if err != nil && !errors.Is(err, context.Canceled) {
-				log.Printf("changelog: source %T failed: %v", s, err)
+				log.Printf("changelog: source %T failed: %v", src, err)
 			}
-			ch <- outcome{priority: priority, result: Result{Source: s.Name(), Entries: entries}, err: err}
-		}(i, src)
+			out = outcome{priority: i, result: Result{Source: src.Name(), Entries: entries}, err: err}
+		})
 	}
 
 	resolved := make([]*outcome, len(r.sources))

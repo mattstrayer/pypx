@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -48,7 +49,9 @@ func parsePopularLimit(r *http.Request) int {
 // result, and stores it under cacheKey (unless empty — see below). Mirrors
 // stats.go's fetchAndCache.
 func (h *PopularHandler) fetchAndCachePopular(limit int, cacheKey string) ([]byte, error) {
-	results, err := h.index.TopByDownloads(limit)
+	// Not a request's context: the result is cached for every later visitor, and
+	// a background refresh outlives the request that started it.
+	results, err := h.index.TopByDownloads(context.Background(), limit)
 	if err != nil {
 		return nil, err
 	}
