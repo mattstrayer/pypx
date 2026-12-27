@@ -102,7 +102,7 @@ The PyPI, GitHub and GitLab clients each guard their requests with a circuit bre
 
 The API limits each client address to 30 requests per second with a burst of 60, and tracks at most 50,000 addresses at once. The address is `CF-Connecting-IP`, then the rightmost `X-Forwarded-For` entry, then the connection peer.
 
-Server-side page renders reach the API from the web container, not from the visitor. `useApi` therefore sends the visitor's address in `X-Pypx-Visitor-IP`. The API honors that header only on a request whose peer is a loopback or private address and that has no `X-Forwarded-For`: Caddy adds that header to every request it proxies and forwards any header a client sends, so a request through Caddy can never name its own bucket. Without the header, every render shares the web container's bucket.
+Server-side page renders reach the API from the web container, not from the visitor. `useApi` therefore sends the visitor's address in `X-Pypx-Visitor-IP`. The API honors that header only on a request whose peer is a loopback or private address and that has no `X-Forwarded-For`: Caddy adds that header to every request it proxies and forwards any header a client sends, so a request through Caddy can never name its own bucket. Stripping `X-Forwarded-For` in the Caddyfile would break that guarantee. The web server's own `/api/*` proxy blanks the header on requests it relays for clients. Without the header, every render shares the web container's bucket.
 
 ## CORS
 
