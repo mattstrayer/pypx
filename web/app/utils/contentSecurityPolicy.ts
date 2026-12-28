@@ -6,18 +6,31 @@
  *   `.../beacon.min.js` path because the injected script lives at a versioned
  *   sub-path (`/beacon.min.js/v…`), and a source path that does not end in "/"
  *   matches only exactly. The beacon reports to this origin, so connect-src
- *   needs no entry for it. Cloudflare adds the tag without the page's nonce, so
- *   the policy cannot use 'strict-dynamic', which would ignore this list.
+ *   needs no entry for it. Cloudflare copies the page's nonce onto the beacon
+ *   tag, but the host stays listed so the beacon does not depend on it.
  * - media.ethicalads.io and server.ethicalads.io: the EthicalAds client script,
  *   and the ad-decision API it calls as JSONP, i.e. a <script> tag rather than
- *   fetch, so connect-src does not apply to it. Creatives and view pixels are
- *   images, covered by img-src https:.
+ *   fetch. Creatives and view pixels are images, covered by img-src https:.
+ *
+ * The policy cannot use 'strict-dynamic', which would ignore this list and
+ * 'self': on pages with an email address Cloudflare also injects its email
+ * decoder (/cdn-cgi/scripts/…/email-decode.min.js) without the nonce.
  */
 export const SCRIPT_HOSTS = [
   "https://static.cloudflareinsights.com",
   "https://media.ethicalads.io",
   "https://server.ethicalads.io",
 ] as const;
+
+/**
+ * Hosts scripts may send requests to, besides this origin.
+ *
+ * - server.ethicalads.io: the EthicalAds client reports how long an ad was in
+ *   view with an image pixel set when the page becomes hidden. When the reader
+ *   is leaving the page, Chrome sends that pixel as a keepalive request, which
+ *   is checked against connect-src rather than img-src.
+ */
+export const CONNECT_HOSTS = ["https://server.ethicalads.io"] as const;
 
 /** Sites allowed to show pypx pages in a frame. */
 export const FRAME_ANCESTORS = [
@@ -38,7 +51,7 @@ export function contentSecurityPolicy(nonce: string): string {
     `script-src 'self' 'nonce-${nonce}' ${SCRIPT_HOSTS.join(" ")}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: https:",
-    "connect-src 'self'",
+    `connect-src 'self' ${CONNECT_HOSTS.join(" ")}`,
     "font-src 'self' data:",
     `frame-ancestors ${FRAME_ANCESTORS.join(" ")}`,
   ].join("; ");
