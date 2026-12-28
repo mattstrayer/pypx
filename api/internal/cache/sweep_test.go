@@ -380,3 +380,43 @@ func assertShrunk(t *testing.T, path string, res SweepResult) {
 		t.Errorf("file size on disk = %v, %v; result says %d", fi, err, res.BytesAfter)
 	}
 }
+
+// busyTimeoutOf reads the busy timeout of whichever connection the pool hands
+// out; with one connection in the pool that is the one the code under test used.
+func busyTimeoutOf(t *testing.T, db *sql.DB) int64 {
+	t.Helper()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var ms int64
+	if err := conn.QueryRowContext(context.Background(), `PRAGMA busy_timeout`).Scan(&ms); err != nil {
+		t.Fatal(err)
+	}
+	return ms
+}
+
+// The readiness check borrows 2 seconds and the sweep 30; the connection must
+// return to the pool with the DSN's 5000 ms, or every later query that uses it
+// waits for the borrowed time when the database is locked (review of the
+// readiness check and the sweep).
+func TestReadinessCheckAndSweepLeaveThePoolWithTheDSNBusyTimeout(t *testing.T) {
+	c, _ := newFileCache(t)
+	c.db.SetMaxOpenConns(1)
+	ctx := context.Background()
+
+	if err := c.CheckReady(ctx); err != nil {
+		t.Fatalf("CheckReady: %v", err)
+	}
+	if got := busyTimeoutOf(t, c.db); got != 5000 {
+		t.Errorf("busy_timeout after CheckReady = %d ms, want 5000", got)
+	}
+
+	if _, err := c.Sweep(ctx, sweepNow); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if got := busyTimeoutOf(t, c.db); got != 5000 {
+		t.Errorf("busy_timeout after Sweep = %d ms, want 5000", got)
+	}
+}

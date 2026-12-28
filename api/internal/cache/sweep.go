@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/pypx/api/internal/sqlitedsn"
 )
 
 const day = 24 * time.Hour
@@ -121,16 +123,18 @@ func (c *Cache) Sweep(ctx context.Context, now time.Time) (SweepResult, error) {
 	res := SweepResult{Deleted: map[string]int64{}}
 	res.BytesBefore = c.fileSize()
 
-	// The pool's other connections have no busy timeout, so the sweep runs on
-	// one connection that waits for the writers it meets.
+	// Deleting a batch can wait behind a long write, longer than the DSN's 5
+	// seconds, so the sweep runs on one connection that waits for 30.
 	conn, err := c.db.Conn(ctx)
 	if err != nil {
 		return res, err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `PRAGMA busy_timeout=30000`); err != nil {
+	restore, err := sqlitedsn.BorrowBusyTimeout(ctx, conn, 30*time.Second)
+	if err != nil {
 		return res, err
 	}
+	defer restore()
 
 	for _, rule := range retention {
 		cutoff := now.Add(-rule.maxAge).Unix()

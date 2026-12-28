@@ -257,17 +257,19 @@ func (c *Cache) ListPackageNames() ([]string, error) {
 }
 
 // CheckReady verifies that the cache database accepts a write and returns it
-// on read. It uses its own connection with a busy timeout, because the pool's
-// other connections do not carry the pragma set in New.
+// on read. It waits at most 2 seconds for a lock, so that a busy database
+// answers the readiness probe as unready instead of holding it for the DSN's 5.
 func (c *Cache) CheckReady(ctx context.Context) error {
 	conn, err := c.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `PRAGMA busy_timeout=2000`); err != nil {
+	restore, err := sqlitedsn.BorrowBusyTimeout(ctx, conn, 2*time.Second)
+	if err != nil {
 		return err
 	}
+	defer restore()
 	if _, err := conn.ExecContext(ctx, `INSERT INTO readiness (id, ticks) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET ticks = ticks + 1`); err != nil {
 		return err
 	}

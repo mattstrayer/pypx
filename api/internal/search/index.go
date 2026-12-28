@@ -1037,18 +1037,20 @@ func (idx *Index) Close() error {
 }
 
 // CheckReady verifies that the search database accepts a write and returns it
-// on read, and returns the number of indexed packages. It uses its own
-// connection with a busy timeout, because the pool's other connections do not
-// carry the pragma set in NewIndex.
+// on read, and returns the number of indexed packages. It waits at most 2
+// seconds for a lock, so that a busy database answers the readiness probe as
+// unready instead of holding it for the DSN's 5.
 func (idx *Index) CheckReady(ctx context.Context) (int64, error) {
 	conn, err := idx.db.Conn(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `PRAGMA busy_timeout=2000`); err != nil {
+	restore, err := sqlitedsn.BorrowBusyTimeout(ctx, conn, 2*time.Second)
+	if err != nil {
 		return 0, err
 	}
+	defer restore()
 	if _, err := conn.ExecContext(ctx, `INSERT INTO index_state (key, value) VALUES ('readiness', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`); err != nil {
 		return 0, err
 	}

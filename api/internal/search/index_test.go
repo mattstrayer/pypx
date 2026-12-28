@@ -869,3 +869,32 @@ func TestConcurrentIndexWritesDoNotFailWithBusy(t *testing.T) {
 		t.Errorf("%d of 150 upserts failed, first: %v", failures.Load(), first.Load())
 	}
 }
+
+// The readiness check borrows 2 seconds on one pooled connection; it must go back
+// with the DSN's 5000 ms, or the next query on it waits for 2 seconds instead
+// when the database is locked (review of the readiness check).
+func TestCheckReadyLeavesThePoolWithTheDSNBusyTimeout(t *testing.T) {
+	idx, err := NewIndex(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+	idx.db.SetMaxOpenConns(1)
+	ctx := context.Background()
+
+	if _, err := idx.CheckReady(ctx); err != nil {
+		t.Fatalf("CheckReady: %v", err)
+	}
+	conn, err := idx.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var ms int64
+	if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&ms); err != nil {
+		t.Fatal(err)
+	}
+	if ms != 5000 {
+		t.Errorf("busy_timeout after CheckReady = %d ms, want 5000", ms)
+	}
+}
