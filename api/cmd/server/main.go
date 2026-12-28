@@ -54,6 +54,11 @@ func clearMemoryOnSIGHUP(c *cache.MemoryCache) (stop func()) {
 // prepareDatabases runs the server's synchronous migrations without starting
 // the listener or any background writers. The deploy can then wait for the
 // migrations separately from waiting for the server to become healthy.
+//
+// It also runs the docs purge that the server starts in the background. After
+// an ExtractorVersion bump that purge deletes every older docs and diff row in
+// one write per family, and while it runs the readiness check, which needs a
+// cache write within two seconds, answers 503.
 func prepareDatabases(path string) error {
 	start := time.Now()
 	log.Print("preparing cache database")
@@ -61,10 +66,18 @@ func prepareDatabases(path string) error {
 	if err != nil {
 		return fmt.Errorf("open cache: %w", err)
 	}
+	log.Printf("cache database prepared in %s", time.Since(start))
+
+	start = time.Now()
+	n, err := c.PurgeDocsBefore(goopy.ExtractorVersion)
+	if err != nil {
+		_ = c.Close()
+		return fmt.Errorf("purge old docs cache: %w", err)
+	}
+	log.Printf("purged %d stale docs cache rows in %s", n, time.Since(start))
 	if err := c.Close(); err != nil {
 		return fmt.Errorf("close cache: %w", err)
 	}
-	log.Printf("cache database prepared in %s", time.Since(start))
 
 	start = time.Now()
 	log.Print("preparing search index")

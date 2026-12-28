@@ -3,15 +3,20 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/pypx/goopy"
 )
 
 // A release must prepare the same database files the API will use before
-// Compose starts its health window (the v1.5.4 rollback).
-func TestPrepareDatabasesMigratesLegacyFilesAndExits(t *testing.T) {
+// Compose starts its health window (the v1.5.4 rollback): migrate both, and
+// delete the docs rows of older extractor versions that the server would
+// otherwise purge while its readiness check needs the cache.
+func TestPrepareDatabasesMigratesAndPurgesLegacyFilesAndExits(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "pypx-api")
 	build := exec.Command("go", "build", "-o", bin, ".")
@@ -42,7 +47,12 @@ func TestPrepareDatabasesMigratesLegacyFilesAndExits(t *testing.T) {
 	}
 
 	path := filepath.Join(dir, "pypx.db")
-	seed(path, `CREATE TABLE cache (key TEXT PRIMARY KEY, value BLOB NOT NULL, created_at INTEGER NOT NULL)`)
+	staleDocs := fmt.Sprintf("docs:v%d:requests:2.32.3", goopy.ExtractorVersion-1)
+	currentDocs := fmt.Sprintf("docs:v%d:requests:2.32.3", goopy.ExtractorVersion)
+	seed(path,
+		`CREATE TABLE cache (key TEXT PRIMARY KEY, value BLOB NOT NULL, created_at INTEGER NOT NULL)`,
+		fmt.Sprintf(`INSERT INTO cache VALUES ('%s', '{}', 1798000000), ('%s', '{}', 1798000000)`, staleDocs, currentDocs),
+	)
 	seed(path+"-search",
 		`CREATE TABLE packages_meta (name TEXT PRIMARY KEY, summary TEXT, downloads INTEGER)`,
 		`INSERT INTO packages_meta VALUES ('requests', 'Python HTTP for Humans.', 1475670244)`,
@@ -63,6 +73,25 @@ func TestPrepareDatabasesMigratesLegacyFilesAndExits(t *testing.T) {
 	var cacheColumns int
 	if err := c.QueryRow(`SELECT count(*) FROM pragma_table_info('cache') WHERE name = 'accessed_at'`).Scan(&cacheColumns); err != nil || cacheColumns != 1 {
 		t.Errorf("cache migration: got %d access timestamp columns, err %v", cacheColumns, err)
+	}
+	var docsKeys []string
+	rows, err := c.Query(`SELECT key FROM cache WHERE key LIKE 'docs:%' ORDER BY key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		docsKeys = append(docsKeys, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	_ = rows.Close()
+	if len(docsKeys) != 1 || docsKeys[0] != currentDocs {
+		t.Errorf("docs rows after preparation: got %q, want only %q", docsKeys, currentDocs)
 	}
 
 	idx := open(path + "-search")
