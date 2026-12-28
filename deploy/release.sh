@@ -6,11 +6,13 @@
 #   PYPX_API_IMAGE=ghcr.io/…/api@sha256:… PYPX_WEB_IMAGE=ghcr.io/…/web@sha256:… \
 #     bash release.sh v1.2.3
 #
-# The two references are kept in /opt/pypx/.env, which docker-compose.yml reads,
-# so a later `docker compose up` keeps the release that passed. The script exits
-# 0 only when the new release serves traffic through Caddy. Any other exit means
-# the release did not pass; the script has then put the previous images, compose
-# file and Caddyfile back, and says "Rollback failed" when that did not work.
+# The two references are kept in /opt/pypx/docker-compose.override.yml, which
+# Compose loads after docker-compose.yml, so a later `docker compose up` keeps
+# the release that passed whatever image the compose file itself names. The
+# script exits 0 only when the new release serves traffic through Caddy. Any
+# other exit means the release did not pass; the script has then put the previous
+# images, compose file and Caddyfile back, and says "Rollback failed" when that
+# did not work.
 #
 # Before it copies a release's compose file and Caddyfile in, deploy.yml runs
 # `bash release.sh --keep-config`, which saves the ones now on the host as the
@@ -20,7 +22,17 @@
 # before the new api starts and put back by a rollback: a release can convert the
 # index in place, and an older api on a converted index silently ignores every
 # package it ingests. The copy needs free space on the volume, which is checked
-# first; INDEX_FLOOR_MB sets the free space the volume must keep beyond it.
+# first; INDEX_FLOOR_MB sets the free space the volume must keep beyond it. A
+# complete copy left by an earlier release is never replaced, because after a
+# failed rollback it is the only index the older api can use.
+#
+# What the script has to write for a release (the image references, and copies of
+# the compose file and Caddyfile to record once it passes) is written before
+# anything changes and put in place with a rename, which needs no new disk space.
+# A full disk fails a release before it touches production, and neither the
+# images of a rollback nor the record of a passed release depends on room. A
+# rollback writes only the two small files it copies back over the compose file
+# and Caddyfile the workflow put in place.
 set -euo pipefail
 
 applied=.applied # copy of the config that last passed every check
@@ -41,7 +53,7 @@ if [ "${1:-}" = --keep-config ]; then keep_config; exit 0; fi
 release=${1:?release name required}
 new_api=${PYPX_API_IMAGE:?PYPX_API_IMAGE required}
 new_web=${PYPX_WEB_IMAGE:?PYPX_WEB_IMAGE required}
-# These end up in .env, which compose parses line by line.
+# These are written unquoted into the override file, which is YAML.
 case "$release$new_api$new_web" in
   *[!a-zA-Z0-9_.:/@-]*) echo 'Invalid release name or image reference' >&2; exit 1 ;;
 esac
@@ -56,19 +68,46 @@ index_floor_mb=${INDEX_FLOOR_MB:-50} # the API reports itself unready below this
 
 compose() { $compose_command "$@"; }
 
-env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+images_file=docker-compose.override.yml
 
-# set_images rewrites the image references in .env. It builds the new file
-# beside .env and renames it, so a crash never leaves a half-written .env with
-# its secrets. The exported copies keep a compose run in this shell in step.
-set_images() {
-  local api=$1 web=$2 tmp
-  tmp=$(mktemp .env.XXXXXX)
-  cp -p .env "$tmp"
-  { awk '!/^(PYPX_API_IMAGE|PYPX_WEB_IMAGE)=/' .env
-    printf 'PYPX_API_IMAGE=%s\nPYPX_WEB_IMAGE=%s\n' "$api" "$web"; } > "$tmp"
-  mv "$tmp" .env
-  export PYPX_API_IMAGE=$api PYPX_WEB_IMAGE=$web
+# images_yml prints the override that pins the two services to these images.
+images_yml() {
+  printf '# Written by release.sh: the images of the release that passed.\nservices:\n  api:\n    image: %s\n  web:\n    image: %s\n' "$1" "$2"
+}
+
+# image_of prints the image the override pins a service to, or nothing.
+image_of() {
+  [ -f "$images_file" ] || return 0
+  awk -v svc="$1" '/^  [a-z]+:$/ { cur = $1; sub(/:$/, "", cur) } /^    image: / && cur == svc { print $2 }' "$images_file"
+}
+
+# stage writes everything the release will put in place, before anything changes.
+# A failure here has changed nothing.
+stage() {
+  mkdir -p "$applied" &&
+    images_yml "$new_api" "$new_web" > "$applied/images.new" &&
+    images_yml "$previous_api" "$previous_web" > "$applied/images.previous" &&
+    cp docker-compose.yml "$applied/docker-compose.yml.new" &&
+    cp Caddyfile "$applied/Caddyfile.new"
+}
+
+clear_staged() {
+  rm -f "$applied"/images.new "$applied"/images.previous "$applied"/*.new 2>/dev/null || true
+}
+
+images_committed=0
+commit_images() {
+  mv "$applied/images.new" "$images_file" && images_committed=1
+}
+restore_images() {
+  [ "$images_committed" = 0 ] && return 0
+  mv "$applied/images.previous" "$images_file" && images_committed=0
+}
+
+# record_release makes the config that passed the one a rollback returns to.
+record_release() {
+  mv "$applied/Caddyfile.new" "$applied/Caddyfile" &&
+    mv "$applied/docker-compose.yml.new" "$applied/docker-compose.yml"
 }
 
 # probe requests the public path the way Cloudflare does, through Caddy on this
@@ -151,23 +190,23 @@ running_image() {
   [ -z "$id" ] || docker inspect --format '{{.Config.Image}}' "$id" 2>/dev/null || true
 }
 
-# The release to roll back to is the one in .env. The first run after the
-# workflow stopped deploying inline has none there, and the running containers
-# know what they were started from; the local :latest tag does not, because it
-# stays on an older release once releases are pulled by digest.
-previous_api=$(env_value PYPX_API_IMAGE)
+# The release to roll back to is the one in the override file. The first run
+# after the workflow stopped deploying inline has none there, and the running
+# containers know what they were started from; the local :latest tag does not,
+# because it stays on an older release once releases are pulled by digest.
+previous_api=$(image_of api)
 previous_api=${previous_api:-$(running_image api)}
 previous_api=${previous_api:-$image_prefix/api:latest}
-previous_web=$(env_value PYPX_WEB_IMAGE)
+previous_web=$(image_of web)
 previous_web=${previous_web:-$(running_image web)}
 previous_web=${previous_web:-$image_prefix/web:latest}
 
 # restore_config puts back the compose file and Caddyfile of the last good
 # release. deploy.yml copies the new ones in before this script runs.
 restore_config() {
-  if [ -f "$applied/docker-compose.yml" ]; then
-    cp "$applied/docker-compose.yml" docker-compose.yml
-    cp "$applied/Caddyfile" Caddyfile
+  if [ -f "$applied/docker-compose.yml" ] && [ -f "$applied/Caddyfile" ]; then
+    cp "$applied/docker-compose.yml" docker-compose.yml &&
+      cp "$applied/Caddyfile" Caddyfile
   fi
 }
 
@@ -190,12 +229,16 @@ volume_sh() { # script, then compose run options such as -e NAME=value
     --entrypoint /bin/sh api -c "$script"
 }
 
-# The copy of the index and the converted index can both be on the volume while
-# the api rebuilds, and the api reports itself unready below the free-space
-# floor, so the room needed is twice the index plus the floor. The copy being
-# replaced counts as free.
+# A complete copy is the index of a release whose rollback did not finish, or
+# one that could not be removed: replacing it could destroy the only index the
+# older api can use, so the release stops before anything changes (exit 6). The
+# copy of the index and the converted index can both be on the volume while the
+# api rebuilds, and the api reports itself unready below the free-space floor, so
+# the room needed is twice the index plus the floor. An unfinished copy counts as
+# free.
 room_script='
 cd /data
+[ ! -e "$COPY/complete" ] || exit 6
 need=0
 for f in $FILES; do
   if [ -f "$f" ]; then need=$((need + ($(wc -c < "$f") + 1023) / 1024)); fi
@@ -232,8 +275,8 @@ sync
 '
 discard_script='rm -rf "/data/$COPY"'
 
-# check_index_room fails the release before anything changes when the volume has
-# no room for the copy.
+# check_index_room fails the release before anything stops when the volume has
+# no room for the copy or still holds the copy of an earlier release.
 check_index_room() {
   [ "$index_guarded" = 1 ] || return 0
   volume_sh "$room_script" -e FLOOR_MB="$index_floor_mb"
@@ -250,8 +293,8 @@ save_index() {
 }
 
 # restore_index replaces the index with the copy, after stopping the api that may
-# be running on the converted one. It needs the previous api image, which
-# set_images has already put in the environment.
+# be running on the converted one. It runs from the previous api image, which
+# restore_images has already put in the override file.
 restore_index() {
   [ "$index_saved" = 1 ] || return 0
   compose stop api || return 1
@@ -265,40 +308,73 @@ discard_index() {
     echo "Could not remove /data/$index_copy from the api_data volume; remove it by hand" >&2
 }
 
+# fail_unchanged ends a release that failed before anything stopped: it puts back
+# what the workflow and this script replaced and leaves the running release as it
+# was.
+fail_unchanged() { # message
+  local whole=1
+  restore_images || whole=0
+  restore_config || whole=0
+  clear_staged
+  if [ "$whole" = 1 ]; then
+    echo "$1; nothing was changed" >&2
+  else
+    echo "$1; could not put back every file of the previous release" >&2
+  fi
+  exit 1
+}
+
 # rollback puts the previous release back and never returns: it exits non-zero,
 # because the release did not pass. A step that stopped the api leaves it down
-# until here.
+# until here. Every step is allowed to fail: when the files cannot be put back,
+# the containers that were stopped are started as they are, which brings back the
+# previous api when the release had not yet replaced it.
 rollback() {
+  local whole=1
   echo "Deployment of ${release} failed; restoring the previous images" >&2
   compose ps >&2 || true
   compose logs --tail=30 >&2 || true
-  set_images "$previous_api" "$previous_web"
-  restore_config
-  if restore_index && apply force_reload && probe_settled; then
+  restore_config || whole=0
+  if restore_images; then
+    restore_index && apply force_reload && probe_settled || whole=0
+  else
+    whole=0
+    compose start api web >&2 || true
+  fi
+  if [ "$whole" = 1 ]; then
     discard_index
     remove_failed
+    clear_staged
     echo "Rolled back to api ${previous_api}, web ${previous_web}" >&2
   else
     echo "Rollback failed; manual intervention required" >&2
+    [ "$images_committed" = 0 ] || echo "The image references of the previous release are in $applied/images.previous; ${images_file} still names those of ${release}" >&2
     [ "$index_saved" != 1 ] || echo "The search index before this release is in /data/$index_copy of the api_data volume" >&2
   fi
   exit 1
 }
 
-# Pull before changing anything: a missing image leaves production running as
-# it was. This is the only pull, and it comes before any step that stops the
-# API, so a registry that fails halfway cannot leave production down.
-if ! PYPX_API_IMAGE=$new_api PYPX_WEB_IMAGE=$new_web compose pull api web; then
-  restore_config
-  echo "Could not pull the images of ${release}; nothing was changed" >&2
-  exit 1
-fi
+stage || fail_unchanged "Could not write the files of ${release}"
 
-if ! check_index_room; then
-  restore_config
-  echo "No room on the api_data volume to keep the search index for a rollback; nothing was changed" >&2
-  exit 1
-fi
+# Pull before changing anything: a missing image leaves production running as
+# it was. This is the only pull, it names the images itself so that the compose
+# file cannot substitute others, and it comes before any step that stops the
+# API, so a registry that fails halfway cannot leave production down.
+{ docker pull "$new_api" && docker pull "$new_web"; } >&2 ||
+  fail_unchanged "Could not pull the images of ${release}"
+
+# From here every compose command runs the release's images, whatever the
+# compose file names.
+commit_images || fail_unchanged "Could not put the images of ${release} in place"
+
+room=0
+check_index_room || room=$?
+case $room in
+  0) ;;
+  4) fail_unchanged "No room on the api_data volume to keep the search index for a rollback" ;;
+  6) fail_unchanged "The search index of an earlier release is still in /data/${index_copy} of the api_data volume; put it back or remove it first" ;;
+  *) fail_unchanged "Could not check the api_data volume for the search index copy" ;;
+esac
 
 # One-time: the API image runs as uid 10001, so a volume the old root API wrote
 # must change owner before the new API starts. The step runs from the new image
@@ -313,10 +389,9 @@ fi
 
 save_index || { echo "Could not save the search index" >&2; rollback; }
 
-set_images "$new_api" "$new_web"
 if apply && probe_settled; then
-  mkdir -p "$applied"
-  cp docker-compose.yml Caddyfile "$applied/"
+  record_release || { echo "Could not record ${release} as the release that passed" >&2; rollback; }
+  clear_staged
   # The release already serves traffic, so a failed cleanup must not fail it.
   discard_index
   prune_images || echo "Could not remove old images; remove them by hand" >&2

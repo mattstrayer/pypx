@@ -5,9 +5,9 @@
 # behaviour:
 #
 #   - a failing first release over a stack the old workflow started, which has
-#     no image references in .env and a volume the one-time ownership step has
-#     not touched, returns the release that was running, under the Caddyfile
-#     that was on the host before the release copied its own in
+#     no image override and a volume the one-time ownership step has not
+#     touched, returns the release that was running, under the Caddyfile that
+#     was on the host before the release copied its own in
 #   - a good release replaces api and web and leaves Caddy running untouched
 #   - an api that never turns healthy is rolled back to the previous release
 #   - an api that is healthy but fails the public probe is rolled back
@@ -17,7 +17,14 @@
 #   - a release that rewrites the search index and fails is rolled back with the
 #     index it found, and one that passes leaves no copy behind
 #   - a volume without room for the index copy fails the release before anything
-#     stops, and a release that keeps the api image makes no copy
+#     stops, and a release that keeps the api image leaves the api container
+#     alone and makes no copy
+#   - a compose file that hard-codes :latest, as the first releases' did, runs
+#     the selected images on a deploy and on its rollback
+#   - a release whose files cannot be written changes nothing; one that cannot
+#     be recorded after it passed is rolled back; a rollback that cannot put the
+#     image references back starts the previous api again
+#   - a complete index copy left by an earlier release is never replaced
 #   - only the running and the previous release stay on disk
 #
 # Needs docker, plus docker compose or docker-compose, and pulls registry:2 and
@@ -59,10 +66,12 @@ else
   exit 2
 fi
 
+compose_files=docker-compose.yml:docker-compose.test.yml:docker-compose.override.yml
+
 cleanup() {
   [ -n "${HARNESS_LOG:-}" ] && [ -f "$work/release.log" ] && cp "$work/release.log" "$HARNESS_LOG"
   if [ -d "$work/stack" ]; then
-    (cd "$work/stack" && COMPOSE_PROJECT_NAME=$project COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml \
+    (cd "$work/stack" && COMPOSE_PROJECT_NAME=$project COMPOSE_FILE=$compose_files \
       NUXT_APP_SECRET=x $engine down --volumes --remove-orphans >/dev/null 2>&1) || true
   fi
   docker rm -f "$registry_name" >/dev/null 2>&1 || true
@@ -116,6 +125,7 @@ RUN mkdir -p /www/api \\
  && echo '{"results":[{"name":"requests"}]}' > /www/api/search \\
  && echo '<html>pypx</html>' > /www/index.html
 RUN if [ "\$MODE" = nosearch ] || [ "\$MODE" = convert-fail ]; then rm /www/api/search; fi \\
+ && if [ "\$MODE" = nocmp ]; then rm "\$(command -v cmp)"; fi \\
  && if [ "\$ROLE" = api ]; then port=8080; else port=3000; fi \\
  && echo "exec caddy file-server --listen :\$port --root /www" > /start.sh \\
  && if [ "\$MODE" = dead ]; then echo 'exec sleep 100000' > /start.sh; fi \\
@@ -146,13 +156,15 @@ digest_of() { local r; r=$(ref "$1" "$2"); echo "${r#*@}"; }
 # What each release's api image does. v99 is never published: it stands for an
 # image missing from the registry. The convert modes rewrite the search index in
 # the data volume as they start, the way a release that migrates its schema does;
-# convert-fail then fails the search probe, convert passes.
+# convert-fail then fails the search probe, convert passes. nocmp is an image
+# whose tools cannot compare the index copy the script makes from it.
 api_mode() {
   case "$1" in
     v3) echo dead ;;
     v4|v6) echo nosearch ;;
     v8) echo convert-fail ;;
     v9) echo convert ;;
+    v11) echo nocmp ;;
     *) echo good ;;
   esac
 }
@@ -163,7 +175,8 @@ publish_release() {
 missing=sha256:0000000000000000000000000000000000000000000000000000000000000000
 echo "$prefix/api@$missing" > "$work/refs/v99.api"
 echo "$prefix/web@$missing" > "$work/refs/v99.web"
-for release in v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10; do publish_release "$release"; done
+# latest is what a compose file that hard-codes :latest would run.
+for release in v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 latest; do publish_release "$release"; done
 
 # ---- the production compose file, Caddyfile and script under test ----
 cp "$repo/deploy/docker-compose.prod.yml" "$stack/docker-compose.yml"
@@ -174,6 +187,11 @@ cat > "$stack/.env" <<ENV
 DOMAIN=pypx.app
 NUXT_APP_SECRET=$(openssl rand -hex 32)
 ENV
+# Production lists no compose file, so Compose loads docker-compose.override.yml
+# by itself, which is where release.sh keeps the images; there is none on a host
+# the old workflow deployed to. Here the test file is listed too, so the
+# override is listed with it and starts empty.
+echo 'services: {}' > "$stack/docker-compose.override.yml"
 # Only host ports change; every other setting is the production file's. With
 # HARNESS_FAST=1 the health checks also run every few seconds instead of every
 # thirty, which shortens a run from ten minutes to a few and changes no logic.
@@ -193,14 +211,32 @@ if [ "${HARNESS_FAST:-}" = 1 ]; then
 YAML
 fi
 
-export COMPOSE_PROJECT_NAME=$project COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml
+export COMPOSE_PROJECT_NAME=$project COMPOSE_FILE=$compose_files
 cd "$stack"
 compose() { $engine "$@"; }
+
+# A stand-in mv that fails on request, to reach a rename that cannot fail on a
+# healthy disk: FAIL_MV_DEST names the destination, FAIL_MV_FROM the call of the
+# run, counting from one, at which it starts to fail.
+mkdir "$work/shim"
+cat > "$work/shim/mv" <<SHIM
+#!/bin/sh
+for dest; do :; done
+if [ "\$dest" = "\${FAIL_MV_DEST:-}" ]; then
+  n=\$(cat "$work/mv-count" 2>/dev/null || echo 0)
+  n=\$((n + 1))
+  echo "\$n" > "$work/mv-count"
+  if [ "\$n" -ge "\${FAIL_MV_FROM:-1}" ]; then echo "mv: injected failure" >&2; exit 1; fi
+fi
+exec $(command -v mv) "\$@"
+SHIM
+chmod +x "$work/shim/mv"
 
 deploy() { # release [release whose api image to run]; output appended to $log, status returned
   echo "=== release.sh $1" >> "$log"
   local status=0
-  PYPX_API_IMAGE=$(ref "${2:-$1}" api) PYPX_WEB_IMAGE=$(ref "$1" web) COMPOSE_COMMAND=$engine \
+  rm -f "$work/mv-count"
+  PATH="$work/shim:$PATH" PYPX_API_IMAGE=$(ref "${2:-$1}" api) PYPX_WEB_IMAGE=$(ref "$1" web) COMPOSE_COMMAND=$engine \
     IMAGE_PREFIX=$prefix PROBE_PORT=$https_port bash release.sh "$1" >> "$log" 2>&1 || status=$?
   return $status
 }
@@ -212,7 +248,8 @@ as_root() {
     --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --entrypoint /bin/sh api -c "$1"
 }
 running_ref() { docker inspect -f '{{.Config.Image}}' "$(cid "$1")"; }
-env_ref() { sed -n "s/^$1=//p" .env; }
+# override_ref reads the image the override file pins a service to.
+override_ref() { sed -n "/^  $1:\$/{n;s/^    image: //p;}" docker-compose.override.yml; }
 # digests_on_disk lists the digests of a repository's local images, sorted.
 digests_on_disk() { docker image ls "$prefix/$1" --digests --format '{{.Digest}}' | sort | tr '\n' ' ' | sed 's/ $//'; }
 digests_of() { # role release... -> sorted digests
@@ -221,9 +258,10 @@ digests_of() { # role release... -> sorted digests
 }
 served_header() { curl -sk -D - -o /dev/null --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/" | tr -d '\r' | tr 'A-Z' 'a-z' | grep "^$1:" || true; }
 state() { echo "$(cid caddy) $(cid api) $(cid web)"; }
-check_release() { # release: what .env and the containers say about the running release
-  expect "api image in .env" "$(env_ref PYPX_API_IMAGE)" "$(ref "$1" api)"
-  expect "web image in .env" "$(env_ref PYPX_WEB_IMAGE)" "$(ref "$1" web)"
+check_release() { # release: what the override file and the containers say about the running release
+  expect "api image in the override file" "$(override_ref api)" "$(ref "$1" api)"
+  expect "web image in the override file" "$(override_ref web)" "$(ref "$1" web)"
+  expect "image references in the api's environment" "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(cid api)" | grep -c '^PYPX_.*_IMAGE=' || true)" 0
   expect "api runs" "$(running_ref api)" "$(ref "$1" api)"
   expect "web runs" "$(running_ref web)" "$(ref "$1" web)"
   expect "api temp dir" "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(cid api)" | grep '^SQLITE_TMPDIR=' || true)" "SQLITE_TMPDIR=/data"
@@ -231,13 +269,13 @@ check_release() { # release: what .env and the containers say about the running 
 
 echo "--- 0. a failing first release.sh deploy returns the release the old workflow left running"
 # The workflow used to start releases with their image references in its own
-# environment and none in .env, which is how the first run of release.sh finds
-# the stack. The rollback target is then the running release, not :latest. The
+# environment and no override file, which is how the first run of release.sh
+# finds the stack. The rollback target is then the running release, not :latest. The
 # host also holds the old Caddyfile, which deploy.yml saves with --keep-config
 # before it copies the release's Caddyfile in, and an api_data volume that the
 # ownership step has not touched: that step stops the api, so a release that
 # then fails must bring the old one back.
-expect "image references in .env" "$(env_ref PYPX_API_IMAGE)$(env_ref PYPX_WEB_IMAGE)" ""
+expect "image references in the override file" "$(override_ref api)$(override_ref web)" ""
 # A host that has no config yet has nothing to keep, and must not fail the deploy.
 mkdir "$work/bare" && cp release.sh "$work/bare/"
 (cd "$work/bare" && bash release.sh --keep-config >> "$log" 2>&1) && pass "--keep-config exits 0 on a host without config" || fail "--keep-config failed on a host without config"
@@ -250,7 +288,7 @@ open(p, "w").write(s.replace("        -Server\n", "        -Server\n        X-Re
 PY
 echo "=== compose up v0 (as the old workflow did)" >> "$log"
 if PYPX_API_IMAGE=$(ref v0 api) PYPX_WEB_IMAGE=$(ref v0 web) compose up -d --wait --wait-timeout 180 >> "$log" 2>&1; then
-  pass "v0 started without references in .env"
+  pass "v0 started without an image override"
 else
   fail "v0 did not start"; echo "stack did not start; see $log" >&2; cat "$log" >&2; exit 1
 fi
@@ -388,16 +426,112 @@ expect "search index untouched" "$(index_now)" "converted by v9 wal-v9 pre-shm "
 expect "index copy absent" "$(copy_now)" absent
 expect "room named in the log" "$(grep -c 'No room on the api_data volume' "$log" || true)" 1
 
-echo "--- 12. a release that keeps the api image does not copy the index"
-# Compose recreates the api anyway, because .env, which the api reads, changes
-# with the web image; what the unchanged api image saves is the copy.
+echo "--- 12. a release that keeps the api image leaves the api container alone"
+# The two references are kept out of the api's environment, so a web-only
+# release changes nothing the api's container is made from.
 copies=$(grep -c 'Saved the search index' "$log" || true)
+api_12=$(cid api)
+api_started=$(started_at api)
 if deploy v10 v9; then pass "release.sh v10 with api v9 exits 0"; else fail "release.sh v10 with api v9 failed"; fi
-expect "web image in .env" "$(env_ref PYPX_WEB_IMAGE)" "$(ref v10 web)"
-expect "api image in .env" "$(env_ref PYPX_API_IMAGE)" "$(ref v9 api)"
+expect "web image in the override file" "$(override_ref web)" "$(ref v10 web)"
+expect "api image in the override file" "$(override_ref api)" "$(ref v9 api)"
 expect "web runs" "$(running_ref web)" "$(ref v10 web)"
+expect "api runs" "$(running_ref api)" "$(ref v9 api)"
+expect "api container unchanged" "$(cid api)" "$api_12"
+expect "api not restarted" "$(started_at api)" "$api_started"
 expect "no index copy made" "$(grep -c 'Saved the search index' "$log" || true)" "$copies"
 expect "search index untouched" "$(index_now)" "converted by v9 wal-v9 pre-shm "
+
+echo "--- 13. a compose file that hard-codes :latest still runs the selected images"
+# The file a hand rollback puts back for an early release names api:latest and
+# web:latest, and the registry's latest is a different release.
+cp docker-compose.yml "$work/compose.prod"
+python3 - "$prefix" <<'PY'
+import re, sys
+prefix = sys.argv[1]
+s = open("docker-compose.yml").read()
+s = re.sub(r"image: \$\{PYPX_API_IMAGE:-[^}]*\}", "image: " + prefix + "/api:latest", s)
+s = re.sub(r"image: \$\{PYPX_WEB_IMAGE:-[^}]*\}", "image: " + prefix + "/web:latest", s)
+open("docker-compose.yml", "w").write(s)
+PY
+expect "legacy compose file names latest" "$(grep -c "^    image: $prefix/.*:latest$" docker-compose.yml || true)" 2
+# Compose started without a list of files finds the override file itself.
+expect "images Compose resolves on its own" "$(unset COMPOSE_FILE; compose config --images | grep "^$prefix" | sort | tr '\n' ' ')" "$(printf '%s\n' "$(ref v10 web)" "$(ref v9 api)" | sort | tr '\n' ' ')"
+if deploy v7; then pass "release.sh v7 over the legacy file exits 0"; else fail "release.sh v7 over the legacy file failed"; fi
+check_release v7
+expect "api digests on disk" "$(digests_on_disk api)" "$(digests_of api v7 v9)"
+expect "web digests on disk" "$(digests_on_disk web)" "$(digests_of web v7 v10)"
+before=$(state)
+api_started=$(started_at api)
+override_before=$(cat docker-compose.override.yml)
+if deploy v99; then fail "release.sh v99 over the legacy file exited 0"; else pass "release.sh v99 over the legacy file exits non-zero"; fi
+expect "pull failure named in the log" "$(grep -c 'Could not pull the images of v99; nothing was changed' "$log" || true)" 1
+expect "containers untouched" "$(state)" "$before"
+expect "api not stopped" "$(started_at api)" "$api_started"
+expect "override file untouched" "$(cat docker-compose.override.yml)" "$override_before"
+if deploy v3; then fail "release.sh v3 over the legacy file exited 0"; else pass "release.sh v3 over the legacy file exits non-zero"; fi
+check_release v7
+expect "api health" "$(docker inspect -f '{{.State.Health.Status}}' "$(cid api)")" healthy
+cp "$work/compose.prod" docker-compose.yml
+cp docker-compose.yml .applied/docker-compose.yml
+
+echo "--- 14. files that cannot be written change nothing"
+mkdir .applied/images.new
+before=$(state)
+api_started=$(started_at api)
+override_before=$(cat docker-compose.override.yml)
+applied_before=$(cat .applied/docker-compose.yml .applied/Caddyfile | cksum)
+echo "# copied in by the workflow" >> Caddyfile
+if deploy v10; then fail "release.sh v10 exited 0"; else pass "release.sh v10 exits non-zero"; fi
+rmdir .applied/images.new
+check_release v7
+expect "containers untouched" "$(state)" "$before"
+expect "api not stopped" "$(started_at api)" "$api_started"
+expect "override file untouched" "$(cat docker-compose.override.yml)" "$override_before"
+expect "recorded config untouched" "$(cat .applied/docker-compose.yml .applied/Caddyfile | cksum)" "$applied_before"
+expect "Caddyfile of the last good release restored" "$(grep -c 'copied in by the workflow' Caddyfile || true)" 0
+expect "failure named in the log" "$(grep -c 'Could not write the files of v10; nothing was changed' "$log" || true)" 1
+
+echo "--- 15. a release that passes but cannot be recorded is rolled back"
+applied_before=$(cat .applied/docker-compose.yml .applied/Caddyfile | cksum)
+if FAIL_MV_DEST=.applied/Caddyfile deploy v10; then fail "release.sh v10 exited 0"; else pass "release.sh v10 exits non-zero"; fi
+check_release v7
+expect "api health" "$(docker inspect -f '{{.State.Health.Status}}' "$(cid api)")" healthy
+expect "recorded config untouched" "$(cat .applied/docker-compose.yml .applied/Caddyfile | cksum)" "$applied_before"
+expect "failure named in the log" "$(grep -c 'Could not record v10 as the release that passed' "$log" || true)" 1
+curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/search?q=requests" | grep -q requests && pass "public search serves after rollback" || fail "public search down after rollback"
+
+echo "--- 16. a rollback that cannot put the image references back starts the previous api"
+# v11's api image cannot compare files, so the index copy fails after the api
+# was stopped; the rename that puts v7's references back then fails too.
+api_16=$(cid api)
+if FAIL_MV_DEST=docker-compose.override.yml FAIL_MV_FROM=2 deploy v11; then fail "release.sh v11 exited 0"; else pass "release.sh v11 exits non-zero"; fi
+expect "rollback reported as failed" "$(grep -c 'Rollback failed; manual intervention required' "$log" || true)" 1
+expect "api container is the previous one" "$(cid api)" "$api_16"
+expect "api running" "$(docker inspect -f '{{.State.Status}}' "$(cid api)")" running
+expect "api runs" "$(running_ref api)" "$(ref v7 api)"
+curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/health" >/dev/null && pass "public /api/health serves" || fail "public /api/health down"
+expect "previous references kept for a hand repair" "$(sed -n 's/^    image: //p' .applied/images.previous | tr '\n' ' ')" "$(printf '%s %s ' "$(ref v7 api)" "$(ref v7 web)")"
+mv .applied/images.previous docker-compose.override.yml
+check_release v7
+as_root 'rm -rf /data/.search-rollback'
+
+echo "--- 17. a complete index copy left by an earlier release is never replaced"
+as_root 'mkdir /data/.search-rollback && echo precious > /data/.search-rollback/pypx.db-search && touch /data/.search-rollback/complete'
+before=$(state)
+api_started=$(started_at api)
+override_before=$(cat docker-compose.override.yml)
+if deploy v10; then fail "release.sh v10 exited 0"; else pass "release.sh v10 exits non-zero"; fi
+check_release v7
+expect "containers untouched" "$(state)" "$before"
+expect "api not stopped" "$(started_at api)" "$api_started"
+expect "override file untouched" "$(cat docker-compose.override.yml)" "$override_before"
+expect "earlier copy kept" "$(as_root 'cat /data/.search-rollback/pypx.db-search')" precious
+expect "earlier copy named in the log" "$(grep -c 'The search index of an earlier release is still in /data/.search-rollback' "$log" || true)" 1
+as_root 'rm -rf /data/.search-rollback'
+if deploy v10; then pass "release.sh v10 exits 0 once the copy is gone"; else fail "release.sh v10 failed once the copy was gone"; fi
+check_release v10
+expect "index copy removed" "$(copy_now)" absent
 
 echo
 echo "release log: $log"
