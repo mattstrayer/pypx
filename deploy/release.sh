@@ -36,12 +36,16 @@
 # Caddyfile back over the ones the workflow put in place. When it cannot put the
 # image references back it keeps them in .applied/images.previous, and no release
 # starts until they are put back, because the next one would take the references
-# of the failed release for the previous release.
+# of the failed release for the previous release. When it cannot put the files
+# back it neither restores the index nor recreates a service under the files it
+# could not restore: it starts the containers it stopped, by id.
 set -euo pipefail
 
-# The config that last passed every check is a directory in $applied that holds
-# the compose file and Caddyfile, named by the file $applied/current.
+# The release that last passed every check is a directory in $applied that holds
+# its compose file, its Caddyfile and, once a release has passed, the image
+# references it ran, named by the file $applied/current.
 applied=.applied
+images_file=docker-compose.override.yml
 
 # applied_dir prints that directory, or fails when there is none. A directory is
 # named only after both files were copied whole, so a copy that stopped half way
@@ -53,14 +57,16 @@ applied_dir() {
   echo "$applied/$name"
 }
 
-# stage_config copies the compose file and Caddyfile now on the host into a
-# directory of their own and writes the pointer that will name it. Recording
-# them is then one rename of the pointer, so the previous pair stays whole until
-# the new one is.
+# stage_config copies the compose file and Caddyfile now on the host, and the
+# file of image references it is given, into a directory of their own and writes
+# the pointer that will name it. Recording them is then one rename of the
+# pointer, so the previous pair stays whole until the new one is, and the
+# references of the release that passed are recorded with its files.
 new_config=$applied/config.$$.$(date +%s)
-stage_config() {
+stage_config() { # [file of the release's image references]
   mkdir -p "$new_config" &&
     cp docker-compose.yml Caddyfile "$new_config/" &&
+    { [ -z "${1:-}" ] || cp "$1" "$new_config/$images_file"; } &&
     echo "${new_config##*/}" > "$applied/current.new"
 }
 record_config() {
@@ -104,8 +110,6 @@ index_floor_mb=${INDEX_FLOOR_MB:-50} # the API reports itself unready below this
 
 compose() { $compose_command "$@"; }
 
-images_file=docker-compose.override.yml
-
 # images_yml prints the override that pins the two services to these images.
 images_yml() {
   printf '# Written by release.sh: the images of the release that passed.\nservices:\n  api:\n    image: %s\n  web:\n    image: %s\n' "$1" "$2"
@@ -123,7 +127,7 @@ stage() {
   mkdir -p "$applied" &&
     images_yml "$new_api" "$new_web" > "$applied/images.new" &&
     images_yml "$previous_api" "$previous_web" > "$applied/images.previous" &&
-    stage_config
+    stage_config "$applied/images.new"
 }
 
 # clear_staged removes what a release that did not pass staged. It must not run
@@ -232,8 +236,14 @@ previous_web=$(image_of web)
 previous_web=${previous_web:-$(running_image web)}
 previous_web=${previous_web:-$image_prefix/web:latest}
 
+# The containers that run now, by id. A rollback that cannot restore the compose
+# file starts the ones it stopped by id, because Compose would read the file it
+# could not restore.
+running_containers=$(compose ps -q api web 2>/dev/null | tr '\n' ' ') || running_containers=
+
 # restore_config puts back the compose file and Caddyfile of the last good
-# release. deploy.yml copies the new ones in before this script runs.
+# release. deploy.yml copies the new ones in before this script runs. It copies
+# over the files, so the Caddy container's mount of the Caddyfile keeps seeing it.
 restore_config() {
   local dir
   dir=$(applied_dir) || return 0
@@ -357,20 +367,23 @@ fail_unchanged() { # message
 
 # rollback puts the previous release back and never returns: it exits non-zero,
 # because the release did not pass. A step that stopped the api leaves it down
-# until here. Every step is allowed to fail: when the files cannot be put back,
-# the containers that were stopped are started as they are, which brings back the
-# previous api when the release had not yet replaced it.
+# until here. Every step is allowed to fail. The index is restored and services
+# are recreated only under the files and image references of the previous
+# release; when they cannot all be put back, the containers that were stopped are
+# started by id, which brings back the previous api when the release had not yet
+# replaced it.
 rollback() {
-  local whole=1
+  local whole=1 config_back=1 images_back=1
   echo "Deployment of ${release} failed; restoring the previous images" >&2
   compose ps >&2 || true
   compose logs --tail=30 >&2 || true
-  restore_config || whole=0
-  if restore_images; then
+  restore_config || config_back=0
+  restore_images || images_back=0
+  if [ "$config_back" = 1 ] && [ "$images_back" = 1 ]; then
     restore_index && apply force_reload && probe_settled || whole=0
   else
     whole=0
-    compose start api web >&2 || true
+    [ -z "$running_containers" ] || docker start $running_containers >&2 || true
   fi
   if [ "$whole" = 1 ]; then
     discard_index
@@ -379,6 +392,7 @@ rollback() {
     echo "Rolled back to api ${previous_api}, web ${previous_web}" >&2
   else
     echo "Rollback failed; manual intervention required" >&2
+    [ "$config_back" = 1 ] || echo "The compose file and Caddyfile on the host may not be those of the previous release; its copies are in $(applied_dir || echo "$applied")" >&2
     [ "$images_committed" = 0 ] || echo "The image references of the previous release are in $applied/images.previous; ${images_file} still names those of ${release}" >&2
     [ "$index_saved" != 1 ] || echo "The search index before this release is in /data/$index_copy of the api_data volume" >&2
   fi
@@ -388,11 +402,17 @@ rollback() {
 # A rollback that could not put the image references back leaves them in
 # images.previous while the override file names those of the release that failed.
 # Staging another release now would overwrite that record, and the release it
-# takes for the previous one is the failed one.
+# takes for the previous one is the failed one. When the override names the
+# references recorded with the last release that passed, images.previous is what
+# the cleanup after that release left behind, and the release is healthy.
 if [ -f "$images_file" ] && [ -f "$applied/images.previous" ] && ! cmp -s "$applied/images.previous" "$images_file"; then
-  restore_config
-  echo "An earlier release did not finish rolling back: $applied/images.previous holds the image references to put back and $images_file names others; nothing was changed" >&2
-  exit 1
+  if last=$(applied_dir) && cmp -s "$last/$images_file" "$images_file"; then
+    rm -f "$applied/images.previous"
+  else
+    restore_config
+    echo "An earlier release did not finish rolling back: $applied/images.previous holds the image references to put back and $images_file names others; nothing was changed" >&2
+    exit 1
+  fi
 fi
 
 stage || fail_unchanged "Could not write the files of ${release}"
@@ -432,7 +452,9 @@ save_index || { echo "Could not save the search index" >&2; rollback; }
 
 if apply && probe_settled; then
   record_config || { echo "Could not record ${release} as the release that passed" >&2; rollback; }
-  rm -f "$applied/images.previous"
+  # From here the release is recorded: none of this may fail it, and a cleanup
+  # that does not finish is taken up by the guard above.
+  rm -f "$applied/images.previous" || echo "Could not remove $applied/images.previous; the next release removes it" >&2
   prune_config || echo "Could not remove the config copies of earlier releases from $applied; remove them by hand" >&2
   # The release already serves traffic, so a failed cleanup must not fail it.
   discard_index

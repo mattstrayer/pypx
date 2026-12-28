@@ -24,6 +24,12 @@
 #   - a release whose files cannot be written changes nothing; one that cannot
 #     be recorded after it passed is rolled back; a rollback that cannot put the
 #     image references back starts the previous api again
+#   - a rollback that cannot put the compose file and Caddyfile back restores no
+#     index and recreates nothing; the recovery commands of the docs run over the
+#     states a failed rollback leaves: no index copy, an unfinished one, a
+#     complete one, and one of an index that did not exist
+#   - a cleanup that fails after a release passed is not taken for a failed
+#     rollback by the next release
 #   - a complete index copy left by an earlier release is never replaced
 #   - only the running and the previous release stay on disk
 #
@@ -90,7 +96,9 @@ log=$work/release.log
 failures=0
 
 pass() { echo "PASS  $1"; }
-fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); }
+# STOP_AT_FIRST_FAILURE=1 ends the run at the first failed check, which is all a
+# run against a deliberately broken release.sh needs to show it is caught.
+fail() { echo "FAIL  $1" >&2; failures=$((failures + 1)); [ "${STOP_AT_FIRST_FAILURE:-}" != 1 ] || exit 1; }
 expect() { # description actual expected
   if [ "$2" = "$3" ]; then pass "$1 ($2)"; else fail "$1: got '$2', want '$3'"; fi
 }
@@ -215,27 +223,31 @@ export COMPOSE_PROJECT_NAME=$project COMPOSE_FILE=$compose_files
 cd "$stack"
 compose() { $engine "$@"; }
 
-# A stand-in mv that fails on request, to reach a rename that cannot fail on a
-# healthy disk: FAIL_MV_DEST names the destination, FAIL_MV_FROM the call of the
-# run, counting from one, at which it starts to fail.
+# Stand-ins for mv, cp and rm that fail on request, to reach a step that cannot
+# fail on a healthy disk: FAIL_MV_DEST (or FAIL_CP_DEST, FAIL_RM_DEST) names the
+# last argument of the call, FAIL_MV_FROM (FAIL_CP_FROM, FAIL_RM_FROM) the call
+# of the run, counting from one, at which it starts to fail.
 mkdir "$work/shim"
-cat > "$work/shim/mv" <<SHIM
+for tool in mv cp rm; do
+  upper=$(echo "$tool" | tr a-z A-Z)
+  cat > "$work/shim/$tool" <<SHIM
 #!/bin/sh
 for dest; do :; done
-if [ "\$dest" = "\${FAIL_MV_DEST:-}" ]; then
-  n=\$(cat "$work/mv-count" 2>/dev/null || echo 0)
+if [ "\$dest" = "\${FAIL_${upper}_DEST:-}" ]; then
+  n=\$(cat "$work/$tool-count" 2>/dev/null || echo 0)
   n=\$((n + 1))
-  echo "\$n" > "$work/mv-count"
-  if [ "\$n" -ge "\${FAIL_MV_FROM:-1}" ]; then echo "mv: injected failure" >&2; exit 1; fi
+  echo "\$n" > "$work/$tool-count"
+  if [ "\$n" -ge "\${FAIL_${upper}_FROM:-1}" ]; then echo "$tool: injected failure" >&2; exit 1; fi
 fi
-exec $(command -v mv) "\$@"
+exec $(command -v "$tool") "\$@"
 SHIM
-chmod +x "$work/shim/mv"
+  chmod +x "$work/shim/$tool"
+done
 
 deploy() { # release [release whose api image to run]; output appended to $log, status returned
   echo "=== release.sh $1" >> "$log"
   local status=0
-  rm -f "$work/mv-count"
+  rm -f "$work"/mv-count "$work"/cp-count "$work"/rm-count
   PATH="$work/shim:$PATH" PYPX_API_IMAGE=$(ref "${2:-$1}" api) PYPX_WEB_IMAGE=$(ref "$1" web) COMPOSE_COMMAND=$engine \
     IMAGE_PREFIX=$prefix PROBE_PORT=$https_port bash release.sh "$1" >> "$log" 2>&1 || status=$?
   return $status
@@ -265,10 +277,34 @@ state() { echo "$(cid caddy) $(cid api) $(cid web)"; }
 check_release() { # release: what the override file and the containers say about the running release
   expect "api image in the override file" "$(override_ref api)" "$(ref "$1" api)"
   expect "web image in the override file" "$(override_ref web)" "$(ref "$1" web)"
+  expect "image references in .env" "$(grep -c '^PYPX_.*_IMAGE=' .env || true)" 0
   expect "image references in the api's environment" "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(cid api)" | grep -c '^PYPX_.*_IMAGE=' || true)" 0
   expect "api runs" "$(running_ref api)" "$(ref "$1" api)"
   expect "web runs" "$(running_ref web)" "$(ref "$1" web)"
   expect "api temp dir" "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(cid api)" | grep '^SQLITE_TMPDIR=' || true)" "SQLITE_TMPDIR=/data"
+}
+
+# make_candidate_config marks both files, so that a rollback which restored only
+# one of them, or neither, shows.
+make_candidate_config() {
+  echo "# candidate compose file" >> docker-compose.yml
+  python3 - <<'PY'
+p = "Caddyfile"
+s = open(p).read()
+open(p, "w").write(s.replace("X-Release-Test changed", "X-Release-Test candidate", 1))
+PY
+}
+# recover runs the recovery commands of docs/architecture/deployment.md in the
+# stack folder. Only where they run changes: this run's folder, compose command
+# and public port stand in for the droplet's.
+recover() {
+  local block
+  block=$(awk '/^cd \/opt\/pypx &&$/ {on=1} on && /^```/ {exit} on {print}' "$repo/docs/architecture/deployment.md" |
+    sed -e "s|^cd /opt/pypx|cd \"$stack\"|" -e "s|docker compose|$engine|g" \
+      -e "s|pypx.app:443:127.0.0.1 https://pypx.app/|pypx.app:$https_port:127.0.0.1 https://pypx.app:$https_port/|")
+  [ -n "$block" ] || { echo "recovery commands not found in the docs" >&2; return 99; }
+  echo "=== recovery commands of the docs" >> "$log"
+  bash -c "$block" >> "$log" 2>&1
 }
 
 echo "--- 0. a failing first release.sh deploy returns the release the old workflow left running"
@@ -516,19 +552,20 @@ expect "saved references kept" "$(sed -n 's/^    image: //p' .applied/images.pre
 expect "override file names the release that failed" "$(override_ref api)" "$(ref v10 api)"
 expect "containers untouched" "$(state)" "$before"
 expect "api not stopped" "$(started_at api)" "$api_started"
-mv .applied/images.previous docker-compose.override.yml
+# No index copy exists, so the commands must leave the index and the running api alone.
+index_before=$(index_now)
+if recover; then pass "recovery commands of the docs run with no copy of the index"; else fail "recovery commands of the docs failed with no copy of the index"; fi
 check_release v7
+expect "containers untouched" "$(state)" "$before"
+expect "api not stopped" "$(started_at api)" "$api_started"
+expect "saved references removed" "$(ls .applied | grep -c images || true)" 0
+expect "search index untouched" "$(index_now)" "$index_before"
 
 echo "--- 15. a release that passes but cannot be recorded is rolled back to the last good pair of files"
 # Both files differ from the last good ones, so a rollback that restored only one
 # of them would show.
 applied_before=$(recorded)
-echo "# candidate compose file" >> docker-compose.yml
-python3 - <<'PY'
-p = "Caddyfile"
-s = open(p).read()
-open(p, "w").write(s.replace("X-Release-Test changed", "X-Release-Test candidate", 1))
-PY
+make_candidate_config
 if FAIL_MV_DEST=.applied/current deploy v10; then fail "release.sh v10 exited 0"; else pass "release.sh v10 exits non-zero"; fi
 check_release v7
 expect "api health" "$(docker inspect -f '{{.State.Health.Status}}' "$(cid api)")" healthy
@@ -565,9 +602,17 @@ expect "override file untouched" "$(cat docker-compose.override.yml)" "$override
 expect "containers untouched" "$(state)" "$before"
 expect "api not stopped" "$(started_at api)" "$api_started"
 expect "refusals named in the log" "$(grep -c 'An earlier release did not finish rolling back' "$log" || true)" 2
-mv .applied/images.previous docker-compose.override.yml
+# The copy the failed save left is unfinished, so the commands must not stop the
+# api or touch the index.
+expect "index copy unfinished" "$(as_root 'test -f /data/.search-rollback/complete && echo complete || echo unfinished')" unfinished
+index_before=$(index_now)
+if recover; then pass "recovery commands of the docs run with an unfinished index copy"; else fail "recovery commands of the docs failed with an unfinished index copy"; fi
 check_release v7
-as_root 'rm -rf /data/.search-rollback'
+expect "containers untouched" "$(state)" "$before"
+expect "api not stopped" "$(started_at api)" "$api_started"
+expect "search index untouched" "$(index_now)" "$index_before"
+expect "unfinished copy removed" "$(copy_now)" absent
+curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/health" >/dev/null && pass "public /api/health serves after the recovery" || fail "public /api/health down after the recovery"
 
 echo "--- 17. a complete index copy left by an earlier release is never replaced"
 as_root 'mkdir /data/.search-rollback && echo precious > /data/.search-rollback/pypx.db-search && touch /data/.search-rollback/complete'
@@ -585,6 +630,84 @@ as_root 'rm -rf /data/.search-rollback'
 if deploy v10; then pass "release.sh v10 exits 0 once the copy is gone"; else fail "release.sh v10 failed once the copy was gone"; fi
 check_release v10
 expect "index copy removed" "$(copy_now)" absent
+
+echo "--- 18. a rollback that cannot put the compose file and Caddyfile back restores no index and recreates nothing"
+# The stand-in cp fails on the compose file, which only the rollback copies into
+# place. The files on the host then stay the candidate's, so the rollback must
+# not run Compose under them, and must start the containers it stopped by id.
+make_candidate_config
+api_18=$(cid api)
+failed_18=$(grep -c 'Rollback failed; manual intervention required' "$log" || true)
+rolled_18=$(grep -c 'Rolled back to api' "$log" || true)
+if FAIL_CP_DEST=docker-compose.yml deploy v11; then fail "release.sh v11 exited 0"; else pass "release.sh v11 exits non-zero when its files cannot be put back"; fi
+expect "rollback reported as failed" "$(grep -c 'Rollback failed; manual intervention required' "$log" || true)" "$((failed_18 + 1))"
+expect "no rollback reported as done" "$(grep -c 'Rolled back to api' "$log" || true)" "$rolled_18"
+expect "files named in the log" "$(grep -c 'may not be those of the previous release' "$log" || true)" 1
+expect "compose file left as the failed release had it" "$(grep -c 'candidate compose file' docker-compose.yml || true)" 1
+expect "api container is the previous one" "$(cid api)" "$api_18"
+expect "api running" "$(docker inspect -f '{{.State.Status}}' "$(cid api)")" running
+check_release v10
+index_before=$(index_now)
+api_started=$(started_at api)
+# The copy the failed save left is unfinished, so recovery leaves the index alone.
+if recover; then pass "recovery commands of the docs run after a rollback that could not put the files back"; else fail "recovery commands of the docs failed after a rollback that could not put the files back"; fi
+expect "compose file of the last good release restored" "$(grep -c 'candidate compose file' docker-compose.yml || true)" 0
+expect "Caddyfile of the last good release restored" "$(grep -c 'candidate' Caddyfile || true)" 0
+expect "last good Caddyfile served again" "$(served_header x-release-test)" "x-release-test: changed"
+expect "api not stopped" "$(started_at api)" "$api_started"
+expect "search index untouched" "$(index_now)" "$index_before"
+expect "index copy removed" "$(copy_now)" absent
+check_release v10
+
+# Here the api was recreated by the release before the rollback began, so there is
+# no previous container to start: the release stays as it is, and the index copy
+# is kept for the recovery commands.
+make_candidate_config
+failed_18=$(grep -c 'Rollback failed; manual intervention required' "$log" || true)
+restored_18=$(grep -c 'Put back the search index saved before this release' "$log" || true)
+if FAIL_CP_DEST=docker-compose.yml deploy v8; then fail "release.sh v8 exited 0"; else pass "release.sh v8 exits non-zero when its files cannot be put back"; fi
+expect "rollback reported as failed" "$(grep -c 'Rollback failed; manual intervention required' "$log" || true)" "$((failed_18 + 1))"
+expect "index not put back" "$(grep -c 'Put back the search index saved before this release' "$log" || true)" "$restored_18"
+expect "search index of the failed release" "$(index_now)" "converted by v8 wal-v8 pre-shm "
+expect "index copy complete" "$(as_root 'test -f /data/.search-rollback/complete && echo complete || echo unfinished')" complete
+expect "api of the failed release left running" "$(running_ref api)" "$(ref v8 api)"
+expect "copy kept in the log" "$(grep -c 'The search index before this release is in /data/.search-rollback' "$log" || true)" 1
+if recover; then pass "recovery commands of the docs run with a complete index copy"; else fail "recovery commands of the docs failed with a complete index copy"; fi
+check_release v10
+expect "search index put back" "$(index_now)" "$index_before"
+expect "index copy removed" "$(copy_now)" absent
+expect "compose file of the last good release restored" "$(grep -c 'candidate compose file' docker-compose.yml || true)" 0
+
+# A copy made of an index that did not exist holds no index file. Putting it back
+# removes the files, and the commands must not fail on the names that match nothing.
+as_root 'mkdir /data/.search-rollback && touch /data/.search-rollback/complete'
+if recover; then pass "recovery commands of the docs run with a complete copy that holds no index"; else fail "recovery commands of the docs failed with a complete copy that holds no index"; fi
+expect "index files removed" "$(as_root 'ls /data | grep -c "^pypx.db-search" || true')" 0
+expect "index copy removed" "$(copy_now)" absent
+check_release v10
+
+echo "--- 19. a cleanup that fails after a release passed does not make the next release take it for a failed one"
+# The stand-in rm fails on the saved references once the release is recorded. The
+# file stays, and the override file names the images of a release that passed.
+if FAIL_RM_DEST=.applied/images.previous deploy v7; then pass "release.sh v7 exits 0 although its cleanup failed"; else fail "release.sh v7 failed because its cleanup did"; fi
+check_release v7
+expect "saved references left behind" "$(ls .applied/images.previous 2>/dev/null | wc -l | tr -d ' ')" 1
+expect "recorded references are the release's" "$(cmp -s "$(applied_now)/docker-compose.override.yml" docker-compose.override.yml && echo same || echo different)" same
+refused_19=$(grep -c 'An earlier release did not finish rolling back' "$log" || true)
+# A release that fails now must return the one that passed, not the failed one
+# the saved references name.
+if deploy v3; then fail "release.sh v3 exited 0"; else pass "release.sh v3 exits non-zero"; fi
+expect "release not refused" "$(grep -c 'An earlier release did not finish rolling back' "$log" || true)" "$refused_19"
+check_release v7
+expect "api health" "$(docker inspect -f '{{.State.Health.Status}}' "$(cid api)")" healthy
+expect "saved references gone" "$(ls .applied/images.previous 2>/dev/null | wc -l | tr -d ' ')" 0
+# With the file left behind again, a release that passes goes on.
+if FAIL_RM_DEST=.applied/images.previous deploy v10; then pass "release.sh v10 exits 0 although its cleanup failed"; else fail "release.sh v10 failed because its cleanup did"; fi
+expect "saved references left behind" "$(ls .applied/images.previous 2>/dev/null | wc -l | tr -d ' ')" 1
+if deploy v7; then pass "release.sh v7 exits 0 over the references a cleanup left"; else fail "release.sh v7 was refused over the references a cleanup left"; fi
+check_release v7
+expect "release not refused" "$(grep -c 'An earlier release did not finish rolling back' "$log" || true)" "$refused_19"
+expect "saved references gone" "$(ls .applied/images.previous 2>/dev/null | wc -l | tr -d ' ')" 0
 
 echo
 echo "release log: $log"
