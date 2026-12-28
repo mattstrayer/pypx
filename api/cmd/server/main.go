@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -50,6 +51,34 @@ func clearMemoryOnSIGHUP(c *cache.MemoryCache) (stop func()) {
 	}
 }
 
+// prepareDatabases runs the server's synchronous migrations without starting
+// the listener or any background writers. The deploy can then wait for the
+// migrations separately from waiting for the server to become healthy.
+func prepareDatabases(path string) error {
+	start := time.Now()
+	log.Print("preparing cache database")
+	c, err := cache.New(path)
+	if err != nil {
+		return fmt.Errorf("open cache: %w", err)
+	}
+	if err := c.Close(); err != nil {
+		return fmt.Errorf("close cache: %w", err)
+	}
+	log.Printf("cache database prepared in %s", time.Since(start))
+
+	start = time.Now()
+	log.Print("preparing search index")
+	idx, err := search.NewIndex(path + "-search")
+	if err != nil {
+		return fmt.Errorf("open search index: %w", err)
+	}
+	if err := idx.Close(); err != nil {
+		return fmt.Errorf("close search index: %w", err)
+	}
+	log.Printf("search index prepared in %s", time.Since(start))
+	return nil
+}
+
 func main() {
 	// The server starts itself with this argument to extract one release in a child
 	// process. The child serves nothing and opens no database.
@@ -57,14 +86,20 @@ func main() {
 		os.Exit(handler.RunDocsWorker(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
-	port := os.Getenv("API_PORT")
-	if port == "" {
-		port = "8080"
-	}
-
 	sqlitePath := os.Getenv("SQLITE_PATH")
 	if sqlitePath == "" {
 		sqlitePath = "pypx.db"
+	}
+	if len(os.Args) == 2 && os.Args[1] == "prepare-databases" {
+		if err := prepareDatabases(sqlitePath); err != nil {
+			log.Fatalf("database preparation failed: %v", err)
+		}
+		return
+	}
+
+	port := os.Getenv("API_PORT")
+	if port == "" {
+		port = "8080"
 	}
 
 	sqliteCache, err := cache.New(sqlitePath)
