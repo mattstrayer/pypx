@@ -1,8 +1,10 @@
 # pypx task runner — canonical dev/test/lint commands for api/, web/, goopy/.
-# Web targets run pnpm through mise; override with `make PNPM=pnpm <target>`.
-PNPM ?= mise exec -- pnpm
+# Web targets run node 26 and pnpm 12 through mise with a mise home kept in this
+# checkout (scripts/web-tool.sh); without mise, run `make PNPM=pnpm <target>`.
+WEB_TOOL := "$(CURDIR)/scripts/web-tool.sh"
+PNPM ?= $(WEB_TOOL) pnpm
 
-.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-goopy bench-goopy lint typecheck gentypes fmt
+.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-goopy bench-goopy lint typecheck gentypes fmt web-tools
 
 help: ## List available targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
@@ -43,6 +45,9 @@ lint: ## go vet (api, goopy) + oxlint (web)
 
 typecheck: ## Web typecheck (nuxi typecheck)
 	cd web && $(PNPM) run typecheck
+
+web-tools: ## Print the node and pnpm versions web targets run (fetches any missing into .tools/mise)
+	cd web && $(WEB_TOOL) node --version && $(PNPM) --version
 
 check-fonts: ## Verify brand fonts survive the web build (run after `cd web && pnpm build`)
 	node scripts/check-fonts-bundled.mjs

@@ -10,3 +10,4 @@ web/.data
 *.db-wal
 **/coverage
 docs/
+.tools
