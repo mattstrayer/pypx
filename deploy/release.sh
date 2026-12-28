@@ -26,16 +26,53 @@
 # complete copy left by an earlier release is never replaced, because after a
 # failed rollback it is the only index the older api can use.
 #
-# What the script has to write for a release (the image references, and copies of
-# the compose file and Caddyfile to record once it passes) is written before
-# anything changes and put in place with a rename, which needs no new disk space.
-# A full disk fails a release before it touches production, and neither the
-# images of a rollback nor the record of a passed release depends on room. A
-# rollback writes only the two small files it copies back over the compose file
-# and Caddyfile the workflow put in place.
+# The release's own bookkeeping, meaning the image references and the copies of
+# the compose file and Caddyfile to record once it passes, is written before
+# anything changes and put in place with renames, which need no new disk space.
+# A full disk therefore fails a release before it touches production, and the
+# record of a release that passed cannot fail for want of room. The index copy
+# and its restore still write data while the api is stopped; the room check
+# above is what covers them. A rollback copies the last good compose file and
+# Caddyfile back over the ones the workflow put in place. When it cannot put the
+# image references back it keeps them in .applied/images.previous, and no release
+# starts until they are put back, because the next one would take the references
+# of the failed release for the previous release.
 set -euo pipefail
 
-applied=.applied # copy of the config that last passed every check
+# The config that last passed every check is a directory in $applied that holds
+# the compose file and Caddyfile, named by the file $applied/current.
+applied=.applied
+
+# applied_dir prints that directory, or fails when there is none. A directory is
+# named only after both files were copied whole, so a copy that stopped half way
+# is never taken for the last good config.
+applied_dir() {
+  local name
+  name=$(cat "$applied/current" 2>/dev/null) || return 1
+  [ -f "$applied/$name/docker-compose.yml" ] && [ -f "$applied/$name/Caddyfile" ] || return 1
+  echo "$applied/$name"
+}
+
+# stage_config copies the compose file and Caddyfile now on the host into a
+# directory of their own and writes the pointer that will name it. Recording
+# them is then one rename of the pointer, so the previous pair stays whole until
+# the new one is.
+new_config=$applied/config.$$.$(date +%s)
+stage_config() {
+  mkdir -p "$new_config" &&
+    cp docker-compose.yml Caddyfile "$new_config/" &&
+    echo "${new_config##*/}" > "$applied/current.new"
+}
+record_config() {
+  mv "$applied/current.new" "$applied/current"
+}
+# prune_config removes every config directory but the recorded one.
+prune_config() {
+  local dir
+  for dir in "$applied"/config.*; do
+    [ "$dir" = "$new_config" ] || rm -rf "$dir"
+  done
+}
 
 # keep_config saves the compose file and Caddyfile now on the host as the config
 # to return to. Until a release has passed there is no other copy, and the new
@@ -43,10 +80,9 @@ applied=.applied # copy of the config that last passed every check
 # Content-Security-Policy of its own. Once a release has passed, or on a host
 # that has no config yet, this does nothing.
 keep_config() {
-  [ -f "$applied/Caddyfile" ] && return 0
+  applied_dir > /dev/null && return 0
   [ -f docker-compose.yml ] && [ -f Caddyfile ] || return 0
-  mkdir -p "$applied"
-  cp docker-compose.yml Caddyfile "$applied/"
+  stage_config && record_config && prune_config
 }
 if [ "${1:-}" = --keep-config ]; then keep_config; exit 0; fi
 
@@ -87,12 +123,13 @@ stage() {
   mkdir -p "$applied" &&
     images_yml "$new_api" "$new_web" > "$applied/images.new" &&
     images_yml "$previous_api" "$previous_web" > "$applied/images.previous" &&
-    cp docker-compose.yml "$applied/docker-compose.yml.new" &&
-    cp Caddyfile "$applied/Caddyfile.new"
+    stage_config
 }
 
+# clear_staged removes what a release that did not pass staged. It must not run
+# while images.previous is the only record of the references to put back.
 clear_staged() {
-  rm -f "$applied"/images.new "$applied"/images.previous "$applied"/*.new 2>/dev/null || true
+  rm -rf "$new_config" "$applied"/images.new "$applied"/images.previous "$applied"/current.new 2>/dev/null || true
 }
 
 images_committed=0
@@ -102,12 +139,6 @@ commit_images() {
 restore_images() {
   [ "$images_committed" = 0 ] && return 0
   mv "$applied/images.previous" "$images_file" && images_committed=0
-}
-
-# record_release makes the config that passed the one a rollback returns to.
-record_release() {
-  mv "$applied/Caddyfile.new" "$applied/Caddyfile" &&
-    mv "$applied/docker-compose.yml.new" "$applied/docker-compose.yml"
 }
 
 # probe requests the public path the way Cloudflare does, through Caddy on this
@@ -150,9 +181,9 @@ reload_caddy() {
 # when the file differs from the one the last good release ran, or when the
 # caller says it already reloaded a different one (a rollback must undo that).
 apply() {
-  local force_reload=${1:-}
+  local force_reload=${1:-} last
   compose up -d --wait --wait-timeout "$wait_timeout" --remove-orphans || return 1
-  if [ -n "$force_reload" ] || ! cmp -s Caddyfile "$applied/Caddyfile" 2>/dev/null; then
+  if [ -n "$force_reload" ] || ! { last=$(applied_dir) && cmp -s Caddyfile "$last/Caddyfile"; }; then
     reload_caddy || return 1
   fi
 }
@@ -204,10 +235,9 @@ previous_web=${previous_web:-$image_prefix/web:latest}
 # restore_config puts back the compose file and Caddyfile of the last good
 # release. deploy.yml copies the new ones in before this script runs.
 restore_config() {
-  if [ -f "$applied/docker-compose.yml" ] && [ -f "$applied/Caddyfile" ]; then
-    cp "$applied/docker-compose.yml" docker-compose.yml &&
-      cp "$applied/Caddyfile" Caddyfile
-  fi
+  local dir
+  dir=$(applied_dir) || return 0
+  cp "$dir/docker-compose.yml" docker-compose.yml && cp "$dir/Caddyfile" Caddyfile
 }
 
 # The search index is pypx.db-search with its -wal and -shm files, beside the
@@ -315,11 +345,12 @@ fail_unchanged() { # message
   local whole=1
   restore_images || whole=0
   restore_config || whole=0
-  clear_staged
   if [ "$whole" = 1 ]; then
+    clear_staged
     echo "$1; nothing was changed" >&2
   else
     echo "$1; could not put back every file of the previous release" >&2
+    [ "$images_committed" = 0 ] || echo "The image references of the previous release are in $applied/images.previous; ${images_file} names those of ${release}" >&2
   fi
   exit 1
 }
@@ -353,6 +384,16 @@ rollback() {
   fi
   exit 1
 }
+
+# A rollback that could not put the image references back leaves them in
+# images.previous while the override file names those of the release that failed.
+# Staging another release now would overwrite that record, and the release it
+# takes for the previous one is the failed one.
+if [ -f "$images_file" ] && [ -f "$applied/images.previous" ] && ! cmp -s "$applied/images.previous" "$images_file"; then
+  restore_config
+  echo "An earlier release did not finish rolling back: $applied/images.previous holds the image references to put back and $images_file names others; nothing was changed" >&2
+  exit 1
+fi
 
 stage || fail_unchanged "Could not write the files of ${release}"
 
@@ -390,8 +431,9 @@ fi
 save_index || { echo "Could not save the search index" >&2; rollback; }
 
 if apply && probe_settled; then
-  record_release || { echo "Could not record ${release} as the release that passed" >&2; rollback; }
-  clear_staged
+  record_config || { echo "Could not record ${release} as the release that passed" >&2; rollback; }
+  rm -f "$applied/images.previous"
+  prune_config || echo "Could not remove the config copies of earlier releases from $applied; remove them by hand" >&2
   # The release already serves traffic, so a failed cleanup must not fail it.
   discard_index
   prune_images || echo "Could not remove old images; remove them by hand" >&2

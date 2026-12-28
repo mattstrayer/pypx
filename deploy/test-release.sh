@@ -248,6 +248,10 @@ as_root() {
     --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --entrypoint /bin/sh api -c "$1"
 }
 running_ref() { docker inspect -f '{{.Config.Image}}' "$(cid "$1")"; }
+# applied_now is the directory that holds the config of the last release that passed.
+applied_now() { echo ".applied/$(cat .applied/current)"; }
+# recorded names that directory and fingerprints the pair of files in it.
+recorded() { echo "$(cat .applied/current) $(cat "$(applied_now)/docker-compose.yml" "$(applied_now)/Caddyfile" | cksum)"; }
 # override_ref reads the image the override file pins a service to.
 override_ref() { sed -n "/^  $1:\$/{n;s/^    image: //p;}" docker-compose.override.yml; }
 # digests_on_disk lists the digests of a repository's local images, sorted.
@@ -280,6 +284,18 @@ expect "image references in the override file" "$(override_ref api)$(override_re
 mkdir "$work/bare" && cp release.sh "$work/bare/"
 (cd "$work/bare" && bash release.sh --keep-config >> "$log" 2>&1) && pass "--keep-config exits 0 on a host without config" || fail "--keep-config failed on a host without config"
 expect "nothing saved without config" "$(ls -A "$work/bare/.applied" 2>/dev/null | wc -l | tr -d ' ')" 0
+# Saving the first config ends with one rename. A save that fails before it names
+# nothing, and a copy that stopped half way is never taken for a saved one.
+mkdir "$work/bare2" && cp release.sh docker-compose.yml Caddyfile "$work/bare2/"
+rm -f "$work/mv-count"
+(cd "$work/bare2" && PATH="$work/shim:$PATH" FAIL_MV_DEST=.applied/current bash release.sh --keep-config >> "$log" 2>&1) && fail "--keep-config exited 0 when its save failed" || pass "--keep-config exits non-zero when its save fails"
+expect "no saved config after a failed save" "$(ls "$work/bare2/.applied/current" 2>/dev/null | wc -l | tr -d ' ')" 0
+mkdir -p "$work/bare2/.applied/config.1.1" && : > "$work/bare2/.applied/config.1.1/Caddyfile"
+(cd "$work/bare2" && bash release.sh --keep-config >> "$log" 2>&1) && pass "--keep-config saves once the failure is gone" || fail "--keep-config failed after a failed save"
+saved=$work/bare2/.applied/$(cat "$work/bare2/.applied/current" 2>/dev/null)
+expect "saved Caddyfile is whole" "$(cmp "$work/bare2/Caddyfile" "$saved/Caddyfile" >/dev/null 2>&1 && echo same || echo different)" same
+expect "saved compose file is whole" "$(cmp "$work/bare2/docker-compose.yml" "$saved/docker-compose.yml" >/dev/null 2>&1 && echo same || echo different)" same
+expect "copies left half way removed" "$(ls "$work/bare2/.applied" | grep -c '^config\.' || true)" 1
 cp Caddyfile "$work/Caddyfile.new"
 python3 - <<'PY'
 p = "Caddyfile"
@@ -301,7 +317,7 @@ for _ in $(seq 1 30); do
 done
 expect "old Caddyfile served" "$(served_header x-release-test)" "x-release-test: old"
 bash release.sh --keep-config >> "$log" 2>&1 && pass "--keep-config exits 0" || fail "--keep-config failed"
-expect "old Caddyfile saved" "$(grep -c 'X-Release-Test old' .applied/Caddyfile || true)" 1
+expect "old Caddyfile saved" "$(grep -c 'X-Release-Test old' "$(applied_now)/Caddyfile" || true)" 1
 # deploy.yml copies the release's Caddyfile in next.
 cp "$work/Caddyfile.new" Caddyfile
 expect "marker before the release" "$(as_root 'test -e /data/.owned-by-10001 && echo present || echo absent')" absent
@@ -326,7 +342,7 @@ caddy_started=$(docker inspect -f '{{.State.StartedAt}}' "$caddy_1")
 cp Caddyfile "$work/Caddyfile.passed"
 echo "# stray" >> Caddyfile
 bash release.sh --keep-config >> "$log" 2>&1
-expect "passed config kept by --keep-config" "$(grep -c stray .applied/Caddyfile || true)" 0
+expect "passed config kept by --keep-config" "$(grep -c stray "$(applied_now)/Caddyfile" || true)" 0
 cp "$work/Caddyfile.passed" Caddyfile
 
 echo "--- 2. good upgrade to v2 recreates only api and web"
@@ -464,8 +480,9 @@ expect "web digests on disk" "$(digests_on_disk web)" "$(digests_of web v7 v10)"
 before=$(state)
 api_started=$(started_at api)
 override_before=$(cat docker-compose.override.yml)
+pull_failures=$(grep -c 'Could not pull the images of v99; nothing was changed' "$log" || true)
 if deploy v99; then fail "release.sh v99 over the legacy file exited 0"; else pass "release.sh v99 over the legacy file exits non-zero"; fi
-expect "pull failure named in the log" "$(grep -c 'Could not pull the images of v99; nothing was changed' "$log" || true)" 1
+expect "pull failure named in the log" "$(grep -c 'Could not pull the images of v99; nothing was changed' "$log" || true)" "$((pull_failures + 1))"
 expect "containers untouched" "$(state)" "$before"
 expect "api not stopped" "$(started_at api)" "$api_started"
 expect "override file untouched" "$(cat docker-compose.override.yml)" "$override_before"
@@ -473,31 +490,53 @@ if deploy v3; then fail "release.sh v3 over the legacy file exited 0"; else pass
 check_release v7
 expect "api health" "$(docker inspect -f '{{.State.Health.Status}}' "$(cid api)")" healthy
 cp "$work/compose.prod" docker-compose.yml
-cp docker-compose.yml .applied/docker-compose.yml
+cp docker-compose.yml "$(applied_now)/docker-compose.yml"
 
 echo "--- 14. files that cannot be written change nothing"
 mkdir .applied/images.new
 before=$(state)
 api_started=$(started_at api)
 override_before=$(cat docker-compose.override.yml)
-applied_before=$(cat .applied/docker-compose.yml .applied/Caddyfile | cksum)
+applied_before=$(recorded)
 echo "# copied in by the workflow" >> Caddyfile
 if deploy v10; then fail "release.sh v10 exited 0"; else pass "release.sh v10 exits non-zero"; fi
-rmdir .applied/images.new
+expect "nothing staged left behind" "$(ls -A .applied | grep -c 'images' || true)" 0
 check_release v7
 expect "containers untouched" "$(state)" "$before"
 expect "api not stopped" "$(started_at api)" "$api_started"
 expect "override file untouched" "$(cat docker-compose.override.yml)" "$override_before"
-expect "recorded config untouched" "$(cat .applied/docker-compose.yml .applied/Caddyfile | cksum)" "$applied_before"
+expect "recorded config untouched" "$(recorded)" "$applied_before"
 expect "Caddyfile of the last good release restored" "$(grep -c 'copied in by the workflow' Caddyfile || true)" 0
 expect "failure named in the log" "$(grep -c 'Could not write the files of v10; nothing was changed' "$log" || true)" 1
+# When the references of the release that failed cannot be taken back out, the
+# saved ones stay for a hand repair: here the room check fails once v10's
+# references are in place, and the rename that undoes them fails.
+if INDEX_FLOOR_MB=1000000000 FAIL_MV_DEST=docker-compose.override.yml FAIL_MV_FROM=2 deploy v10; then fail "release.sh v10 exited 0"; else pass "release.sh v10 exits non-zero when its references cannot be taken back"; fi
+expect "saved references kept" "$(sed -n 's/^    image: //p' .applied/images.previous | tr '\n' ' ')" "$(printf '%s %s ' "$(ref v7 api)" "$(ref v7 web)")"
+expect "override file names the release that failed" "$(override_ref api)" "$(ref v10 api)"
+expect "containers untouched" "$(state)" "$before"
+expect "api not stopped" "$(started_at api)" "$api_started"
+mv .applied/images.previous docker-compose.override.yml
+check_release v7
 
-echo "--- 15. a release that passes but cannot be recorded is rolled back"
-applied_before=$(cat .applied/docker-compose.yml .applied/Caddyfile | cksum)
-if FAIL_MV_DEST=.applied/Caddyfile deploy v10; then fail "release.sh v10 exited 0"; else pass "release.sh v10 exits non-zero"; fi
+echo "--- 15. a release that passes but cannot be recorded is rolled back to the last good pair of files"
+# Both files differ from the last good ones, so a rollback that restored only one
+# of them would show.
+applied_before=$(recorded)
+echo "# candidate compose file" >> docker-compose.yml
+python3 - <<'PY'
+p = "Caddyfile"
+s = open(p).read()
+open(p, "w").write(s.replace("X-Release-Test changed", "X-Release-Test candidate", 1))
+PY
+if FAIL_MV_DEST=.applied/current deploy v10; then fail "release.sh v10 exited 0"; else pass "release.sh v10 exits non-zero"; fi
 check_release v7
 expect "api health" "$(docker inspect -f '{{.State.Health.Status}}' "$(cid api)")" healthy
-expect "recorded config untouched" "$(cat .applied/docker-compose.yml .applied/Caddyfile | cksum)" "$applied_before"
+expect "recorded config untouched" "$(recorded)" "$applied_before"
+expect "compose file of the last good release restored" "$(grep -c 'candidate compose file' docker-compose.yml || true)" 0
+expect "Caddyfile of the last good release restored" "$(grep -c 'candidate' Caddyfile || true)" 0
+expect "last good Caddyfile served again" "$(served_header x-release-test)" "x-release-test: changed"
+expect "nothing staged left behind" "$(ls -A .applied | grep -c 'current\.new\|images' || true)" 0
 expect "failure named in the log" "$(grep -c 'Could not record v10 as the release that passed' "$log" || true)" 1
 curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/search?q=requests" | grep -q requests && pass "public search serves after rollback" || fail "public search down after rollback"
 
@@ -512,6 +551,20 @@ expect "api running" "$(docker inspect -f '{{.State.Status}}' "$(cid api)")" run
 expect "api runs" "$(running_ref api)" "$(ref v7 api)"
 curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/health" >/dev/null && pass "public /api/health serves" || fail "public /api/health down"
 expect "previous references kept for a hand repair" "$(sed -n 's/^    image: //p' .applied/images.previous | tr '\n' ' ')" "$(printf '%s %s ' "$(ref v7 api)" "$(ref v7 web)")"
+# A retry before the repair would take the release that failed for the previous
+# one, and would overwrite the only record of the references that worked, even
+# when it keeps the api image that failed.
+refs_before=$(cat .applied/images.previous)
+override_before=$(cat docker-compose.override.yml)
+before=$(state)
+api_started=$(started_at api)
+if deploy v10; then fail "release.sh v10 exited 0 over an unfinished rollback"; else pass "release.sh v10 is refused over an unfinished rollback"; fi
+if deploy v10 v11; then fail "release.sh v10 with the failed api exited 0 over an unfinished rollback"; else pass "release.sh v10 with the failed api image is refused over an unfinished rollback"; fi
+expect "saved references untouched" "$(cat .applied/images.previous)" "$refs_before"
+expect "override file untouched" "$(cat docker-compose.override.yml)" "$override_before"
+expect "containers untouched" "$(state)" "$before"
+expect "api not stopped" "$(started_at api)" "$api_started"
+expect "refusals named in the log" "$(grep -c 'An earlier release did not finish rolling back' "$log" || true)" 2
 mv .applied/images.previous docker-compose.override.yml
 check_release v7
 as_root 'rm -rf /data/.search-rollback'
