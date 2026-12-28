@@ -5,14 +5,13 @@
 # behaviour:
 #
 #   - a failing first release over a stack the old workflow started, which has
-#     no image override and a volume the one-time ownership step has not
-#     touched, returns the release that was running, under the Caddyfile that
-#     was on the host before the release copied its own in
+#     no image override, returns the release that was running, under the
+#     Caddyfile that was on the host before the release copied its own in
 #   - a good release replaces api and web and leaves Caddy running untouched
 #   - an api that never turns healthy is rolled back to the previous release
 #   - an api that is healthy but fails the public probe is rolled back
 #   - an image missing from the registry changes nothing, config files included,
-#     and does not stop the api for the ownership step
+#     and does not stop the api
 #   - a changed Caddyfile is reloaded, and a rollback restores the old one
 #   - a release that rewrites the search index and fails is rolled back with the
 #     index it found, and one that passes leaves no copy behind
@@ -161,8 +160,8 @@ RUN if [ "\$MODE" = nosearch ] || [ "\$MODE" = convert-fail ]; then rm /www/api/
  && if [ "\$MODE" = convert ] || [ "\$MODE" = convert-fail ]; then \\
       printf 'grep -qx "converted by %s" /data/pypx.db-search || exit 1\\n' "\$RELEASE" | cat - /start.sh > /start.new \\
       && mv /start.new /start.sh; fi
-# The production api image runs as uid 10001 and the volume belongs to it once
-# the ownership step has run, so a stand-in that writes the volume must too.
+# The production api image runs as uid 10001, so a stand-in that writes the
+# volume must too.
 USER 10001:10001
 ENTRYPOINT []
 CMD ["sh", "/start.sh"]
@@ -212,7 +211,6 @@ for release in v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 latest; do publish_release 
 cp "$repo/deploy/docker-compose.prod.yml" "$stack/docker-compose.yml"
 cp "$repo/Caddyfile" "$stack/Caddyfile"
 cp "$repo/deploy/release.sh" "$stack/release.sh"
-cp "$repo/deploy/own-api-data.sh" "$stack/own-api-data.sh"
 cat > "$stack/.env" <<ENV
 DOMAIN=pypx.app
 NUXT_APP_SECRET=$(openssl rand -hex 32)
@@ -352,9 +350,8 @@ echo "--- 0. a failing first release.sh deploy returns the release the old workf
 # environment and no override file, which is how the first run of release.sh
 # finds the stack. The rollback target is then the running release, not :latest. The
 # host also holds the old Caddyfile, which deploy.yml saves with --keep-config
-# before it copies the release's Caddyfile in, and an api_data volume that the
-# ownership step has not touched: that step stops the api, so a release that
-# then fails must bring the old one back.
+# before it copies the release's Caddyfile in. A release that then fails must
+# bring the old api back.
 expect "image references in the override file" "$(override_ref api)$(override_ref web)" ""
 # A host that has no config yet has nothing to keep, and must not fail the deploy.
 mkdir "$work/bare" && cp release.sh "$work/bare/"
@@ -396,13 +393,11 @@ bash release.sh --keep-config >> "$log" 2>&1 && pass "--keep-config exits 0" || 
 expect "old Caddyfile saved" "$(grep -c 'X-Release-Test old' "$(applied_now)/Caddyfile" || true)" 1
 # deploy.yml copies the release's Caddyfile in next.
 cp "$work/Caddyfile.new" Caddyfile
-expect "marker before the release" "$(as_root 'test -e /data/.owned-by-10001 && echo present || echo absent')" absent
 if deploy v3; then fail "release.sh v3 exited 0"; else pass "release.sh v3 exits non-zero"; fi
 check_release v0
 expect "api health" "$(docker inspect -f '{{.State.Health.Status}}' "$(cid api)")" healthy
 expect "caddy container unchanged" "$(cid caddy)" "$caddy_0"
 expect "api digests on disk" "$(digests_on_disk api)" "$(digests_of api v0)"
-expect "ownership step ran before the failure" "$(as_root 'test -e /data/.owned-by-10001 && echo present || echo absent')" present
 expect "old Caddyfile restored on disk" "$(grep -c 'X-Release-Test old' Caddyfile || true)" 1
 expect "old Caddyfile served through Caddy" "$(served_header x-release-test)" "x-release-test: old"
 curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/health" >/dev/null && pass "public /api/health serves after rollback" || fail "public /api/health down after rollback"
@@ -444,8 +439,7 @@ if deploy v4; then fail "release.sh v4 exited 0"; else pass "release.sh v4 exits
 check_release v2
 curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/search?q=requests" | grep -q requests && pass "public search serves after rollback" || fail "public search down after rollback"
 
-echo "--- 5. image missing from the registry (v99) changes nothing, and leaves the api running for the ownership step"
-as_root 'rm -f /data/.owned-by-10001'
+echo "--- 5. image missing from the registry (v99) changes nothing, and leaves the api running"
 before=$(state)
 api_started=$(started_at api)
 # deploy.yml copies the new Caddyfile in before it runs release.sh.
@@ -455,7 +449,6 @@ check_release v2
 expect "containers untouched" "$(state)" "$before"
 expect "api not stopped" "$(started_at api)" "$api_started"
 expect "api running" "$(docker inspect -f '{{.State.Status}}' "$(cid api)")" running
-expect "ownership step not run" "$(as_root 'test -e /data/.owned-by-10001 && echo present || echo absent')" absent
 expect "Caddyfile of the last good release restored" "$(grep -c 'copied in by the workflow' Caddyfile || true)" 0
 
 echo "--- 6. changed Caddyfile is reloaded without restarting Caddy"
@@ -508,7 +501,6 @@ check_release v7
 expect "search index after the rollback" "$(index_now)" "pre-index pre-wal pre-shm "
 expect "owner of the restored index" "$(as_root 'stat -c %u /data/pypx.db-search /data/pypx.db-search-wal')" "$(printf '10001\n10001')"
 expect "index copy removed" "$(copy_now)" absent
-expect "ownership step ran" "$(as_root 'test -e /data/.owned-by-10001 && echo present || echo absent')" present
 curl -fsk --resolve "pypx.app:$https_port:127.0.0.1" "https://pypx.app:$https_port/api/search?q=requests" | grep -q requests && pass "public search serves after rollback" || fail "public search down after rollback"
 
 echo "--- 10. a release that rewrites the search index and passes keeps it and leaves no copy"

@@ -261,8 +261,8 @@ index_guarded=0
 index_saved=0
 preparation_started=0
 
-# volume_sh runs a script as root on the data volume from the api image, the way
-# own-api-data.sh does, with the capabilities the file work needs.
+# volume_sh runs a script as root on the data volume from the api image, with
+# the capabilities the file work needs.
 volume_sh() { # script, then compose run options such as -e NAME=value
   local script=$1; shift
   compose run --rm --no-deps -T --user 0 \
@@ -461,17 +461,6 @@ case $room in
   6) fail_unchanged "The search index of an earlier release is still in /data/${index_copy} of the api_data volume; put it back or remove it first" ;;
   *) fail_unchanged "Could not check the api_data volume for the search index copy" ;;
 esac
-
-# One-time: the API image runs as uid 10001, so a volume the old root API wrote
-# must change owner before the new API starts. The step runs from the new image
-# and stops the old API, which is why the release to roll back to was read above,
-# and why a failure from here on rolls back. A marker in the volume makes it a
-# no-op on later releases. Delete this block and deploy/own-api-data.sh once
-# production has run it.
-if [ -f own-api-data.sh ] && ! COMPOSE=$compose_command sh ./own-api-data.sh; then
-  echo "Could not give api_data to the API's user" >&2
-  rollback
-fi
 
 save_index || { echo "Could not save the search index" >&2; rollback; }
 prepare_databases || { echo "Could not prepare the API databases" >&2; rollback; }
