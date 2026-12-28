@@ -50,3 +50,6 @@ coverage.out
 
 # Internal planning docs (kept locally, not version-controlled)
 docs/superpowers/
+
+# Web toolchain mise home (see Makefile)
+.tools/

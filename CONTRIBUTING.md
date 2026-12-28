@@ -10,6 +10,7 @@ For an architectural overview of how the system fits together — the API, two-t
 
 - Go 1.27.5+ (the `goopy` module alone needs 1.26.6+)
 - Node.js 26 with pnpm (`npm install -g pnpm`)
+- [mise](https://mise.jdx.dev), which the web `make` targets use to run node 26 and pnpm 12. They keep mise's own files in `.tools/mise`, reusing the versions you already installed with mise without changing your installs. Without mise, run them as `make PNPM=pnpm <target>`.
 - Docker + Compose (for full-stack local runs)
 
 ## Running locally

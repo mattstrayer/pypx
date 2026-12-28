@@ -24,6 +24,7 @@ jobs:
       api: ${{ steps.filter.outputs.api }}
       goopy: ${{ steps.filter.outputs.goopy }}
       web: ${{ steps.filter.outputs.web }}
+      web-tool: ${{ steps.filter.outputs.web-tool }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +49,11 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
               - 'patches/**'
+              - '.github/workflows/ci.yml'
+            web-tool:
+              - 'Makefile'
+              - 'scripts/web-tool.sh'
+              - 'scripts/check-web-tool-isolation.sh'
               - '.github/workflows/ci.yml'
 
   api:
@@ -262,3 +268,24 @@ jobs:
       - name: Typecheck
         working-directory: web
         run: pnpm run typecheck
+
+  web-tool-isolation:
+    name: Web tool isolation
+    needs: changes
+    if: ${{ needs.changes.outputs.web-tool == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The check builds its own mise home, so this needs only the mise binary.
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          install: false
+          cache: false
+      # A mise command run against a developer's own mise home deletes each
+      # version `mise upgrade` replaced more than upgrade.prune_after (24h by
+      # default) earlier, though other projects may still use it. The web make
+      # targets must not run one there.
+      - name: Web make targets leave your mise home alone
+        run: scripts/check-web-tool-isolation.sh
