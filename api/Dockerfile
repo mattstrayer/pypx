@@ -23,6 +23,7 @@ RUN apk add --no-cache ca-certificates
 RUN addgroup -S -g 10001 app && adduser -S -D -H -u 10001 -G app app \
     && mkdir /data && chown 10001:10001 /data
 COPY --from=builder /pypx-api /pypx-api
+LABEL io.pypx.prepare-databases="1"
 USER 10001:10001
 # SQLITE_PATH defaults to a relative path, which must resolve to a writable directory.
 WORKDIR /data

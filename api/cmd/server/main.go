@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -50,6 +51,47 @@ func clearMemoryOnSIGHUP(c *cache.MemoryCache) (stop func()) {
 	}
 }
 
+// prepareDatabases runs the server's synchronous migrations without starting
+// the listener or any background writers. The deploy can then wait for the
+// migrations separately from waiting for the server to become healthy.
+//
+// It also runs the docs purge that the server starts in the background. After
+// an ExtractorVersion bump that purge deletes every older docs and diff row in
+// one write per family, and while it runs the readiness check, which needs a
+// cache write within two seconds, answers 503.
+func prepareDatabases(path string) error {
+	start := time.Now()
+	log.Print("preparing cache database")
+	c, err := cache.New(path)
+	if err != nil {
+		return fmt.Errorf("open cache: %w", err)
+	}
+	log.Printf("cache database prepared in %s", time.Since(start))
+
+	start = time.Now()
+	n, err := c.PurgeDocsBefore(goopy.ExtractorVersion)
+	if err != nil {
+		_ = c.Close()
+		return fmt.Errorf("purge old docs cache: %w", err)
+	}
+	log.Printf("purged %d stale docs cache rows in %s", n, time.Since(start))
+	if err := c.Close(); err != nil {
+		return fmt.Errorf("close cache: %w", err)
+	}
+
+	start = time.Now()
+	log.Print("preparing search index")
+	idx, err := search.NewIndex(path + "-search")
+	if err != nil {
+		return fmt.Errorf("open search index: %w", err)
+	}
+	if err := idx.Close(); err != nil {
+		return fmt.Errorf("close search index: %w", err)
+	}
+	log.Printf("search index prepared in %s", time.Since(start))
+	return nil
+}
+
 func main() {
 	// The server starts itself with this argument to extract one release in a child
 	// process. The child serves nothing and opens no database.
@@ -57,14 +99,20 @@ func main() {
 		os.Exit(handler.RunDocsWorker(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
-	port := os.Getenv("API_PORT")
-	if port == "" {
-		port = "8080"
-	}
-
 	sqlitePath := os.Getenv("SQLITE_PATH")
 	if sqlitePath == "" {
 		sqlitePath = "pypx.db"
+	}
+	if len(os.Args) == 2 && os.Args[1] == "prepare-databases" {
+		if err := prepareDatabases(sqlitePath); err != nil {
+			log.Fatalf("database preparation failed: %v", err)
+		}
+		return
+	}
+
+	port := os.Getenv("API_PORT")
+	if port == "" {
+		port = "8080"
 	}
 
 	sqliteCache, err := cache.New(sqlitePath)

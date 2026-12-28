@@ -75,10 +75,9 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      # A release can convert data before the server listens. Failed checks do not
-      # count during the start period and three more mark the api unhealthy, so the
-      # api has about two and a half minutes to start listening (measured: 130 s
-      # passes, 170 s does not). release.sh's 180 s wait must stay above that.
+      # Database preparation in release.sh runs before this window. A fresh
+      # volume still needs time for the worker to seed search; without packages,
+      # the readiness endpoint returns 503.
       start_period: 90s
     deploy:
       resources:

@@ -123,13 +123,31 @@ curl -fs "http://127.0.0.1:$registry_port/v2/" >/dev/null || { echo "registry di
 # ---- stand-in images: Caddy's file server serving the paths the probe requests.
 # The base is the Caddy image the compose file pins, so nothing else is pulled.
 # RELEASE makes every release's image differ, as a real build does.
+# A converting image must have a complete backup before it writes and must
+# finish the one-off conversion before its server starts.
+cat > "$work/build/prepare.sh" <<'SCRIPT'
+#!/bin/sh
+set -eu
+test "$#" -eq 1
+test "$1" = prepare-databases
+cd /data
+test -f .search-rollback/complete
+cmp pypx.db-search .search-rollback/pypx.db-search
+printf 'converted by %s\n' "$TEST_RELEASE" > pypx.db-search
+printf 'wal-%s\n' "$TEST_RELEASE" > pypx.db-search-wal
+test ! -e .fail-prepare
+SCRIPT
+chmod +x "$work/build/prepare.sh"
 caddy_image=$(sed -n 's/^ *image: \(caddy:.*\)$/\1/p' "$repo/deploy/docker-compose.prod.yml")
 cat > "$work/build/Dockerfile" <<DOCKERFILE
 FROM $caddy_image
 ARG ROLE
 ARG MODE
 ARG RELEASE
-LABEL $test_label
+ARG PREPARE
+LABEL $test_label io.pypx.prepare-databases=\$PREPARE
+ENV TEST_RELEASE=\$RELEASE
+COPY prepare.sh /pypx-api
 RUN mkdir -p /www/api \\
  && echo "\$RELEASE" > /www/release \\
  && echo '{"status":"ok"}' > /www/api/health \\
@@ -141,7 +159,7 @@ RUN if [ "\$MODE" = nosearch ] || [ "\$MODE" = convert-fail ]; then rm /www/api/
  && echo "exec caddy file-server --listen :\$port --root /www" > /start.sh \\
  && if [ "\$MODE" = dead ]; then echo 'exec sleep 100000' > /start.sh; fi \\
  && if [ "\$MODE" = convert ] || [ "\$MODE" = convert-fail ]; then \\
-      printf 'echo "converted by %s" > /data/pypx.db-search\\necho wal-%s > /data/pypx.db-search-wal\\n' "\$RELEASE" "\$RELEASE" | cat - /start.sh > /start.new \\
+      printf 'grep -qx "converted by %s" /data/pypx.db-search || exit 1\\n' "\$RELEASE" | cat - /start.sh > /start.new \\
       && mv /start.new /start.sh; fi
 # The production api image runs as uid 10001 and the volume belongs to it once
 # the ownership step has run, so a stand-in that writes the volume must too.
@@ -153,8 +171,9 @@ DOCKERFILE
 # publish builds one image, pushes it and forgets the local copy, so that the
 # deploy has to pull it by digest. The reference is saved in $work/refs.
 publish() { # release role mode
-  local release=$1 role=$2 mode=$3 digest
-  docker build -q --build-arg ROLE="$role" --build-arg MODE="$mode" --build-arg RELEASE="$release" \
+  local release=$1 role=$2 mode=$3 digest prepare=0
+  case "$mode" in convert|convert-fail) prepare=1 ;; esac
+  docker build -q --build-arg ROLE="$role" --build-arg MODE="$mode" --build-arg RELEASE="$release" --build-arg PREPARE="$prepare" \
     -t "$prefix/$role:$release" "$work/build" >/dev/null
   digest=$(docker push "$prefix/$role:$release" 2>&1 | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')
   [ -n "$digest" ] || { echo "push of $role $release gave no digest" >&2; exit 2; }
@@ -165,9 +184,9 @@ ref() { cat "$work/refs/$1.$2"; } # release role
 digest_of() { local r; r=$(ref "$1" "$2"); echo "${r#*@}"; }
 
 # What each release's api image does. v99 is never published: it stands for an
-# image missing from the registry. The convert modes rewrite the search index in
-# the data volume as they start, the way a release that migrates its schema does;
-# convert-fail then fails the search probe, convert passes. nocmp is an image
+# image missing from the registry. The convert modes rewrite the search index
+# in the preparation command before they start; convert-fail then fails the
+# search probe, convert passes. nocmp is an image
 # whose tools cannot compare the index copy the script makes from it.
 api_mode() {
   case "$1" in
@@ -474,6 +493,16 @@ echo "--- 9. a release that rewrites the search index and fails gets the index i
 as_root 'cd /data && echo pre-index > pypx.db-search && echo pre-wal > pypx.db-search-wal && echo pre-shm > pypx.db-search-shm && chown 10001:10001 pypx.db-search pypx.db-search-wal pypx.db-search-shm'
 index_now() { as_root 'cd /data && cat pypx.db-search pypx.db-search-wal pypx.db-search-shm | tr "\n" " "'; }
 copy_now() { as_root 'test -e /data/.search-rollback && echo present || echo absent'; }
+# The failed v1.5.4 deploy must keep its rollback protection when conversion
+# moves out of server startup, including when preparation fails after a write.
+api_before_prepare=$(cid api)
+as_root 'touch /data/.fail-prepare'
+if deploy v8; then fail "v8 preparation failure exited 0"; else pass "v8 preparation failure exits non-zero"; fi
+expect "preparation failure does not replace the previous api" "$(cid api)" "$api_before_prepare"
+check_release v7
+expect "search files restored after preparation failure" "$(index_now)" "pre-index pre-wal pre-shm "
+expect "index copy removed after preparation failure" "$(copy_now)" absent
+as_root 'rm /data/.fail-prepare'
 if deploy v8; then fail "release.sh v8 exited 0"; else pass "release.sh v8 exits non-zero"; fi
 check_release v7
 expect "search index after the rollback" "$(index_now)" "pre-index pre-wal pre-shm "
@@ -774,6 +803,18 @@ expect "failure named in the log" "$(grep -c 'Could not remove .applied/images.p
 check_release v10
 if deploy v7; then pass "release.sh v7 exits 0 once nothing stops the removal"; else fail "release.sh v7 failed once nothing stopped the removal"; fi
 check_release v7
+
+echo "--- 20. a failed preparation with no config restore must not start the previous api on the converted index"
+as_root 'cd /data && echo before-prepare > pypx.db-search && chown 10001:10001 pypx.db-search && touch .fail-prepare'
+api_20=$(cid api)
+if FAIL_CP_DEST=docker-compose.yml deploy v8; then fail "v8 preparation and rollback failure exited 0"; else pass "v8 preparation and rollback failure exits non-zero"; fi
+expect "previous api stays stopped on the converted index" "$(docker inspect -f '{{.State.Status}}' "$api_20")" exited
+expect "complete copy of the previous index kept" "$(as_root 'test -f /data/.search-rollback/complete && cat /data/.search-rollback/pypx.db-search')" before-prepare
+as_root 'rm /data/.fail-prepare'
+if recover; then pass "recovery commands restore the previous release after preparation"; else fail "recovery after preparation failed"; fi
+check_release v7
+expect "previous index usable again" "$(as_root 'cat /data/pypx.db-search')" before-prepare
+expect "index copy removed after recovery" "$(copy_now)" absent
 
 echo
 echo "release log: $log"

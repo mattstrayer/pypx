@@ -19,10 +19,10 @@
 # config to roll back to when no release has passed yet.
 #
 # While the api image changes, the search index in the api_data volume is copied
-# before the new api starts and put back by a rollback: a release can convert the
-# index in place, and an older api on a converted index silently ignores every
-# package it ingests. The copy needs free space on the volume, which is checked
-# first; INDEX_FLOOR_MB sets the free space the volume must keep beyond it. A
+# before the new api prepares it and put back by a rollback: a release can
+# convert the index in place, and an older api on a converted index silently
+# ignores every package it ingests. The copy needs free space on the volume,
+# which is checked first; INDEX_FLOOR_MB sets how much space must remain. A
 # complete copy left by an earlier release is never replaced, because after a
 # failed rollback it is the only index the older api can use.
 #
@@ -38,7 +38,8 @@
 # starts until they are put back, because the next one would take the references
 # of the failed release for the previous release. When it cannot put the files
 # back it neither restores the index nor recreates a service under the files it
-# could not restore: it starts the containers it stopped, by id.
+# could not restore. It starts the containers it stopped by id only if database
+# preparation did not already write to the index.
 set -euo pipefail
 
 # The release that last passed every check is a directory in $applied that holds
@@ -258,6 +259,7 @@ index_copy=.search-rollback
 index_guarded=0
 [ "$new_api" = "$previous_api" ] || index_guarded=1
 index_saved=0
+preparation_started=0
 
 # volume_sh runs a script as root on the data volume from the api image, the way
 # own-api-data.sh does, with the capabilities the file work needs.
@@ -335,6 +337,17 @@ save_index() {
   echo "Saved the search index in /data/$index_copy of the api_data volume"
 }
 
+# Run as the API user with the service's volume and limits. Bound the one-off
+# container from inside: timing out the Compose client alone could leave a
+# SQLite writer running while rollback puts the saved index back. BusyBox
+# timeout needs a waiting parent shell to enforce its deadline; it fails as PID 1.
+prepare_databases() {
+  [ "$prepare_supported" = 1 ] || return 0
+  preparation_started=1
+  compose run --rm --no-deps -T --entrypoint /bin/sh api \
+    -c '/bin/busybox timeout -s KILL 600 /pypx-api prepare-databases; exit "$?"'
+}
+
 # restore_index replaces the index with the copy, after stopping the api that may
 # be running on the converted one. It runs from the previous api image, which
 # restore_images has already put in the override file.
@@ -372,9 +385,8 @@ fail_unchanged() { # message
 # because the release did not pass. A step that stopped the api leaves it down
 # until here. Every step is allowed to fail. The index is restored and services
 # are recreated only under the files and image references of the previous
-# release; when they cannot all be put back, the containers that were stopped are
-# started by id, which brings back the previous api when the release had not yet
-# replaced it.
+# release. When they cannot all be put back, the containers that were stopped
+# can only be started by id if preparation has not touched the index.
 rollback() {
   local whole=1 config_back=1 images_back=1
   echo "Deployment of ${release} failed; restoring the previous images" >&2
@@ -386,7 +398,9 @@ rollback() {
     restore_index && apply force_reload && probe_settled || whole=0
   else
     whole=0
-    [ -z "$running_containers" ] || docker start $running_containers >&2 || true
+    if [ "$preparation_started" = 0 ] && [ -n "$running_containers" ]; then
+      docker start $running_containers >&2 || true
+    fi
   fi
   if [ "$whole" = 1 ]; then
     discard_index
@@ -427,6 +441,14 @@ stage || fail_unchanged "Could not write the files of ${release}"
 { docker pull "$new_api" && docker pull "$new_web"; } >&2 ||
   fail_unchanged "Could not pull the images of ${release}"
 
+# Older images do not have the preparation command. In particular, a manual
+# rollback to a historical tag must not invoke its server as a one-off writer.
+prepare_supported=
+if [ "$index_guarded" = 1 ]; then
+  prepare_supported=$(docker image inspect --format '{{ index .Config.Labels "io.pypx.prepare-databases" }}' "$new_api") ||
+    fail_unchanged "Could not inspect the API image of ${release}"
+fi
+
 # From here every compose command runs the release's images, whatever the
 # compose file names.
 commit_images || fail_unchanged "Could not put the images of ${release} in place"
@@ -452,6 +474,7 @@ if [ -f own-api-data.sh ] && ! COMPOSE=$compose_command sh ./own-api-data.sh; th
 fi
 
 save_index || { echo "Could not save the search index" >&2; rollback; }
+prepare_databases || { echo "Could not prepare the API databases" >&2; rollback; }
 
 if apply && probe_settled; then
   record_config || { echo "Could not record ${release} as the release that passed" >&2; rollback; }
