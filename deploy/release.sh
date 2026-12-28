@@ -271,14 +271,18 @@ volume_sh() { # script, then compose run options such as -e NAME=value
 
 # A complete copy is the index of a release whose rollback did not finish, or
 # one that could not be removed: replacing it could destroy the only index the
-# older api can use, so the release stops before anything changes (exit 6). The
-# copy of the index and the converted index can both be on the volume while the
-# api rebuilds, and the api reports itself unready below the free-space floor, so
-# the room needed is twice the index plus the floor. An unfinished copy counts as
-# free.
+# older api can use, so the release stops before anything changes (exit 6). That
+# holds for every release, also one that keeps the api image: after a rollback
+# that could not finish, the api image in the override file is the older one, and
+# starting it would put it on the converted index. The copy of the index and the
+# converted index can both be on the volume while the api rebuilds, and the api
+# reports itself unready below the free-space floor, so a release that changes
+# the api image needs twice the index plus the floor. An unfinished copy counts
+# as free.
 room_script='
 cd /data
 [ ! -e "$COPY/complete" ] || exit 6
+[ "$GUARDED" = 1 ] || exit 0
 need=0
 for f in $FILES; do
   if [ -f "$f" ]; then need=$((need + ($(wc -c < "$f") + 1023) / 1024)); fi
@@ -318,8 +322,7 @@ discard_script='rm -rf "/data/$COPY"'
 # check_index_room fails the release before anything stops when the volume has
 # no room for the copy or still holds the copy of an earlier release.
 check_index_room() {
-  [ "$index_guarded" = 1 ] || return 0
-  volume_sh "$room_script" -e FLOOR_MB="$index_floor_mb"
+  volume_sh "$room_script" -e FLOOR_MB="$index_floor_mb" -e GUARDED="$index_guarded"
 }
 
 # save_index stops the api, so that its files are whole and no writer is left,
@@ -407,7 +410,7 @@ rollback() {
 # the cleanup after that release left behind, and the release is healthy.
 if [ -f "$images_file" ] && [ -f "$applied/images.previous" ] && ! cmp -s "$applied/images.previous" "$images_file"; then
   if last=$(applied_dir) && cmp -s "$last/$images_file" "$images_file"; then
-    rm -f "$applied/images.previous"
+    rm -f "$applied/images.previous" || fail_unchanged "Could not remove $applied/images.previous"
   else
     restore_config
     echo "An earlier release did not finish rolling back: $applied/images.previous holds the image references to put back and $images_file names others; nothing was changed" >&2
