@@ -28,9 +28,11 @@ applied=.applied # copy of the config that last passed every check
 # keep_config saves the compose file and Caddyfile now on the host as the config
 # to return to. Until a release has passed there is no other copy, and the new
 # Caddyfile would stay in front of the old web image, which sets no
-# Content-Security-Policy of its own. Once a release has passed, this does nothing.
+# Content-Security-Policy of its own. Once a release has passed, or on a host
+# that has no config yet, this does nothing.
 keep_config() {
   [ -f "$applied/Caddyfile" ] && return 0
+  [ -f docker-compose.yml ] && [ -f Caddyfile ] || return 0
   mkdir -p "$applied"
   cp docker-compose.yml Caddyfile "$applied/"
 }

@@ -238,6 +238,10 @@ echo "--- 0. a failing first release.sh deploy returns the release the old workf
 # ownership step has not touched: that step stops the api, so a release that
 # then fails must bring the old one back.
 expect "image references in .env" "$(env_ref PYPX_API_IMAGE)$(env_ref PYPX_WEB_IMAGE)" ""
+# A host that has no config yet has nothing to keep, and must not fail the deploy.
+mkdir "$work/bare" && cp release.sh "$work/bare/"
+(cd "$work/bare" && bash release.sh --keep-config >> "$log" 2>&1) && pass "--keep-config exits 0 on a host without config" || fail "--keep-config failed on a host without config"
+expect "nothing saved without config" "$(ls -A "$work/bare/.applied" 2>/dev/null | wc -l | tr -d ' ')" 0
 cp Caddyfile "$work/Caddyfile.new"
 python3 - <<'PY'
 p = "Caddyfile"
