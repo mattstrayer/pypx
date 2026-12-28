@@ -9,7 +9,7 @@ require (
 	github.com/pandatix/go-cvss v0.6.4
 	github.com/pypx/goopy v0.0.0
 	github.com/yuin/goldmark-highlighting/v3 v3.1.2
-	github.com/yuin/goldmark/v2 v2.2.0
+	github.com/yuin/goldmark/v2 v2.2.1
 	golang.org/x/sync v0.25.0
 	golang.org/x/time v0.16.0
 	modernc.org/sqlite v1.64.0
