@@ -43,7 +43,7 @@ graph TD
 
 | Endpoint | Handler | Cache TTL | Notes |
 |---|---|---|---|
-| `GET /api/health` | `handler.Health` | — | Always 200 OK |
+| `GET /api/health` | `handler.NewHealth` | — | Readiness: 200 when both databases take a write, the search index has packages and `/data` has 50 MiB free; otherwise 503 |
 | `GET /api/packages/{name}` | `PackageHandler.Get` | 1 hour | Core enriched metadata |
 | `GET /api/packages/{name}/versions` | `PackageHandler.GetVersions` | 1 hour | All releases with file lists; a release whose files are all yanked carries `yanked` and `yanked_reason` |
 | `GET /api/packages/{name}/dependencies` | `PackageHandler.GetDependencies` | 1 hour | Parsed PEP 508 requires_dist; each entry keeps its environment marker, and extras are grouped by their PEP 685 normalized name |

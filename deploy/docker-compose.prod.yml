@@ -1,6 +1,15 @@
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
 services:
   caddy:
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Only the Caddyfile's {$DOMAIN}. The whole .env would make Compose recreate
+    # Caddy whenever release.sh rewrites the image references in it, and would
+    # hand Caddy the API tokens.
     environment:
       - DOMAIN=${DOMAIN:-localhost}
     ports:
@@ -25,6 +34,7 @@ services:
       - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
+    logging: *logging
     deploy:
       resources:
         limits:
@@ -38,6 +48,10 @@ services:
     environment:
       - API_PORT=8080
       - SQLITE_PATH=/data/pypx.db
+      # The one-time VACUUM of an old cache file builds a copy of it in SQLite's
+      # temporary directory. On the data volume its size is checked first; in the
+      # container's /var/tmp or a memory-backed /tmp it would not be.
+      - SQLITE_TMPDIR=/data
       # Soft heap limit below the 512M container limit, so the GC works harder
       # before the kernel kills the process. SQLite allocates outside the Go heap
       # and this limit does not see it: about 50 MiB at rest and over 130 MiB while
@@ -55,12 +69,17 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *logging
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/api/health"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      # A release can convert data before the server listens. Failed checks do not
+      # count during the start period and three more mark the api unhealthy, so the
+      # api has about two and a half minutes to start listening (measured: 130 s
+      # passes, 170 s does not). release.sh's 180 s wait must stay above that.
+      start_period: 90s
     deploy:
       resources:
         limits:
@@ -96,6 +115,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *logging
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000"]
       interval: 30s

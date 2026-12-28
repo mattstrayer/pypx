@@ -1,0 +1,26 @@
+name: Release test
+
+on:
+  pull_request:
+    paths:
+      - deploy/release.sh
+      - deploy/test-release.sh
+      - deploy/docker-compose.prod.yml
+      - Caddyfile
+      - .github/workflows/release-test.yml
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Runs release.sh against the production compose file and Caddyfile with
+      # stand-in images from a local registry. FAST polls health every few seconds.
+      - name: Deploy and roll back against the production compose file
+        run: HARNESS_FAST=1 bash deploy/test-release.sh

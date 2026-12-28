@@ -1,0 +1,39 @@
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/check-uptime.sh
+      - scripts/check-uptime.test.sh
+      - .github/workflows/uptime.yml
+
+permissions:
+  contents: read
+
+jobs:
+  # GitHub emails a failed scheduled run to the user who last changed this
+  # file's cron line, if that user's Actions notification settings allow it.
+  check:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check public pages
+        run: bash scripts/check-uptime.sh
+
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the monitor against a local server
+        run: bash scripts/check-uptime.test.sh

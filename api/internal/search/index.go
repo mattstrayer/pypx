@@ -1035,3 +1035,30 @@ func (idx *Index) Count() (int, error) {
 func (idx *Index) Close() error {
 	return idx.db.Close()
 }
+
+// CheckReady verifies that the search database accepts a write and returns it
+// on read, and returns the number of indexed packages. It waits at most 2
+// seconds for a lock, so that a busy database answers the readiness probe as
+// unready instead of holding it for the DSN's 5.
+func (idx *Index) CheckReady(ctx context.Context) (int64, error) {
+	conn, err := idx.db.Conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = conn.Close() }()
+	restore, err := sqlitedsn.BorrowBusyTimeout(ctx, conn, 2*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	defer restore()
+	if _, err := conn.ExecContext(ctx, `INSERT INTO index_state (key, value) VALUES ('readiness', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`); err != nil {
+		return 0, err
+	}
+	var value string
+	if err := conn.QueryRowContext(ctx, `SELECT value FROM index_state WHERE key = 'readiness'`).Scan(&value); err != nil {
+		return 0, err
+	}
+	var count int64
+	err = conn.QueryRowContext(ctx, `SELECT count(*) FROM packages_meta`).Scan(&count)
+	return count, err
+}

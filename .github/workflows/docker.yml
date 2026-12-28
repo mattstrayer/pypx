@@ -120,10 +120,12 @@ jobs:
           # so these checks reach the API and Nuxt, not just Caddy.
           #
           # A package page is the first request that crosses every hop: Caddy,
-          # Nuxt's server-side render, the API and PyPI. The home page and
-          # /api/health work without PyPI. Stats, search and security are left
-          # out because they depend on pypistats.org, a search index that is
-          # still syncing, or rate-limited GitHub and OSV calls.
+          # Nuxt's server-side render, the API and PyPI. The home page works
+          # without PyPI, but /api/health answers 503 until the API's worker has
+          # stored the first packages of PyPI's index, which it fetches on start,
+          # so this loop also waits for that. Stats, search and security are left
+          # out because they depend on pypistats.org, a search index that may
+          # still be syncing, or rate-limited GitHub and OSV calls.
           for i in $(seq 1 30); do
             if curl -fsSk "$SMOKE_ORIGIN/api/health" >/dev/null \
                && curl -fsSk "$SMOKE_ORIGIN/" >/dev/null \

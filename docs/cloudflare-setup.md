@@ -229,7 +229,8 @@ curl -I https://pypx.app
 
 # API works through Cloudflare
 curl -s https://pypx.app/api/health
-# {"status":"ok"}
+# {"status":"ok","checks":{"cache":"ok","disk":"ok","index":"ok","search":"ok"},"index_packages":<count>,"disk_free_bytes":<bytes>}
+# A 503 with a different check value names what is failing
 
 # www redirects
 curl -I https://www.pypx.app

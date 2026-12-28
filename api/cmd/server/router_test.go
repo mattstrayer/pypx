@@ -12,6 +12,7 @@ import (
 	"github.com/pypx/api/internal/cache"
 	"github.com/pypx/api/internal/handler"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/search"
 )
 
 // fakePyPI serves recorded PyPI JSON for six (no dot in its name) and
@@ -132,5 +133,40 @@ func TestPackageRouteRejectsUnknownAndInvalidNames(t *testing.T) {
 		if rec := get(t, router, path, ""); rec.Code != want {
 			t.Errorf("GET %s = %d, want %d (%q)", path, rec.Code, want, rec.Body.String())
 		}
+	}
+}
+
+// Intent: the production health check and the deploy script
+// read /api/health through this router, so it must answer with the readiness
+// handler's verdict. A new volume has an empty search index and must not be
+// served as healthy.
+func TestHealthRouteReportsAnEmptyIndexAsUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	sqliteCache, err := cache.New(filepath.Join(dir, "pypx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqliteCache.Close() })
+	idx, err := search.NewIndex(filepath.Join(dir, "pypx.db-search"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+
+	passThrough := func(next http.Handler) http.Handler { return next }
+	router := newRouter(apiHandlers{
+		Health: handler.NewHealth(sqliteCache, idx, filepath.Join(dir, "pypx.db"), handler.MinFreeBytes),
+	}, passThrough)
+
+	rec := get(t, router, "/api/health", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /api/health on an empty index = %d, want 503; body %s", rec.Code, rec.Body)
+	}
+	var got handler.HealthResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if got.Checks["index"] != "empty" {
+		t.Errorf("index check = %q, want \"empty\"; body %s", got.Checks["index"], rec.Body)
 	}
 }

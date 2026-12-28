@@ -32,8 +32,19 @@ echo \
 apt-get update
 apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 
+# Cap container logs by default: a json-file log has no limit, and the API logs
+# one line per request. deploy/docker-compose.prod.yml sets the same limits per
+# service; this covers containers started outside compose. The limit applies to
+# containers created after the daemon restarts.
+install -d -m 0755 /etc/docker
+daemon_json='{"log-driver":"json-file","log-opts":{"max-size":"50m","max-file":"3"}}'
+if [ -e /etc/docker/daemon.json ] && [ "$(cat /etc/docker/daemon.json)" != "$daemon_json" ]; then
+  echo "/etc/docker/daemon.json exists with other settings; add the log-driver and log-opts from this script to it, then rerun" >&2
+  exit 1
+fi
+echo "$daemon_json" > /etc/docker/daemon.json
 systemctl enable docker
-systemctl start docker
+systemctl restart docker
 
 # --- Firewall ---
 # Only Cloudflare may reach 80/443, so the WAF, the rate-limit rule and the edge
@@ -71,5 +82,8 @@ echo "  1. Copy .env to /opt/pypx/.env"
 echo "  2. Copy docker-compose.prod.yml to /opt/pypx/docker-compose.yml"
 echo "  3. Copy Caddyfile to /opt/pypx/Caddyfile"
 echo "  4. Run: cd /opt/pypx && docker compose up -d"
+echo "     The API reports unhealthy until its first search index sync finishes"
+echo "     (seconds when PyPI answers), so run it again if it stops at the API health check."
+echo "     Later releases: the Deploy workflow runs release.sh, which also rolls back."
 echo "  5. Create the DigitalOcean cloud firewall (docs/cloudflare-setup.md, \"Close the origin\") and attach it to this droplet"
 echo "  6. Configure Cloudflare DNS (A record → $(curl -s ifconfig.me))"

@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -23,12 +24,28 @@ type Cacher interface {
 // Cache is a SQLite-backed key/value cache with TTL-based freshness.
 type Cache struct {
 	db *sql.DB
+	// path is the database file, or empty for an in-memory database.
+	path string
+}
+
+// fileDSN is sqlitedsn.File with incremental auto-vacuum added. The mode is
+// fixed when a file's first table is created and must be a connection pragma
+// in the DSN: a PRAGMA statement run after Open does not take, because the
+// DSN's journal_mode(WAL) has already written the new file's header (measured:
+// the mode stays 0). A file: URI is returned as it came, and its database is
+// converted once by Sweep.
+func fileDSN(path string) string {
+	dsn := sqlitedsn.File(path)
+	if dsn == path {
+		return path
+	}
+	return dsn + "&_pragma=auto_vacuum(INCREMENTAL)"
 }
 
 // New opens (or creates) a SQLite database at dsn and initialises the cache
 // table. Use ":memory:" for an ephemeral in-process cache.
 func New(dsn string) (*Cache, error) {
-	db, err := sql.Open("sqlite", sqlitedsn.File(dsn))
+	db, err := sql.Open("sqlite", fileDSN(dsn))
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +72,39 @@ func New(dsn string) (*Cache, error) {
 		return nil, err
 	}
 
-	return &Cache{db: db}, nil
+	// created_at serves Sweep's age cut-off. accessed_at is set only for key
+	// families whose retention counts from the last read (see retention).
+	if err = migrate(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	// readiness holds the one row that CheckReady writes.
+	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS readiness (id INTEGER PRIMARY KEY, ticks INTEGER NOT NULL)`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	c := &Cache{db: db}
+	if dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
+		c.path = dsn
+	}
+	return c, nil
+}
+
+// migrate adds what newer code needs to a cache database made by older code.
+func migrate(db *sql.DB) error {
+	var hasAccessed int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('cache') WHERE name = 'accessed_at'`).Scan(&hasAccessed); err != nil {
+		return err
+	}
+	if hasAccessed == 0 {
+		if _, err := db.Exec(`ALTER TABLE cache ADD COLUMN accessed_at INTEGER`); err != nil {
+			return err
+		}
+	}
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_cache_created_at ON cache(created_at)`)
+	return err
 }
 
 // Set stores value under key with the current timestamp. Any existing entry for the same key is replaced.
@@ -130,6 +179,9 @@ func (c *Cache) getWithTime(key string, ttl time.Duration) (data []byte, fresh b
 		log.Printf("cache: ignoring unreadable row %s: %v", key, err)
 		return nil, false, time.Time{}, nil
 	}
+	if readTracked(key) {
+		c.touch(key)
+	}
 	t := time.Unix(tsUnix, 0)
 	age := time.Since(t)
 	return value, age < ttl, t, nil
@@ -202,4 +254,25 @@ func (c *Cache) ListPackageNames() ([]string, error) {
 		names = append(names, name)
 	}
 	return names, rows.Err()
+}
+
+// CheckReady verifies that the cache database accepts a write and returns it
+// on read. It waits at most 2 seconds for a lock, so that a busy database
+// answers the readiness probe as unready instead of holding it for the DSN's 5.
+func (c *Cache) CheckReady(ctx context.Context) error {
+	conn, err := c.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	restore, err := sqlitedsn.BorrowBusyTimeout(ctx, conn, 2*time.Second)
+	if err != nil {
+		return err
+	}
+	defer restore()
+	if _, err := conn.ExecContext(ctx, `INSERT INTO readiness (id, ticks) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET ticks = ticks + 1`); err != nil {
+		return err
+	}
+	var ticks int64
+	return conn.QueryRowContext(ctx, `SELECT ticks FROM readiness WHERE id = 1`).Scan(&ticks)
 }

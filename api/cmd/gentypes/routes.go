@@ -73,11 +73,19 @@ var routes = []routeDef{
 	},
 	{
 		Path:    "/api/health",
-		Summary: "Liveness probe",
+		Summary: "Readiness probe",
+		Description: "Answers 200 when the cache and search databases accept a write and read, " +
+			"the search index holds packages and the data volume has free space. " +
+			"Otherwise answers 503 with the same body and the failing check named.",
 		Inline: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"status": map[string]any{"type": "string"}},
-			"required":   []any{"status"},
+			"type": "object",
+			"properties": map[string]any{
+				"status":          map[string]any{"type": "string", "enum": []any{"ok", "unavailable"}},
+				"checks":          map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+				"index_packages":  map[string]any{"type": "integer"},
+				"disk_free_bytes": map[string]any{"type": "integer"},
+			},
+			"required": []any{"status", "checks", "index_packages", "disk_free_bytes"},
 		},
 		Timeout: "30s",
 	},
