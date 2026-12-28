@@ -20,8 +20,8 @@ describe("contentSecurityPolicy", () => {
   });
 
   it("keeps the hosts of the analytics beacon and the ad client", () => {
-    // 'strict-dynamic' would make browsers ignore the host list, and Cloudflare
-    // injects its beacon without the page's nonce.
+    // 'strict-dynamic' would make browsers ignore the host list and 'self', and
+    // Cloudflare injects its email decoder without the page's nonce.
     expect(directive(policy, "script-src")).toEqual([
       "'self'",
       "'nonce-abc123=='",
@@ -29,6 +29,10 @@ describe("contentSecurityPolicy", () => {
       "https://media.ethicalads.io",
       "https://server.ethicalads.io",
     ]);
+  });
+
+  it("lets the ad client report view time as the reader leaves the page", () => {
+    expect(directive(policy, "connect-src")).toEqual(["'self'", "https://server.ethicalads.io"]);
   });
 
   it("still lets buildhop.io frame the site", () => {
