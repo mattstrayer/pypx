@@ -18,8 +18,7 @@ FROM alpine:3.25@sha256:5cae533270ab7301a6d13ec3c452b0c9e5b5072dd042cd66a03b3d87
 RUN apk upgrade --no-cache busybox
 RUN apk add --no-cache ca-certificates
 # A named volume mounted at /data copies this directory's owner when it is first
-# created. Volumes made before the API ran as non-root keep root ownership and
-# need deploy/own-api-data.sh once.
+# created.
 RUN addgroup -S -g 10001 app && adduser -S -D -H -u 10001 -G app app \
     && mkdir /data && chown 10001:10001 /data
 COPY --from=builder /pypx-api /pypx-api
