@@ -399,8 +399,7 @@ func busyTimeoutOf(t *testing.T, db *sql.DB) int64 {
 
 // The readiness check borrows 2 seconds and the sweep 30; the connection must
 // return to the pool with the DSN's 5000 ms, or every later query that uses it
-// waits for the borrowed time when the database is locked (review of the
-// readiness check and the sweep).
+// waits for the borrowed time when the database is locked.
 func TestReadinessCheckAndSweepLeaveThePoolWithTheDSNBusyTimeout(t *testing.T) {
 	c, _ := newFileCache(t)
 	c.db.SetMaxOpenConns(1)

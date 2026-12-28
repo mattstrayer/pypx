@@ -872,7 +872,7 @@ func TestConcurrentIndexWritesDoNotFailWithBusy(t *testing.T) {
 
 // The readiness check borrows 2 seconds on one pooled connection; it must go back
 // with the DSN's 5000 ms, or the next query on it waits for 2 seconds instead
-// when the database is locked (review of the readiness check).
+// when the database is locked.
 func TestCheckReadyLeavesThePoolWithTheDSNBusyTimeout(t *testing.T) {
 	idx, err := NewIndex(filepath.Join(t.TempDir(), "search.db"))
 	if err != nil {

@@ -43,8 +43,8 @@ func busyTimeout(t *testing.T, ctx context.Context, db *sql.DB) int64 {
 }
 
 // A connection that served a borrowed timeout must go back to the pool with the
-// 5000 ms the DSN gives every connection (review of the readiness check and the
-// sweep, which set 2000 and 30000 and left them on the pooled connection).
+// 5000 ms the DSN gives every connection, or the next query on it waits for the
+// borrowed time when the database is locked.
 func TestBorrowBusyTimeoutPutsTheDSNTimeoutBack(t *testing.T) {
 	ctx := context.Background()
 	db := openOneConnectionPool(t)
@@ -72,9 +72,8 @@ func TestBorrowBusyTimeoutPutsTheDSNTimeoutBack(t *testing.T) {
 	}
 }
 
-// brokenOnRestore is a connection whose one statement, the one that puts the
-// DSN's timeout back, fails once armed. A real connection that cannot run a
-// PRAGMA is not available to a test: the driver crashes on a closed one.
+// brokenOnRestore is a connection whose statement that puts the DSN's timeout
+// back fails once armed; every other statement runs on the real connection.
 type brokenOnRestore struct {
 	driver.Conn
 	armed *atomic.Bool
