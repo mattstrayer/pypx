@@ -339,12 +339,13 @@ save_index() {
 
 # Run as the API user with the service's volume and limits. Bound the one-off
 # container from inside: timing out the Compose client alone could leave a
-# SQLite writer running while rollback puts the saved index back.
+# SQLite writer running while rollback puts the saved index back. BusyBox
+# timeout needs a waiting parent shell to enforce its deadline; it fails as PID 1.
 prepare_databases() {
   [ "$prepare_supported" = 1 ] || return 0
   preparation_started=1
-  compose run --rm --no-deps -T --entrypoint /bin/busybox api \
-    timeout -s KILL 600 /pypx-api prepare-databases
+  compose run --rm --no-deps -T --entrypoint /bin/sh api \
+    -c '/bin/busybox timeout -s KILL 600 /pypx-api prepare-databases; exit "$?"'
 }
 
 # restore_index replaces the index with the copy, after stopping the api that may
