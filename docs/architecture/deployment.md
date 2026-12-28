@@ -138,29 +138,36 @@ curl https://pypx.app/api/health
 
 The Deploy workflow does not build images. It resolves the `sha-<short commit>` images that the Docker workflow built, scanned and pushed on `main` for the commit being deployed, and passes their digests to the Droplet as `PYPX_API_IMAGE` and `PYPX_WEB_IMAGE`, which `deploy/docker-compose.prod.yml` reads. A commit whose Docker run has not finished, or failed its scan, has no image, and the deploy stops before it touches production. After the images are pinned, the workflow tags them `v<version>`, and tags them `latest` once the release passes its checks.
 
-The workflow copies `docker-compose.yml`, the Caddyfile and `release.sh` to `/opt/pypx` and runs `release.sh v<version>` there with the two image references. `release.sh`:
+The workflow copies `release.sh` to `/opt/pypx` first and runs `release.sh --keep-config` there. That saves the compose file and Caddyfile now on the host as `.applied/` when no release has passed yet, and does nothing once one has. Only then does the workflow copy the release's `docker-compose.yml`, Caddyfile and `own-api-data.sh` in and run `release.sh v<version>` with the two image references. Without the first save, a first release that failed would roll back to the old images under the new Caddyfile, and an old web image behind it serves pages without a `Content-Security-Policy`, which only the new web server sets. `release.sh`:
 
-1. Pulls the new images. One that is missing stops here, restores the last good compose file and Caddyfile, and leaves production running as it was.
-2. Writes the references to `/opt/pypx/.env` as `PYPX_API_IMAGE` and `PYPX_WEB_IMAGE` and runs `docker compose up -d --wait`. Compose recreates only services whose image or configuration changed. Caddy takes only `DOMAIN` from `.env`, so a new release leaves it running; the one release that first ships this setting recreates it once. `release.sh` reloads Caddy in place when the Caddyfile changed.
-3. Requests `/`, `/api/health` and `/api/search?q=requests` through Caddy on the droplet (`curl --resolve pypx.app:443:127.0.0.1`).
-4. On success, saves the compose file and Caddyfile as `.applied/` and removes the api and web images of every release but the new and the previous one; a removal that fails only prints a warning.
-5. On any failure, restores the previous images (those in `.env`, or those the running containers were started from when `.env` has none), compose file and Caddyfile, waits for health, repeats the probe and exits non-zero. The workflow stops there, so `latest` and the GitHub release do not move. The log says `Rollback failed` when the previous release does not come back either.
+1. Pulls the new images, once. One that is missing stops here, restores the last good compose file and Caddyfile, and leaves production running as it was.
+2. While the api image changes, checks that the `api_data` volume has room to copy the search index: twice the index plus 50 MiB free (`INDEX_FLOOR_MB` changes the 50). Without room it stops here, as for a missing image, and says so.
+3. Runs `own-api-data.sh`, which stops the api once to give the volume to the api's user and does nothing on later releases. A failure rolls back, as in step 8.
+4. While the api image changes, stops the api and copies `pypx.db-search` with its `-wal` and `-shm` files to `.search-rollback/` in the volume, then compares the copies. A release can convert the index in place, and the api of the release before it then runs on the converted index: it rebuilds its search table but ignores every package it ingests afterwards, because the converted table needs a column that api does not write. A release that keeps the api image skips steps 2 and 4, because that api cannot change the index.
+5. Writes the references to `/opt/pypx/.env` as `PYPX_API_IMAGE` and `PYPX_WEB_IMAGE` and runs `docker compose up -d --wait`. Compose recreates only services whose image or configuration changed. Caddy takes only `DOMAIN` from `.env`, so a new release leaves it running; the one release that first ships this setting recreates it once. `release.sh` reloads Caddy in place when the Caddyfile changed.
+6. Requests `/`, `/api/health` and `/api/search?q=requests` through Caddy on the droplet (`curl --resolve pypx.app:443:127.0.0.1`).
+7. On success, removes `.search-rollback/`, saves the compose file and Caddyfile as `.applied/` and removes the api and web images of every release but the new and the previous one; a removal that fails only prints a warning.
+8. On any failure, restores the previous images (those in `.env`, or those the running containers were started from when `.env` has none), compose file, Caddyfile and search index, waits for health, repeats the probe and exits non-zero. The workflow stops there, so `latest` and the GitHub release do not move. The log says `Rollback failed` when the previous release does not come back either, and then names `.search-rollback/` if it holds an index to put back by hand.
+
+The copy in step 4 costs the time to copy and compare the index with the api stopped, on top of the restart the new image needs anyway.
 
 A release whose api converts data before it listens gets about two and a half minutes: the api health check ignores failures for its first 90 seconds, three more mark it unhealthy, and `release.sh` waits up to 180 seconds. With these settings a stand-in api that listened after 130 seconds deployed and one that listened after 170 seconds failed and was rolled back. A release that needs longer must raise `start_period` for the api in `deploy/docker-compose.prod.yml`, and `WAIT_TIMEOUT` with it. The cost is that an api that never listens is declared unhealthy about a minute later than it would be with a 10 second start period, so a failed deploy keeps the site down that much longer before the rollback starts.
 
-To roll back by hand, run `release.sh` in `/opt/pypx` with the images of an earlier release, whose `v<version>` tags stay in GHCR:
+To roll back by hand, first put the `docker-compose.yml` (from `deploy/docker-compose.prod.yml`) and the `Caddyfile` of that release in `/opt/pypx`, taken from its tag in the repository: `release.sh` keeps the files on the host, and the Caddyfile of a newer release can be wrong for an older web image. Then run `release.sh` there with the images of the earlier release, whose `v<version>` tags stay in GHCR:
 
 ```bash
 PYPX_API_IMAGE=ghcr.io/mattstrayer/pypx/api:v1.2.2 PYPX_WEB_IMAGE=ghcr.io/mattstrayer/pypx/web:v1.2.2 bash release.sh v1.2.2
 ```
 
-`deploy/test-release.sh` runs `release.sh` against the production compose file and the Caddyfile with stand-in images from a local registry, covering a good deploy, both failure modes, a missing image and a Caddyfile change. It needs Docker and takes about ten minutes.
+`release.sh` saves the search index as it is now, so a rollback by hand past a release that converted the index leaves the older api on the converted one. To give it a usable index, stop the api, delete `pypx.db-search`, `pypx.db-search-wal` and `pypx.db-search-shm` in the volume and start it again; its worker fills the index as on a fresh volume.
+
+`deploy/test-release.sh` runs `release.sh` against the production compose file and the Caddyfile with stand-in images from a local registry, covering a good deploy, both failure modes, a missing image, a Caddyfile change, a first release that fails after the ownership step, and a release that rewrites the search index and fails, passes or has no room. It needs Docker and takes about ten minutes.
 
 A fresh volume has an empty search index, so `/api/health` answers 503 until the API's worker has stored the first packages of PyPI's index, which takes seconds when PyPI answers. If PyPI is unreachable, the API stays unready, the first deploy fails its check; run it again once PyPI is back.
 
 The workflow (`.github/workflows/deploy.yml`) runs two jobs:
 
-- `deploy` tags the version and retags the CI-built images with it, then syncs the compose file, Caddyfile and `release.sh` to the droplet. It runs `own-api-data.sh`, then `release.sh`, which recreates the services whose image changed, checks the public site through Caddy and rolls back on failure. Only after it passes does the workflow move the registry's `latest` tags. The root SSH key exists on that runner only from the SSH setup step until the step right after the deploy, which removes it even when the deploy fails.
+- `deploy` tags the version and retags the CI-built images with it, then syncs `release.sh`, the compose file, Caddyfile and `own-api-data.sh` to the droplet as described above. `release.sh` recreates the services whose image changed, checks the public site through Caddy and rolls back on failure. Only after it passes does the workflow move the registry's `latest` tags. The root SSH key exists on that runner only from the SSH setup step until the step right after the deploy, which removes it even when the deploy fails.
 - `release` needs `deploy`, never sees the SSH key and holds `contents: write` only. It installs git-cliff from a pinned release asset whose sha256 is recorded in the workflow, renders the notes without the token, and then creates the GitHub release.
 
 Both this workflow and Invalidate Cache read the droplet's identity from GitHub settings:
@@ -177,7 +184,7 @@ The workflows write `DROPLET_HOST_KEY` to `known_hosts` and connect with `Strict
 
 `deploy/docker-compose.prod.yml` runs every container with a read-only root filesystem and a `/tmp` tmpfs, all capabilities dropped, `no-new-privileges` and a process limit. Caddy adds back `NET_BIND_SERVICE` to bind ports 80 and 443, and receives only `DOMAIN`, not the API tokens. The API image runs as uid 10001 and the web image as `node`.
 
-A new `api_data` volume takes its owner from `/data` in the API image. A volume created while the API ran as root needs `deploy/own-api-data.sh` once, which the Deploy workflow runs before it recreates the services. A marker file in the volume makes later runs do nothing, so the call and the script can be deleted after the first production deploy.
+A new `api_data` volume takes its owner from `/data` in the API image. A volume created while the API ran as root needs `deploy/own-api-data.sh` once. `release.sh` runs it after it has pulled the images and before it recreates the services, so a failure there rolls back to the API that was running. A marker file in the volume makes later runs do nothing, so the block in `release.sh`, the copy in the workflow and the script can be deleted after the first production deploy.
 
 `scripts/prod-compose-smoke.sh` checks all of this against real containers, starting from a root-owned volume, and runs in the `compose-smoke` CI job. Run it locally with Docker and it builds the two images itself. A local `docker compose up` volume created before the API image dropped root needs a one-time `docker compose run --rm --user 0 --entrypoint chown api -R 10001:10001 /data`, or `docker compose down -v` to discard it.
 
@@ -187,6 +194,7 @@ Only the Go API has persistent state — the `api_data` named volume contains:
 - `pypx.db` — the TTL cache (can be deleted to clear all cached API responses). A daily worker sweep deletes rows well past their family's TTL (`docs-err:` after a day, `diff:` rows not read in 30 days, `raw:`, `pkg:`, `stats:`, `security:`, `extras:` and `changelog:` after 30 days) and returns the space to the disk with incremental vacuum. The first sweep rewrites a file made before this existed once, which pauses cache writes briefly.
 - `pypx.db-search` — the FTS5 search index (refilled from PyPI by the background worker; a release that changes its schema converts or rebuilds it once at startup, about 15 seconds at 980K names, before the API listens)
 - `pypx.db-search-shm`, `pypx.db-search-wal` — SQLite WAL mode files
+- `.search-rollback/` — present only while a release that changes the api image is deploying: the copy of the search index that a rollback puts back (see Production deploys). It is removed when the release ends, unless the rollback failed.
 
 All other services are stateless. Redeploying Nuxt has zero data impact.
 
@@ -196,7 +204,7 @@ All other services are stateless. Redeploying Nuxt has zero data impact.
 
 | Service | Check command | Interval | Start period |
 |---|---|---|---|
-| api | `wget -q --spider http://localhost:8080/api/health` | 30s | 10s |
+| api | `wget -q --spider http://localhost:8080/api/health` | 30s | 90s |
 | web | `wget -q --spider http://localhost:3000` | 30s | 15s |
 
 `/api/health` is a readiness check: it answers 200 only when the cache and search databases accept a write and read, the search index holds packages and `/data` has 50 MiB free. Otherwise it answers 503 and the body names the failing check, so the Docker health check, `docker compose up --wait` and the monitor below all fail on a full disk or a broken database.

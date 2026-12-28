@@ -11,7 +11,30 @@
 # 0 only when the new release serves traffic through Caddy. Any other exit means
 # the release did not pass; the script has then put the previous images, compose
 # file and Caddyfile back, and says "Rollback failed" when that did not work.
+#
+# Before it copies a release's compose file and Caddyfile in, deploy.yml runs
+# `bash release.sh --keep-config`, which saves the ones now on the host as the
+# config to roll back to when no release has passed yet.
+#
+# While the api image changes, the search index in the api_data volume is copied
+# before the new api starts and put back by a rollback: a release can convert the
+# index in place, and an older api on a converted index silently ignores every
+# package it ingests. The copy needs free space on the volume, which is checked
+# first; INDEX_FLOOR_MB sets the free space the volume must keep beyond it.
 set -euo pipefail
+
+applied=.applied # copy of the config that last passed every check
+
+# keep_config saves the compose file and Caddyfile now on the host as the config
+# to return to. Until a release has passed there is no other copy, and the new
+# Caddyfile would stay in front of the old web image, which sets no
+# Content-Security-Policy of its own. Once a release has passed, this does nothing.
+keep_config() {
+  [ -f "$applied/Caddyfile" ] && return 0
+  mkdir -p "$applied"
+  cp docker-compose.yml Caddyfile "$applied/"
+}
+if [ "${1:-}" = --keep-config ]; then keep_config; exit 0; fi
 
 release=${1:?release name required}
 new_api=${PYPX_API_IMAGE:?PYPX_API_IMAGE required}
@@ -27,8 +50,8 @@ probe_host=${PROBE_HOST:-pypx.app}
 probe_port=${PROBE_PORT:-443}
 image_prefix=${IMAGE_PREFIX:-ghcr.io/mattstrayer/pypx}
 wait_timeout=${WAIT_TIMEOUT:-180}
+index_floor_mb=${INDEX_FLOOR_MB:-50} # the API reports itself unready below this much free space
 
-applied=.applied # copy of the config that last passed every check
 compose() { $compose_command "$@"; }
 
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
@@ -146,33 +169,157 @@ restore_config() {
   fi
 }
 
+# The search index is pypx.db-search with its -wal and -shm files, beside the
+# cache database. The copy lives in the volume, so no other disk is needed.
+index_files='pypx.db-search pypx.db-search-wal pypx.db-search-shm'
+index_copy=.search-rollback
+# Only a release that changes the api image can change the index.
+index_guarded=0
+[ "$new_api" = "$previous_api" ] || index_guarded=1
+index_saved=0
+
+# volume_sh runs a script as root on the data volume from the api image, the way
+# own-api-data.sh does, with the capabilities the file work needs.
+volume_sh() { # script, then compose run options such as -e NAME=value
+  local script=$1; shift
+  compose run --rm --no-deps -T --user 0 \
+    --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    -e FILES="$index_files" -e COPY="$index_copy" "$@" \
+    --entrypoint /bin/sh api -c "$script"
+}
+
+# The copy of the index and the converted index can both be on the volume while
+# the api rebuilds, and the api reports itself unready below the free-space
+# floor, so the room needed is twice the index plus the floor. The copy being
+# replaced counts as free.
+room_script='
+cd /data
+need=0
+for f in $FILES; do
+  if [ -f "$f" ]; then need=$((need + ($(wc -c < "$f") + 1023) / 1024)); fi
+done
+held=$(du -sk "$COPY" 2>/dev/null | cut -f1)
+free=$(df -Pk /data | tail -n 1 | tr -s " " | cut -d" " -f4)
+required=$((2 * need + FLOOR_MB * 1024))
+echo "search index $((need / 1024)) MiB, free $(((free + ${held:-0}) / 1024)) MiB, needed $((required / 1024)) MiB"
+[ $((free + ${held:-0})) -ge "$required" ] || exit 4
+'
+save_script='
+set -e
+cd /data
+rm -rf "$COPY"
+mkdir "$COPY"
+for f in $FILES; do
+  if [ -f "$f" ]; then
+    cp -p "$f" "$COPY/$f"
+    cmp "$f" "$COPY/$f"
+  fi
+done
+sync
+touch "$COPY/complete"
+'
+restore_script='
+set -e
+cd /data
+[ -f "$COPY/complete" ] || exit 5
+rm -f $FILES
+for f in $FILES; do
+  if [ -f "$COPY/$f" ]; then cp -p "$COPY/$f" "$f"; fi
+done
+sync
+'
+discard_script='rm -rf "/data/$COPY"'
+
+# check_index_room fails the release before anything changes when the volume has
+# no room for the copy.
+check_index_room() {
+  [ "$index_guarded" = 1 ] || return 0
+  volume_sh "$room_script" -e FLOOR_MB="$index_floor_mb"
+}
+
+# save_index stops the api, so that its files are whole and no writer is left,
+# and copies the index. A rollback puts the copy back.
+save_index() {
+  [ "$index_guarded" = 1 ] || return 0
+  compose stop api || return 1
+  volume_sh "$save_script" || return 1
+  index_saved=1
+  echo "Saved the search index in /data/$index_copy of the api_data volume"
+}
+
+# restore_index replaces the index with the copy, after stopping the api that may
+# be running on the converted one. It needs the previous api image, which
+# set_images has already put in the environment.
+restore_index() {
+  [ "$index_saved" = 1 ] || return 0
+  compose stop api || return 1
+  volume_sh "$restore_script" && echo "Put back the search index saved before this release" >&2
+}
+
+# discard_index removes the copy once the running release no longer needs it.
+discard_index() {
+  [ "$index_saved" = 1 ] || return 0
+  volume_sh "$discard_script" ||
+    echo "Could not remove /data/$index_copy from the api_data volume; remove it by hand" >&2
+}
+
+# rollback puts the previous release back and never returns: it exits non-zero,
+# because the release did not pass. A step that stopped the api leaves it down
+# until here.
+rollback() {
+  echo "Deployment of ${release} failed; restoring the previous images" >&2
+  compose ps >&2 || true
+  compose logs --tail=30 >&2 || true
+  set_images "$previous_api" "$previous_web"
+  restore_config
+  if restore_index && apply force_reload && probe_settled; then
+    discard_index
+    remove_failed
+    echo "Rolled back to api ${previous_api}, web ${previous_web}" >&2
+  else
+    echo "Rollback failed; manual intervention required" >&2
+    [ "$index_saved" != 1 ] || echo "The search index before this release is in /data/$index_copy of the api_data volume" >&2
+  fi
+  exit 1
+}
+
 # Pull before changing anything: a missing image leaves production running as
-# it was.
+# it was. This is the only pull, and it comes before any step that stops the
+# API, so a registry that fails halfway cannot leave production down.
 if ! PYPX_API_IMAGE=$new_api PYPX_WEB_IMAGE=$new_web compose pull api web; then
   restore_config
   echo "Could not pull the images of ${release}; nothing was changed" >&2
   exit 1
 fi
 
+if ! check_index_room; then
+  restore_config
+  echo "No room on the api_data volume to keep the search index for a rollback; nothing was changed" >&2
+  exit 1
+fi
+
+# One-time: the API image runs as uid 10001, so a volume the old root API wrote
+# must change owner before the new API starts. The step runs from the new image
+# and stops the old API, which is why the release to roll back to was read above,
+# and why a failure from here on rolls back. A marker in the volume makes it a
+# no-op on later releases. Delete this block and deploy/own-api-data.sh once
+# production has run it.
+if [ -f own-api-data.sh ] && ! COMPOSE=$compose_command sh ./own-api-data.sh; then
+  echo "Could not give api_data to the API's user" >&2
+  rollback
+fi
+
+save_index || { echo "Could not save the search index" >&2; rollback; }
+
 set_images "$new_api" "$new_web"
 if apply && probe_settled; then
   mkdir -p "$applied"
   cp docker-compose.yml Caddyfile "$applied/"
   # The release already serves traffic, so a failed cleanup must not fail it.
+  discard_index
   prune_images || echo "Could not remove old images; remove them by hand" >&2
   echo "Deployed ${release}: api ${new_api}, web ${new_web}"
   exit 0
 fi
 
-echo "Deployment of ${release} failed; restoring the previous images" >&2
-compose ps >&2 || true
-compose logs --tail=30 >&2 || true
-set_images "$previous_api" "$previous_web"
-restore_config
-if apply force_reload && probe_settled; then
-  remove_failed
-  echo "Rolled back to api ${previous_api}, web ${previous_web}" >&2
-else
-  echo "Rollback failed; manual intervention required" >&2
-fi
-exit 1
+rollback

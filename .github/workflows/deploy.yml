@@ -136,29 +136,25 @@ jobs:
           SSH="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes root@$HOST"
           SCP="scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes"
 
-          # Sync production configs and the release script. release.sh deploys the
-          # images, checks the public site through Caddy and rolls back on
-          # failure. A non-zero exit means the release did not pass; its log says
-          # whether the previous release is running again.
-          $SCP deploy/docker-compose.prod.yml root@$HOST:/opt/pypx/docker-compose.yml
+          # release.sh deploys the images, checks the public site through Caddy and
+          # rolls back on failure. A non-zero exit means the release did not pass;
+          # its log says whether the previous release is running again. It goes
+          # first so that it can save the compose file and Caddyfile now on the
+          # droplet before this release's copies replace them: until a release has
+          # passed, they are what a rollback puts back.
           $SCP deploy/release.sh root@$HOST:/opt/pypx/release.sh
+          $SSH 'cd /opt/pypx && bash release.sh --keep-config'
+          $SCP deploy/docker-compose.prod.yml root@$HOST:/opt/pypx/docker-compose.yml
           $SCP Caddyfile root@$HOST:/opt/pypx/Caddyfile
           $SCP deploy/own-api-data.sh root@$HOST:/opt/pypx/own-api-data.sh
 
-          $SSH "PYPX_API_IMAGE='${{ steps.images.outputs.api }}' PYPX_WEB_IMAGE='${{ steps.images.outputs.web }}' RELEASE='v${{ steps.version.outputs.version }}' bash -s" << 'DEPLOY'
-            set -euo pipefail
-            cd /opt/pypx
-
-            docker compose pull
-
-            # One-time: the API now runs as uid 10001, so the existing api_data
-            # volume must change owner before it starts. A marker in the volume
-            # makes this a no-op on later deploys. Delete this call and
-            # deploy/own-api-data.sh once production has run it.
-            sh ./own-api-data.sh
-
-            bash release.sh "$RELEASE"
-          DEPLOY
+          # release.sh pulls once, then runs own-api-data.sh while it can still
+          # roll back: the API now runs as uid 10001, so the api_data volume the
+          # old root API wrote must change owner before the new API starts. A
+          # marker in the volume makes that a no-op on later deploys. Delete the
+          # scp line above, the block in release.sh and deploy/own-api-data.sh
+          # once production has run it.
+          $SSH "cd /opt/pypx && PYPX_API_IMAGE='${{ steps.images.outputs.api }}' PYPX_WEB_IMAGE='${{ steps.images.outputs.web }}' bash release.sh 'v${{ steps.version.outputs.version }}'"
 
       # Nothing after the deploy needs the root key, so it does not stay on disk
       # for the steps that remain, even when the deploy failed.
