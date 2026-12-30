@@ -1,0 +1,12 @@
+{
+  "releases": {
+    "0.1.12": [
+      {"digests":{"sha256":"59b218da05de6eb58e0ab9d096af5e258359365cdf52cf3a1206a8ea87244301"},"filename":"types_requests-0.1.12-py2.py3-none-any.whl","packagetype":"bdist_wheel","python_version":"py2.py3","requires_python":null,"size":22556,"upload_time_iso_8601":"2021-06-17T15:02:17.781890Z","url":"https://files.pythonhosted.org/packages/1c/e7/ddcc0fda6fcb7fb20ccc4de805eb7066f58121c3e10497981044730eb17b/types_requests-0.1.12-py2.py3-none-any.whl","yanked":false,"yanked_reason":null},
+      {"digests":{"sha256":"08323ce2be816c4c107ef605e66369cb26dfda99d278dd502ee32bbf37f9a285"},"filename":"types-requests-0.1.12.tar.gz","packagetype":"sdist","python_version":"source","requires_python":null,"size":13491,"upload_time_iso_8601":"2021-06-17T15:02:18.739458Z","url":"https://files.pythonhosted.org/packages/fe/ef/88cac1296527f6a4ab18a5e859a122afb2026f187ccb7f00dc40e9fc4859/types-requests-0.1.12.tar.gz","yanked":false,"yanked_reason":null}
+    ],
+    "2.32.0.20250328": [
+      {"digests":{"sha256":"72ff80f84b15eb3aa7a8e2625fffb6a93f2ad5a0c20215fc1dcfa61117bcb2a2"},"filename":"types_requests-2.32.0.20250328-py3-none-any.whl","packagetype":"bdist_wheel","python_version":"py3","requires_python":">=3.9","size":20663,"upload_time_iso_8601":"2025-03-28T02:55:11.946193Z","url":"https://files.pythonhosted.org/packages/cc/15/3700282a9d4ea3b37044264d3e4d1b1f0095a4ebf860a99914fd544e3be3/types_requests-2.32.0.20250328-py3-none-any.whl","yanked":false,"yanked_reason":null},
+      {"digests":{"sha256":"c9e67228ea103bd811c96984fac36ed2ae8da87a36a633964a21f199d60baf32"},"filename":"types_requests-2.32.0.20250328.tar.gz","packagetype":"sdist","python_version":"source","requires_python":">=3.9","size":22995,"upload_time_iso_8601":"2025-03-28T02:55:13.271797Z","url":"https://files.pythonhosted.org/packages/00/7d/eb174f74e3f5634eaacb38031bbe467dfe2e545bc255e5c90096ec46bc46/types_requests-2.32.0.20250328.tar.gz","yanked":false,"yanked_reason":null}
+    ]
+  }
+}

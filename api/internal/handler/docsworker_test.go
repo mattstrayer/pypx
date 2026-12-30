@@ -47,9 +47,16 @@ func runTestWorker(args []string) int {
 		writeTestFrame(workerMaxStdout+1, "")
 		select {}
 	}
-	return runDocsWorker(args, os.Stdout, os.Stderr, func() *DocsHandler {
-		return &DocsHandler{extract: testWorkerExtract, stubs: testWorkerStubs}
-	})
+	h := &DocsHandler{extract: testWorkerExtract}
+	h.stubs = func(ctx context.Context, name, version string) (stubIndex, string) {
+		if name == "reports-release-source" {
+			// The stub package name carries back the release source the worker
+			// parsed, since a stub pick is what reads release history.
+			return stubIndex{}, string(h.releaseSource)
+		}
+		return testWorkerStubs(ctx, name, version)
+	}
+	return runDocsWorker(args, os.Stdout, os.Stderr, func() *DocsHandler { return h })
 }
 
 func writeTestFrame(announced int, body string) {
@@ -179,6 +186,21 @@ func TestDocsIsolation_ExtractionRunsInAnotherProcess(t *testing.T) {
 	}
 	if got := weighed.Load(); got != 1 {
 		t.Errorf("the cached request reached admission: weighed %d times, want 1", got)
+	}
+}
+
+// The worker gets no environment, so PYPX_RELEASES_SOURCE must reach it as an
+// argument: its stub pick reads release history the way the server's pages do.
+func TestDocsIsolation_WorkerUsesTheServersReleaseSource(t *testing.T) {
+	h, _, _ := isolatedHandler(t)
+	h.worker.releaseSource = ReleasesSimple
+
+	resp, _, err := h.fetchDocsAtVersion(t.Context(), "reports-release-source", "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StubPackage != "simple" {
+		t.Errorf("the worker read releases from %q, want the server's simple", resp.StubPackage)
 	}
 }
 

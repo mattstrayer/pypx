@@ -195,11 +195,13 @@ type PyPIResponse struct {
 	} `json:"ownership"`
 }
 
-// Client fetches package metadata from the PyPI JSON API.
+// Client fetches metadata and project indexes from PyPI.
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	breaker    *circuitbreaker.Breaker
+	// An index outage must not block the JSON fallback.
+	simpleBreaker *circuitbreaker.Breaker
 }
 
 // Option is a functional option for configuring a Client.
@@ -220,7 +222,8 @@ func NewClient(opts ...Option) *Client {
 			Timeout:   15 * time.Second,
 			Transport: wheel.Transport(),
 		},
-		breaker: circuitbreaker.New(5, 30*time.Second),
+		breaker:       circuitbreaker.New(5, 30*time.Second),
+		simpleBreaker: circuitbreaker.New(5, 30*time.Second),
 	}
 	for _, opt := range opts {
 		opt(c)

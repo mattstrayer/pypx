@@ -77,7 +77,7 @@ type buildResult struct {
 // On validation/fetch error it returns a non-nil errMsg with the appropriate
 // HTTP status code.
 func (h *DiffHandler) build(ctx context.Context, name, from, to string) buildResult {
-	pkgResp, err := h.pkg.FetchPackage(ctx, name)
+	pkgResp, fresh, err := h.pkg.fetchPackageWithReleases(ctx, name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			return buildResult{status: http.StatusNotFound, errMsg: "package not found"}
@@ -137,7 +137,7 @@ func (h *DiffHandler) build(ctx context.Context, name, from, to string) buildRes
 	// A section left unavailable because an upstream failed, timed out or the
 	// section panicked may answer on a later try. Only a package that has no
 	// changelog is final.
-	transient := in.ChangelogUnavailable == changelogFetchError ||
+	transient := !fresh || in.ChangelogUnavailable == changelogFetchError ||
 		in.DepChangesUnavailable != "" ||
 		in.APIChangesUnavailable != ""
 	return buildResult{in: in, transient: transient}

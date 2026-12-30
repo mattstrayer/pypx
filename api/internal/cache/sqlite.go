@@ -233,25 +233,30 @@ func (c *Cache) Close() error {
 	return c.db.Close()
 }
 
-// ListPackageNames returns the name portion of all cache keys matching
-// the "pkg:{name}" pattern, i.e. every package that has been fetched and
-// cached at least once.
+// ListPackageNames returns the name of every package with a package page row,
+// i.e. every package that has been fetched and cached at least once. A page key
+// is "pkg:{name}", or "pkg:{source}:{name}" for a release-source rollout mode
+// (pkg:simple:requests). A normalized name has no colon, so the name is what
+// follows the last one, and a package cached under several modes is listed once.
 func (c *Cache) ListPackageNames() ([]string, error) {
-	rows, err := c.db.Query(
-		`SELECT SUBSTR(key, 5) FROM cache WHERE key LIKE 'pkg:%'`,
-	)
+	rows, err := c.db.Query(`SELECT key FROM cache WHERE key LIKE 'pkg:%'`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
 	var names []string
+	seen := make(map[string]bool)
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var key string
+		if err := rows.Scan(&key); err != nil {
 			return nil, err
 		}
-		names = append(names, name)
+		name := key[strings.LastIndexByte(key, ':')+1:]
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
 	}
 	return names, rows.Err()
 }

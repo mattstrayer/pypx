@@ -35,6 +35,7 @@ services:
       # Keeps the one-time VACUUM's temporary copy on the data volume, where its
       # free space is checked (see deploy/docker-compose.prod.yml).
       - SQLITE_TMPDIR=/data
+      - PYPX_RELEASES_SOURCE=${PYPX_RELEASES_SOURCE:-json}
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
       - GITLAB_TOKEN=${GITLAB_TOKEN:-}
     volumes:

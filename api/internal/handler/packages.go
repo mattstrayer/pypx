@@ -71,10 +71,11 @@ type PackageResponse struct {
 
 // PackageHandler serves package metadata requests.
 type PackageHandler struct {
-	pypiClient *pypi.Client
-	cache      cache.Cacher
-	index      *search.Index
-	sf         singleflight.Group
+	pypiClient    *pypi.Client
+	cache         cache.Cacher
+	index         *search.Index
+	releaseSource ReleaseSource
+	sf            singleflight.Group
 	// workTimeout bounds one shared fetch. Tests shorten it.
 	workTimeout time.Duration
 }
@@ -87,6 +88,11 @@ type PackageOption func(*PackageHandler)
 // findable by description even before the worker's backfill reaches it.
 func WithSearchIndex(idx *search.Index) PackageOption {
 	return func(h *PackageHandler) { h.index = idx }
+}
+
+// WithReleaseSource selects the rollout mode for package release data.
+func WithReleaseSource(source ReleaseSource) PackageOption {
+	return func(h *PackageHandler) { h.releaseSource = source }
 }
 
 // NewPackageHandler creates a new PackageHandler.
@@ -152,6 +158,23 @@ func (h *PackageHandler) loadPackage(ctx context.Context, name string, opts ...c
 // FetchPackage is an exported wrapper around fetchPackage for use by other handlers.
 func (h *PackageHandler) FetchPackage(ctx context.Context, name string) (*pypi.PyPIResponse, error) {
 	return h.fetchPackage(ctx, name)
+}
+
+func (h *PackageHandler) fetchPackageWithReleases(ctx context.Context, name string, opts ...cache.LoadOption) (*pypi.PyPIResponse, bool, error) {
+	resp, err := h.loadPackage(ctx, name, opts...)
+	if err != nil {
+		return nil, false, err
+	}
+	resp, fresh := h.withReleases(ctx, name, resp, opts...)
+	return resp, fresh, nil
+}
+
+func (h *PackageHandler) withReleases(ctx context.Context, name string, metadata *pypi.PyPIResponse, opts ...cache.LoadOption) (*pypi.PyPIResponse, bool) {
+	r := releaseReader{client: h.pypiClient, cache: h.cache, source: h.releaseSource}
+	resp := *metadata
+	var fresh bool
+	resp.Releases, fresh = r.read(ctx, name, metadata.Releases, opts...)
+	return &resp, fresh
 }
 
 // fetchPackageForce fetches from PyPI and updates the raw cache, bypassing any
@@ -223,7 +246,10 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 	if !ok {
 		return
 	}
-	cacheKey := "pkg:" + pypi.NormalizeName(name)
+	cacheKey := "pkg:" + name
+	if h.releaseSource == ReleasesSimple || h.releaseSource == ReleasesCompare {
+		cacheKey = "pkg:" + string(h.releaseSource) + ":" + name
+	}
 
 	// Check cache.
 	if data, fresh, err := h.cache.Get(cacheKey, packageTTL); err == nil && data != nil {
@@ -243,6 +269,10 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 				resp, err := h.fetchPackageForce(context.Background(), name)
 				if err != nil {
 					return nil, err
+				}
+				resp, fresh := h.withReleases(context.Background(), name, resp, cache.RefetchStale())
+				if !fresh {
+					return nil, errors.New("packages: simple release index is not fresh")
 				}
 				return json.Marshal(buildPackageResponse(resp))
 			})
@@ -270,7 +300,7 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 		// The page being built is stamped fresh for packageTTL, so it must come
 		// from a raw response that is fresh too, not a stale one served while a
 		// refresh runs.
-		resp, err := h.loadPackage(workCtx, name, cache.RefetchStale())
+		resp, fresh, err := h.fetchPackageWithReleases(workCtx, name, cache.RefetchStale())
 		if err != nil {
 			return nil, err
 		}
@@ -279,8 +309,10 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 		if err != nil {
 			return nil, err
 		}
-		h.cache.Set(cacheKey, b, packageTTL) //nolint:errcheck
-		return b, nil
+		if fresh {
+			h.cache.Set(cacheKey, b, packageTTL) //nolint:errcheck
+		}
+		return cache.Value{Data: b, Partial: !fresh}, nil
 	})
 	var res singleflight.Result
 	select {
@@ -298,19 +330,20 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 		return
 	}
 
-	encoded, ok := res.Val.([]byte)
-	if !ok || encoded == nil {
+	value, ok := res.Val.(cache.Value)
+	if !ok || value.Data == nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Cache-Control", packageCacheControl(true))
+	w.Header().Set("Cache-Control", packageCacheControl(!value.Partial))
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(encoded) //nolint:errcheck
+	w.Write(value.Data) //nolint:errcheck
 }
 
-// packageCacheControl lets a client keep a fresh package page for the full TTL
-// and a stale one, served while its refresh runs, for a minute.
+// packageCacheControl lets a client keep a fresh package page for the full TTL,
+// and for a minute a stale one served while its refresh runs or one built from a
+// stale Simple index or the JSON fallback in Simple mode.
 func packageCacheControl(fresh bool) string {
 	if fresh {
 		return "public, max-age=3600"
@@ -355,7 +388,7 @@ func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.fetchPackage(r.Context(), name)
+	resp, fresh, err := h.fetchPackageWithReleases(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -409,7 +442,7 @@ func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", packageCacheControl(fresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
@@ -632,7 +665,7 @@ func (h *PackageHandler) getText(w http.ResponseWriter, r *http.Request, raw str
 		return
 	}
 
-	resp, err := h.fetchPackage(r.Context(), name)
+	resp, fresh, err := h.fetchPackageWithReleases(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -644,7 +677,7 @@ func (h *PackageHandler) getText(w http.ResponseWriter, r *http.Request, raw str
 
 	pkg := buildPackageMetadata(resp)
 	input := packageInputFrom(pkg)
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", packageCacheControl(fresh))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(textfmt.FormatPackage(&input))) //nolint:errcheck
 }

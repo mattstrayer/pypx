@@ -111,6 +111,11 @@ func main() {
 		return
 	}
 
+	releaseSource, err := handler.ParseReleaseSource(os.Getenv("PYPX_RELEASES_SOURCE"))
+	if err != nil {
+		log.Fatalf("PYPX_RELEASES_SOURCE: %v", err)
+	}
+
 	port := os.Getenv("API_PORT")
 	if port == "" {
 		port = "8080"
@@ -149,7 +154,7 @@ func main() {
 	}()
 
 	pypiClient := pypi.NewClient()
-	pkgHandler := handler.NewPackageHandler(pypiClient, c, handler.WithSearchIndex(searchIdx))
+	pkgHandler := handler.NewPackageHandler(pypiClient, c, handler.WithSearchIndex(searchIdx), handler.WithReleaseSource(releaseSource))
 
 	ghToken := os.Getenv("GITHUB_TOKEN")
 	var ghOpts []github.Option
@@ -181,7 +186,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("find the server binary to start docs workers from: %v", err)
 	}
-	docsHandler := handler.NewDocsHandler(pypiClient, c, handler.WithExtractionWorker(exe))
+	docsHandler := handler.NewDocsHandler(pypiClient, c, handler.WithExtractionWorker(exe, releaseSource))
 
 	searchHandler := handler.NewSearchHandler(searchIdx)
 	popularHandler := handler.NewPopularHandler(searchIdx, c)

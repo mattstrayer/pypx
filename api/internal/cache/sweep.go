@@ -35,6 +35,7 @@ var retention = []retentionRule{
 	{prefix: "diff:", maxAge: 30 * day, byRead: true},
 	{prefix: "diffjson:", maxAge: 30 * day, byRead: true},
 	{prefix: "raw:", maxAge: 30 * day},
+	{prefix: "simple:", maxAge: 30 * day},
 	{prefix: "pkg:", maxAge: 30 * day},
 	{prefix: "stats:", maxAge: 30 * day},
 	{prefix: "security:", maxAge: 30 * day},

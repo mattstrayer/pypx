@@ -12,12 +12,12 @@ import (
 // SummaryHandler serves a composed agent briefing combining package metadata
 // and (best-effort) security data.
 type SummaryHandler struct {
-	pkg packageFetcher
+	pkg *PackageHandler
 	osv *osv.Client
 }
 
 // NewSummaryHandler creates a new SummaryHandler.
-func NewSummaryHandler(pkg packageFetcher, osvClient *osv.Client) *SummaryHandler {
+func NewSummaryHandler(pkg *PackageHandler, osvClient *osv.Client) *SummaryHandler {
 	return &SummaryHandler{pkg: pkg, osv: osvClient}
 }
 
@@ -28,7 +28,7 @@ func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.pkg.FetchPackage(r.Context(), name)
+	resp, fresh, err := h.pkg.fetchPackageWithReleases(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -52,7 +52,7 @@ func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
 		Security: secInput,
 	})
 
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", packageCacheControl(fresh))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }
