@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -128,7 +129,11 @@ func main() {
 		log.Printf("purged %d stale docs cache rows", n)
 	}()
 	c := cache.NewMemoryCache(sqliteCache, 1000, cache.WithMaxBytes(128<<20))
-	defer func() { _ = c.Close() }()
+	defer func() {
+		if err := c.Close(); err != nil {
+			log.Printf("close cache: %v", err)
+		}
+	}()
 
 	stopHangup := clearMemoryOnSIGHUP(c)
 	defer stopHangup()
@@ -137,7 +142,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to create search index: %v", err)
 	}
-	defer func() { _ = searchIdx.Close() }()
+	defer func() {
+		if err := searchIdx.Close(); err != nil {
+			log.Printf("close search index: %v", err)
+		}
+	}()
 
 	pypiClient := pypi.NewClient()
 	pkgHandler := handler.NewPackageHandler(pypiClient, c, handler.WithSearchIndex(searchIdx))
@@ -229,19 +238,44 @@ func main() {
 	<-quit
 	log.Println("shutting down server...")
 
-	// Stop background worker and wait for in-flight DB writes to complete.
-	workerCancel()
-	bgWorker.Wait()
-
-	// Stop rate limiter cleanup goroutine.
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	err = shutdown(ctx, srv, workerCancel, bgWorker)
+	cancel()
 	limiter.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	if err := srv.Shutdown(ctx); err != nil {
-		log.Fatalf("forced shutdown: %v", err)
+	if err != nil {
+		// Returning still runs the deferred closes: a log.Fatalf here would skip
+		// them and leave the databases unclosed.
+		log.Printf("shutdown incomplete: %v", err)
 	}
-
 	log.Println("server stopped")
+}
+
+// shutdownTimeout bounds shutdown. Docker sends SIGKILL 10 seconds after
+// SIGTERM by default, and the databases close after shutdown returns, so the
+// budget leaves them two seconds.
+const shutdownTimeout = 8 * time.Second
+
+// shutdown stops the HTTP server and the background worker together and waits
+// for both until ctx ends. stopWorker cancels the worker's context. When ctx
+// ends first, it closes the server's remaining connections and returns what
+// did not stop.
+func shutdown(ctx context.Context, srv *http.Server, stopWorker context.CancelFunc, w *worker.Worker) error {
+	stopWorker()
+	workerDone := make(chan struct{})
+	go func() {
+		w.Wait()
+		close(workerDone)
+	}()
+
+	var errs []error
+	if err := srv.Shutdown(ctx); err != nil {
+		_ = srv.Close()
+		errs = append(errs, fmt.Errorf("http server: %w", err))
+	}
+	select {
+	case <-workerDone:
+	case <-ctx.Done():
+		errs = append(errs, fmt.Errorf("background worker still running: %w", ctx.Err()))
+	}
+	return errors.Join(errs...)
 }

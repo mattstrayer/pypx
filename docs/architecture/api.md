@@ -111,7 +111,7 @@ The API allows cross-origin requests from `http://localhost:3000` (dev) and `htt
 
 ## Graceful Shutdown
 
-On `SIGINT` or `SIGTERM`, the server stops accepting new connections and waits up to 10 seconds for in-flight requests to complete before exiting.
+On `SIGINT` or `SIGTERM`, the server stops accepting new connections and stops the background worker, which ends its sync before the next batch it would write. It waits up to 8 seconds for in-flight requests and the worker, closes any connections still open, then closes the databases and exits. Docker sends `SIGKILL` 10 seconds after `SIGTERM` by default, so the 8 seconds leave the databases time to close.
 
 ## Response Shape (Package Endpoint)
 

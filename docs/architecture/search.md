@@ -87,6 +87,8 @@ Matching covers the name, summary and keywords, so a description search finds pa
 
 The worker runs a round of three sync steps on startup and every **6 hours** thereafter, one step after another in a single goroutine, so rounds never overlap. A step that fails runs again after 30 seconds, then 60, and so on, up to 5 attempts; a step that keeps failing is given up on so the later steps still run, and the next round tries again.
 
+On shutdown the round ends before the next batch is written. Cancelling the request alone would not stop it: over HTTP/2 a cancelled response still yields the up to 4 MB of gzip the transport had buffered, several hundred thousand names, so the index and downloads steps check for shutdown before every batch. The summary step stops sending requests and writes the summaries it already fetched, at most one batch of 100. An index sync stopped this way skips the removal of departed packages, which needs a complete listing.
+
 ```mermaid
 sequenceDiagram
     participant W as Worker

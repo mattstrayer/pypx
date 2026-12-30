@@ -45,6 +45,8 @@ type Config struct {
 	// path while the index and cache warm.
 	SweepEvery      time.Duration
 	SweepFirstAfter time.Duration
+	// HTTPClient fetches the simple index and the top-packages dataset.
+	HTTPClient *http.Client
 }
 
 // CacheSweeper removes cache rows past their retention. *cache.Cache implements it.
@@ -65,7 +67,8 @@ type Worker struct {
 // New creates a new Worker. Zero-value Config fields are filled with defaults:
 // SimpleAPIURL defaults to "https://pypi.org/simple/", IndexSyncEvery to 6h,
 // SummaryTop to 15,000, SummaryRate to 5 requests a second, SummaryRefresh to
-// 7 days, RetryBackoff to 30s and RetryAttempts to 5.
+// 7 days, RetryBackoff to 30s, RetryAttempts to 5 and HTTPClient to a client
+// with a 5 minute timeout.
 func New(pypiClient *pypi.Client, c cache.Cacher, idx *search.Index, cfg Config) *Worker {
 	if cfg.SimpleAPIURL == "" {
 		cfg.SimpleAPIURL = "https://pypi.org/simple/"
@@ -99,11 +102,14 @@ func New(pypiClient *pypi.Client, c cache.Cacher, idx *search.Index, cfg Config)
 	if cfg.SweepFirstAfter == 0 {
 		cfg.SweepFirstAfter = 10 * time.Minute
 	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Minute}
+	}
 	return &Worker{
 		pypi:       pypiClient,
 		cache:      c,
 		index:      idx,
-		httpClient: &http.Client{Timeout: 5 * time.Minute},
+		httpClient: cfg.HTTPClient,
 		config:     cfg,
 	}
 }
@@ -136,9 +142,17 @@ func (w *Worker) SyncIndex(ctx context.Context) error {
 	count := 0
 	var listing search.NameSet
 
-	flush := func() {
+	// flush checks ctx before every batch. Cancelling the request is not enough
+	// to stop the sync: over HTTP/2 a cancelled body still yields what the
+	// transport had buffered, up to 4 MB of gzip from pypi.org, which is about
+	// 385,000 names, and writing those kept the process alive for seconds after
+	// SIGTERM.
+	flush := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(batch) == 0 {
-			return
+			return nil
 		}
 		if err := w.index.UpsertBatch(batch); err != nil {
 			log.Printf("worker: batch upsert failed at %d: %v", count, err)
@@ -146,19 +160,29 @@ func (w *Worker) SyncIndex(ctx context.Context) error {
 			count += len(batch)
 		}
 		batch = batch[:0]
+		return nil
+	}
+	stopped := func(err error) error {
+		return fmt.Errorf("worker: index sync stopped after %d packages: %w", count, err)
 	}
 
 	// Stream the response so only one batch of names is in memory at a time.
-	if err := decodeProjects(resp.Body, func(name string) {
+	if err := decodeProjects(resp.Body, func(name string) error {
 		listing.Add(name)
 		batch = append(batch, search.PackageEntry{Name: name})
 		if len(batch) >= batchSize {
-			flush()
+			return flush()
 		}
+		return nil
 	}); err != nil {
+		if ctx.Err() != nil {
+			return stopped(ctx.Err())
+		}
 		return fmt.Errorf("worker: decode simple index: %w", err)
 	}
-	flush()
+	if err := flush(); err != nil {
+		return stopped(err)
+	}
 
 	log.Printf("worker: index sync complete, upserted %d packages", count)
 
@@ -166,6 +190,8 @@ func (w *Worker) SyncIndex(ctx context.Context) error {
 	// listing reaches this point; PruneAbsent still refuses one that is far
 	// smaller than the index.
 	switch pruned, err := w.index.PruneAbsent(ctx, &listing); {
+	case err != nil && ctx.Err() != nil:
+		return fmt.Errorf("worker: index sync stopped while pruning, after removing %d packages: %w", pruned, ctx.Err())
 	case errors.Is(err, search.ErrListingTooSmall), errors.Is(err, search.ErrPruneTooLarge):
 		log.Printf("worker: skipped pruning departed packages: %v", err)
 	case err != nil:
@@ -178,7 +204,8 @@ func (w *Worker) SyncIndex(ctx context.Context) error {
 
 // decodeProjects streams a PyPI simple index document and calls fn with the
 // name of each entry in its "projects" array. Other top-level keys are skipped.
-func decodeProjects(r io.Reader, fn func(name string)) error {
+// An error from fn stops the decode and is returned.
+func decodeProjects(r io.Reader, fn func(name string) error) error {
 	dec := json.NewDecoder(r)
 	if tok, err := dec.Token(); err != nil {
 		return err
@@ -214,7 +241,9 @@ func decodeProjects(r io.Reader, fn func(name string)) error {
 			if err := dec.Decode(&p); err != nil {
 				return err
 			}
-			fn(p.Name)
+			if err := fn(p.Name); err != nil {
+				return err
+			}
 		}
 		if _, err := dec.Token(); err != nil { // closing ]
 			return err
@@ -261,13 +290,19 @@ func (w *Worker) SyncDownloads(ctx context.Context) error {
 	batch := make([]search.PackageEntry, 0, batchSize)
 	matched := 0
 
-	apply := func() {
+	// apply checks ctx, not dlCtx: the download is over, and only shutdown
+	// should stop the writes.
+	apply := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("worker: downloads sync stopped after %d packages: %w", matched, err)
+		}
 		n, err := w.index.UpdateDownloadsBatch(batch)
 		if err != nil {
 			log.Printf("worker: downloads batch update failed after %d: %v", matched, err)
 		}
 		matched += n
 		batch = batch[:0]
+		return nil
 	}
 	for _, row := range data.Rows {
 		batch = append(batch, search.PackageEntry{
@@ -275,10 +310,14 @@ func (w *Worker) SyncDownloads(ctx context.Context) error {
 			Downloads: row.DownloadCount,
 		})
 		if len(batch) >= batchSize {
-			apply()
+			if err := apply(); err != nil {
+				return err
+			}
 		}
 	}
-	apply()
+	if err := apply(); err != nil {
+		return err
+	}
 
 	log.Printf("worker: downloads sync complete, matched %d of %d packages", matched, len(data.Rows))
 	return nil
@@ -528,6 +567,7 @@ func (w *Worker) runStep(ctx context.Context, round, name string, run func(conte
 			return true
 		}
 		if ctx.Err() != nil {
+			log.Printf("worker: %s %s ended by shutdown: %v", round, name, err)
 			return false
 		}
 		if attempt >= w.config.RetryAttempts {
