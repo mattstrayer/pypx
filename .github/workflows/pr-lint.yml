@@ -7,9 +7,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: pr-lint-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group. A pull request's description is often edited seconds
+# after a push, and a group with cancel-in-progress would cancel the push's run
+# on the same head commit. GitHub keeps reading that commit as failing even
+# after the newer run passes (scripts/check-pr-lint-edits.sh). Each run reads
+# the current title from the API, so runs that overlap agree.
 
 jobs:
   conventional-title:
