@@ -10,7 +10,7 @@ This directory documents how pypx works under the hood. Each file covers one sub
 | [api.md](api.md) | Go API — routing, handlers, enrichment orchestration, response shapes |
 | [caching.md](caching.md) | Two-tier cache design, TTL strategy, stale-while-revalidate pattern |
 | [data-sources.md](data-sources.md) | All external APIs and services pypx calls, what each provides, rate limits |
-| [pypi-simple-api-migration.md](pypi-simple-api-migration.md) | What reads PyPI's deprecated `releases` key and the order to move it to the Simple API |
+| [pypi-simple-api-migration.md](pypi-simple-api-migration.md) | How to compare and switch PyPI release history to the Simple API |
 | [search.md](search.md) | FTS5 search index, background sync worker, query sanitization |
 | [changelog.md](changelog.md) | Parallel source registry, priority selection, markdown rendering |
 | [frontend.md](frontend.md) | Nuxt SSR strategy, composables, SSR vs. client-side data split |

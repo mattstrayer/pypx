@@ -9,7 +9,7 @@ graph LR
     API["Go API"]
 
     API -->|"package metadata"| PyPI["pypi.org\n/pypi/{name}/json"]
-    API -->|"all package names"| PyPISimple["pypi.org/simple\n(JSON format)"]
+    API -->|"package names, project status, releases"| PyPISimple["pypi.org/simple\n(JSON format)"]
     API -->|"download stats"| Stats["pypistats.org\n/api/packages/{name}/..."]
     API -->|"releases, tags, files, repo info"| GH["api.github.com"]
     API -->|"releases, tags, files"| GL["gitlab.com/api/v4"]
@@ -25,7 +25,7 @@ graph LR
 **Used by:** Package handler, changelog handler, extras handler, docs handler, background worker (`SyncTopSummaries` reads the summary and keywords of the top 15,000 packages at 5 requests per second)  
 **Provides:**
 - `info` — name, version, summary, description, license, classifiers, requires_python, requires_dist, homepage, project URLs
-- `releases` — all published versions with file lists (filename, size, upload_time, digests, yanked, yanked_reason)
+- `releases` — legacy file lists, still used by default and as a fallback during the Simple API rollout
 - `urls` — latest version's distribution files
 
 **Rate limit:** None documented. pypx caches responses for 1 hour to be a good citizen.  
@@ -42,7 +42,7 @@ graph LR
 **Timeout:** 120 seconds (large payload)  
 **Auth:** None
 
-The per-project index, `https://pypi.org/simple/{name}/` with `Accept: application/vnd.pypi.simple.v1+json`, is read by the extras handler for the PEP 792 `project-status` (`active`, `archived`, `deprecated`, `quarantined`). The JSON API carries no status, and answers 404 for a quarantined project. The plan for moving the version lists onto this index is in [pypi-simple-api-migration.md](pypi-simple-api-migration.md).
+The per-project index, `https://pypi.org/simple/{name}/` with `Accept: application/vnd.pypi.simple.v1+json`, is cached once and read by the extras handler for the PEP 792 `project-status` (`active`, `archived`, `deprecated`, `quarantined`) and by the release file links endpoint for PEP 658 metadata and PEP 740 provenance links. The JSON API carries no status, and answers 404 for a quarantined project. The `compare` and `simple` modes also read PEP 700 version lists, files, sizes, upload times and yanks from the per-project index. See [pypi-simple-api-migration.md](pypi-simple-api-migration.md).
 
 ---
 
