@@ -170,6 +170,47 @@ func TestRateLimiter_PortsOfOneIPv6PeerShareBucket(t *testing.T) {
 	}
 }
 
+func TestRateLimiter_IPv6PrefixesShareBucketsAcrossAddressSources(t *testing.T) {
+	rl := middleware.NewRateLimiter(0.001, 1)
+	defer rl.Close()
+	h := rl.Limit(okHandler)
+
+	for _, tc := range []struct {
+		name       string
+		remoteAddr string
+		headers    map[string]string
+		want       int
+	}{
+		{"Caddy names first visitor", "172.18.0.5:1000", map[string]string{"X-Real-IP": "2001:db8:0:1234::1"}, http.StatusOK},
+		{"web server names visitor on same /64", "172.18.0.4:1000", map[string]string{middleware.VisitorIPHeader: "2001:db8:0:1234:8000::1"}, http.StatusTooManyRequests},
+		{"peer is on same /64", "[2001:db8:0:1234:ffff::1]:1000", nil, http.StatusTooManyRequests},
+		{"peer is on adjacent /64", "[2001:db8:0:1235::1]:1000", nil, http.StatusOK},
+	} {
+		if got := serve(h, tc.remoteAddr, tc.headers); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if got := rl.VisitorCount(); got != 2 {
+		t.Errorf("tracked visitors = %d, want one bucket per prefix (2)", got)
+	}
+}
+
+func TestRateLimiter_IPv4MappedPeersUseIPv4Buckets(t *testing.T) {
+	rl := middleware.NewRateLimiter(0.001, 1)
+	defer rl.Close()
+	h := rl.Limit(okHandler)
+
+	if got := serve(h, "192.0.2.1:1000", nil); got != http.StatusOK {
+		t.Fatalf("first IPv4 address: got %d, want 200", got)
+	}
+	if got := serve(h, "[::ffff:192.0.2.1]:1000", nil); got != http.StatusTooManyRequests {
+		t.Errorf("same address in mapped form: got %d, want 429", got)
+	}
+	if got := serve(h, "[::ffff:192.0.2.2]:1000", nil); got != http.StatusOK {
+		t.Errorf("different mapped address: got %d, want 200", got)
+	}
+}
+
 func TestRateLimiter_RemoteAddrFallbackWhenNoHeaders(t *testing.T) {
 	// burst=1, rate=0.001. With no proxy headers at all, fall back to
 	// RemoteAddr (port stripped) — same host, different port, same bucket.

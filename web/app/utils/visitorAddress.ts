@@ -1,7 +1,7 @@
 /**
  * Header the web server adds to its API calls to name the visitor it is
  * rendering for. Server-side calls all leave from the web server's address, so
- * without it the API's per-address rate limit would treat every visitor as one.
+ * without it all renders would count against the web server's rate limit.
  * The API honors it only on requests that came straight from the web server.
  */
 export const VISITOR_IP_HEADER = "x-pypx-visitor-ip";
