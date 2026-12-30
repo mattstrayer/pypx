@@ -69,7 +69,8 @@ func Timeout(d time.Duration) LoadOption {
 }
 
 // RefetchStale makes Load fetch again before answering when the cached value is
-// stale, and fall back to the stale value only if that fetch fails. Use it where
+// stale, and fall back to the stale value only if that fetch fails or the key
+// is still waiting after a failed build. Use it where
 // the caller derives another cached value from this one and must not stamp it
 // fresh from stale input.
 func RefetchStale() LoadOption {
