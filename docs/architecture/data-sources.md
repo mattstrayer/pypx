@@ -131,7 +131,7 @@ All external HTTP clients use a **15-second timeout** by default. The background
 
 When an external source fails (timeout, 5xx, network error), the handler:
 1. Returns an error response if no cached value exists
-2. Returns the stale cached value if one exists (stale-while-revalidate)
+2. Returns the stale cached value if one exists (stale-while-revalidate), and does not ask that source for the same key again for 30 seconds, doubling to 5 minutes while it keeps failing
 3. Logs the error but does not crash
 
 Changelog sources are the exception: the registry fires all sources in parallel and uses the first successful result. If all sources fail, an empty changelog is returned (the UI renders a graceful empty state).

@@ -421,3 +421,193 @@ func TestSetFailureIsLoggedOncePerFamily(t *testing.T) {
 		t.Errorf("security family logged %d times, want 1:\n%s", n, out)
 	}
 }
+
+// storeStale stores body under key and ages it past an hour's ttl. A failed
+// refresh stores nothing, so the row stays stale until one succeeds.
+func storeStale(t *testing.T, mc *MemoryCache, sq *Cache, key, body string) {
+	t.Helper()
+	if err := mc.Set(key, []byte(body), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	age(t, mc, sq, key, 2*time.Hour)
+}
+
+// quiet returns once no build of key is running. It joins the running build,
+// or starts one; while the key waits after a failure, that build asks nothing,
+// and if it does ask, fetch counts the call.
+func quiet(c Cacher, key string, fetch Fetcher) {
+	<-build(context.Background(), c, key, time.Hour, fetch, time.Second)
+}
+
+// Intent: once a refresh had failed, every stale hit after it ended called the
+// down or rate-limited upstream again. Now the stale value is served and the
+// upstream is asked once per interval, whether the refresh failed with an
+// error, a partial answer or a panic.
+func TestLoad_FailedRefreshAsksTheUpstreamOncePerInterval(t *testing.T) {
+	cases := []struct {
+		name, key, stored string
+		fail              func() (Value, error)
+	}{
+		{"error", "security:v2:requests:2.32.3", `{"vulns":[]}`, func() (Value, error) {
+			return Value{}, errors.New("osv: 503 Service Unavailable")
+		}},
+		{"partial answer", "stats:requests:4w", `{"downloads":[{"date":"2026-12-01","downloads":42}]}`, func() (Value, error) {
+			return Value{Data: []byte(`{"downloads":[]}`), Partial: true}, nil
+		}},
+		{"panic", "changelog:requests", `{"entries":[{"version":"2.32.3"}]}`, func() (Value, error) {
+			panic("changelog: unexpected payload")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mc, sq := newLoadCache(t)
+			clock := UseFakeRetryClock(t)
+			storeStale(t, mc, sq, tc.key, tc.stored)
+
+			var upstream atomic.Int32
+			fetch := func(context.Context) (Value, error) {
+				upstream.Add(1)
+				return tc.fail()
+			}
+			staleHits := func(n int) {
+				t.Helper()
+				for range n {
+					got, err := Load(context.Background(), mc, tc.key, time.Hour, fetch)
+					if err != nil || string(got.Data) != tc.stored || got.Fresh {
+						t.Fatalf("stale hit = %q fresh=%v err=%v, want the stored value, not fresh", got.Data, got.Fresh, err)
+					}
+				}
+				quiet(mc, tc.key, fetch)
+			}
+
+			staleHits(20)
+			clock.Advance(29 * time.Second)
+			staleHits(20)
+			if n := upstream.Load(); n != 1 {
+				t.Fatalf("40 stale hits within 30s of a failed refresh asked the upstream %d times, want 1", n)
+			}
+
+			clock.Advance(time.Second)
+			staleHits(20)
+			if n := upstream.Load(); n != 2 {
+				t.Errorf("20 stale hits once the 30s passed asked the upstream %d times in all, want 2", n)
+			}
+		})
+	}
+}
+
+// The interval doubles with each failure in a row, from 30s to at most 5
+// minutes, and a refresh that succeeds starts it again from 30s.
+func TestLoad_RetryIntervalDoublesToFiveMinutesAndResetsOnSuccess(t *testing.T) {
+	mc, sq := newLoadCache(t)
+	clock := UseFakeRetryClock(t)
+	ctx := context.Background()
+	const key = "security:v2:requests:2.32.3"
+	storeStale(t, mc, sq, key, `{"vulns":[]}`)
+
+	var upstream atomic.Int32
+	down := func(context.Context) (Value, error) {
+		upstream.Add(1)
+		return Value{}, errors.New("osv: 503 Service Unavailable")
+	}
+	staleHit := func(fetch Fetcher) {
+		t.Helper()
+		if _, err := Load(ctx, mc, key, time.Hour, fetch); err != nil {
+			t.Fatal(err)
+		}
+		quiet(mc, key, fetch)
+	}
+	// waits checks that a stale hit a second before interval ends asks
+	// nothing, and that one at its end asks once.
+	waits := func(interval time.Duration) {
+		t.Helper()
+		before := upstream.Load()
+		clock.Advance(interval - time.Second)
+		staleHit(down)
+		if n := upstream.Load() - before; n != 0 {
+			t.Fatalf("a stale hit %s into a %s interval asked the upstream %d times", interval-time.Second, interval, n)
+		}
+		clock.Advance(time.Second)
+		staleHit(down)
+		if n := upstream.Load() - before; n != 1 {
+			t.Fatalf("a stale hit at the end of a %s interval asked the upstream %d times, want 1", interval, n)
+		}
+	}
+
+	staleHit(down)
+	for _, interval := range []time.Duration{
+		30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute,
+	} {
+		waits(interval)
+	}
+
+	clock.Advance(5 * time.Minute)
+	var recovered atomic.Int32
+	staleHit(fetchReturning(&recovered, `{"vulns":["PYSEC-2023-74"]}`))
+	if got, _ := Load(ctx, mc, key, time.Hour, down); string(got.Data) != `{"vulns":["PYSEC-2023-74"]}` || !got.Fresh {
+		t.Fatalf("after the upstream recovered the key holds %q fresh=%v", got.Data, got.Fresh)
+	}
+
+	age(t, mc, sq, key, 2*time.Hour)
+	staleHit(down)
+	waits(30 * time.Second)
+}
+
+// The package page asks for a fresh raw:{name} over a stale one. While the key
+// waits after a failure, it gets the stale value without asking PyPI.
+func TestLoad_RefetchStaleServesStaleWhileTheKeyWaits(t *testing.T) {
+	mc, sq := newLoadCache(t)
+	clock := UseFakeRetryClock(t)
+	const key, stored = "raw:requests", `{"info":{"version":"2.32.3"}}`
+	storeStale(t, mc, sq, key, stored)
+
+	var upstream atomic.Int32
+	down := func(context.Context) (Value, error) {
+		upstream.Add(1)
+		return Value{}, errors.New("pypi: 502 Bad Gateway")
+	}
+	refetch := func() {
+		t.Helper()
+		got, err := Load(context.Background(), mc, key, time.Hour, down, RefetchStale())
+		if err != nil || string(got.Data) != stored || got.Fresh {
+			t.Fatalf("RefetchStale over a failing upstream = %q fresh=%v err=%v, want the stale value", got.Data, got.Fresh, err)
+		}
+	}
+
+	for range 10 {
+		refetch()
+	}
+	if n := upstream.Load(); n != 1 {
+		t.Fatalf("10 RefetchStale loads asked PyPI %d times, want 1", n)
+	}
+	clock.Advance(30 * time.Second)
+	refetch()
+	if n := upstream.Load(); n != 2 {
+		t.Errorf("a RefetchStale load once the 30s passed asked PyPI %d times in all, want 2", n)
+	}
+}
+
+// Intent: a request with nothing cached has nothing to serve, so it still asks
+// the upstream while the key waits. The Invalidate Cache workflow can delete a
+// row whose refresh failed.
+func TestLoad_MissFetchesWhileTheKeyWaits(t *testing.T) {
+	mc, sq := newLoadCache(t)
+	UseFakeRetryClock(t)
+	ctx := context.Background()
+	const key = "changelog:requests"
+	storeStale(t, mc, sq, key, `{"entries":[]}`)
+	down := func(context.Context) (Value, error) { return Value{}, errors.New("github: 403 rate limit exceeded") }
+	if _, err := Load(ctx, mc, key, time.Hour, down); err != nil {
+		t.Fatal(err)
+	}
+	quiet(mc, key, down)
+
+	if err := mc.Delete(key); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	got, err := Load(ctx, mc, key, time.Hour, fetchReturning(&calls, `{"entries":[{"version":"2.32.3"}]}`))
+	if err != nil || calls.Load() != 1 || string(got.Data) != `{"entries":[{"version":"2.32.3"}]}` || !got.Fresh {
+		t.Errorf("a miss while the key waits = %q fresh=%v err=%v after %d fetches, want one fetch and its value", got.Data, got.Fresh, err, calls.Load())
+	}
+}

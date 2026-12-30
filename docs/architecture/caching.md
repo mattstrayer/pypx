@@ -15,7 +15,8 @@ graph TD
     Get -->|"Fresh"| Return1["Return cached value"]
 
     Get -->|"Stale"| StaleReturn["Return stale value immediately"]
-    StaleReturn --> Background["Rebuild in the background\n(one build per key)"]
+    StaleReturn -->|"Last build failed, wait not over"| Wait["No rebuild yet\n(wait: 30 s, doubling to 5 min)"]
+    StaleReturn -->|"Otherwise"| Background["Rebuild in the background\n(one build per key)"]
 
     Get -->|"Miss"| Build["Build from the live source\n(PyPI / GitHub / OSV / etc.)\none build per key, however many requests wait"]
     Background --> Build
@@ -82,10 +83,11 @@ sequenceDiagram
 
 - **One build per key.** Concurrent misses for a key, and a stale refresh running at the same time, share one fetch (`singleflight`). Twenty visitors at a cold cache cost one upstream call.
 - **The build outlives the request.** It runs on a context detached from the request, with its own 30-second timeout, so a visitor who closes the tab does not cancel the fetch for the others waiting on it or leave a half-built answer behind. The request's own context only bounds how long that caller waits.
-- **A failure is never stored.** A fetch that returns an error stores nothing; a stale value stays and is served. A fetch that returns a `Partial` value (a rate-limited GitHub, a repository owner's name GitHub did not give, one failed pypistats call, a conda-forge or Simple API outage) is served to the waiting requests with `Cache-Control: public, max-age=60`, but it is not stored and never replaces a stale value, so the next request asks the upstream again.
-- **`RefetchStale()`** makes `Load` wait for a fresh build instead of serving stale. The package page uses it so `pkg:{name}` is never stamped fresh from a stale `raw:{name}`.
+- **A failure is never stored.** A fetch that returns an error stores nothing; a stale value stays and is served. A fetch that returns a `Partial` value (a rate-limited GitHub, a repository owner's name GitHub did not give, one failed pypistats call, a conda-forge or Simple API outage) is served to the waiting requests with `Cache-Control: public, max-age=60`, but it is not stored and never replaces a stale value. With nothing cached, the next request asks the upstream again.
+- **A failed key waits before it asks again.** After a build of a key fails, returns `Partial` or panics, requests that find its stale value serve it without asking the upstream for 30 seconds. Each further failure in a row doubles the wait, up to 5 minutes, and a build that succeeds ends it. So a down or rate-limited upstream gets one call per key per interval instead of one per stale hit. A request with nothing cached still asks, since it has nothing to serve. The record is kept in memory only, so a restart forgets it.
+- **`RefetchStale()`** makes `Load` wait for a fresh build instead of serving stale, unless the key is waiting after a failed build. The package page uses it so `pkg:{name}` is never stamped fresh from a stale `raw:{name}`.
 
-`pkg:{name}` has its own stale path in `PackageHandler.Get`, built on `cache.RefreshInBackground`, which shares the same per-key build group.
+`pkg:{name}` has its own stale path in `PackageHandler.Get`, built on `cache.RefreshInBackground`, which shares the same per-key build group and the same wait after a failed build.
 
 Endpoints that do **not** use stale-while-revalidate: docs (indefinite TTL — keyed by version, so a version's docs never change) and diff (also keyed by two versions; stored only when every section answered).
 
