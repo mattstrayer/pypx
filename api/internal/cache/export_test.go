@@ -25,8 +25,8 @@ func (c *FakeClock) Advance(d time.Duration) {
 }
 
 // UseFakeRetryClock makes the refresh backoff read the returned clock, and
-// start with no failed keys, until t ends. Flight keys hold a cache's address,
-// which a later test's cache can reuse, so no failure may outlive its test.
+// start with no failed keys, until t ends: a failure recorded on the wall clock
+// would read as years long on the fake one.
 func UseFakeRetryClock(t testing.TB) *FakeClock {
 	t.Helper()
 	clock := &FakeClock{now: time.Unix(1_700_000_000, 0)}
@@ -41,16 +41,4 @@ func setRetryClock(now func() time.Time) {
 	retries.now = now
 	retries.keys = make(map[string]retryState)
 	retries.lastPrune = time.Time{}
-}
-
-// ForgetRetries drops every recorded failure now and when t ends, for the same
-// reason as UseFakeRetryClock.
-func ForgetRetries(t testing.TB) {
-	forget := func() {
-		retries.mu.Lock()
-		defer retries.mu.Unlock()
-		retries.keys = make(map[string]retryState)
-	}
-	forget()
-	t.Cleanup(forget)
 }

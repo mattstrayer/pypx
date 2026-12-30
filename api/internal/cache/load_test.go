@@ -23,7 +23,6 @@ func newLoadCache(t *testing.T) (*MemoryCache, *Cache) {
 	}
 	mc := NewMemoryCache(sq, 100)
 	t.Cleanup(func() { _ = mc.Close() })
-	ForgetRetries(t)
 	return mc, sq
 }
 

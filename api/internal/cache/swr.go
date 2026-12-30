@@ -32,7 +32,7 @@ func RefreshInBackground(c Cacher, key string, ttl time.Duration, fetch func() (
 		fetched, ok := false, false
 		defer func() {
 			if fetched {
-				retries.settle(fk, key, ok)
+				retries.settle(c, fk, key, ok)
 			}
 		}()
 		defer recoverFlight("cache.RefreshInBackground", key, &err)

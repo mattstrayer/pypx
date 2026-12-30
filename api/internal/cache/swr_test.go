@@ -18,8 +18,7 @@ type fakeCache struct {
 	sets atomic.Int32
 }
 
-func newFakeCache(t *testing.T) *fakeCache {
-	cache.ForgetRetries(t)
+func newFakeCache() *fakeCache {
 	return &fakeCache{data: make(map[string][]byte)}
 }
 
@@ -55,7 +54,7 @@ func TestRefreshInBackground_DeduplicatesConcurrentCalls(t *testing.T) {
 	const concurrency = 50
 	const key = "pkg:requests"
 
-	fc := newFakeCache(t)
+	fc := newFakeCache()
 	var fetchCount atomic.Int32
 	gate := make(chan struct{})
 	fetch := func() ([]byte, error) {
@@ -85,7 +84,7 @@ func TestRefreshInBackground_DeduplicatesConcurrentCalls(t *testing.T) {
 // Intent: a failed refresh never replaces the stale value.
 func TestRefreshInBackground_FailedFetchDoesNotWrite(t *testing.T) {
 	const key = "pkg:requests"
-	fc := newFakeCache(t)
+	fc := newFakeCache()
 	var fetches atomic.Int32
 
 	cache.RefreshInBackground(fc, key, time.Hour, func() ([]byte, error) {
@@ -106,7 +105,7 @@ func TestRefreshInBackground_FailedFetchDoesNotWrite(t *testing.T) {
 // called PyPI again. Now PyPI is asked once per interval.
 func TestRefreshInBackground_FailedRefreshAsksOncePerInterval(t *testing.T) {
 	const key = "pkg:requests"
-	fc := newFakeCache(t)
+	fc := newFakeCache()
 	clock := cache.UseFakeRetryClock(t)
 	var upstream atomic.Int32
 	down := func() ([]byte, error) {
@@ -138,7 +137,7 @@ func TestRefreshInBackground_FailedRefreshAsksOncePerInterval(t *testing.T) {
 // once its interval passes the key refreshes again.
 func TestRefreshInBackground_RecoversFromFetchPanic(t *testing.T) {
 	const key = "pkg:requests"
-	fc := newFakeCache(t)
+	fc := newFakeCache()
 	clock := cache.UseFakeRetryClock(t)
 	ok := func() ([]byte, error) { return []byte(`{"ok":true}`), nil }
 

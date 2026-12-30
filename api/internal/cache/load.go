@@ -140,7 +140,7 @@ func build(ctx context.Context, c Cacher, key string, ttl time.Duration, fetch F
 		fetched, ok := false, false
 		defer func() {
 			if fetched {
-				retries.settle(fk, key, ok)
+				retries.settle(c, fk, key, ok)
 			}
 		}()
 		defer recoverFlight("cache.Load", key, &err)

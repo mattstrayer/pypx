@@ -31,6 +31,11 @@ type retryBackoff struct {
 type retryState struct {
 	until time.Time     // no upstream call for the key before this
 	delay time.Duration // the interval that ends at until
+
+	// owner keeps the cache the failure belongs to alive while it is recorded.
+	// A flight key holds the cache's address; once that cache were freed, a
+	// new one could be given the same address and inherit its failures.
+	owner Cacher
 }
 
 func newRetryBackoff(minDelay, maxDelay time.Duration, now func() time.Time) *retryBackoff {
@@ -47,10 +52,11 @@ func (b *retryBackoff) waiting(key string) bool {
 	return ok && b.now().Before(s.until)
 }
 
-// failed records a failed build of key and returns how long the key now waits.
-// The interval doubles on each failure in a row. A key that has had no failure
-// for maxRetryDelay after its interval ended starts again from minRetryDelay.
-func (b *retryBackoff) failed(key string) time.Duration {
+// failed records a failed build of key in owner and returns how long the key
+// now waits. The interval doubles on each failure in a row. A key that has had
+// no failure for maxRetryDelay after its interval ended starts again from
+// minRetryDelay.
+func (b *retryBackoff) failed(key string, owner Cacher) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
@@ -58,7 +64,7 @@ func (b *retryBackoff) failed(key string) time.Duration {
 	if s, ok := b.keys[key]; ok && now.Before(s.until.Add(b.maxDelay)) {
 		delay = min(s.delay*2, b.maxDelay)
 	}
-	b.keys[key] = retryState{until: now.Add(delay), delay: delay}
+	b.keys[key] = retryState{until: now.Add(delay), delay: delay, owner: owner}
 	b.pruneLocked(now)
 	return delay
 }
@@ -87,10 +93,10 @@ func (b *retryBackoff) pruneLocked(now time.Time) {
 // settle records the outcome of a build that asked the upstream. It must run
 // inside the flight, before singleflight forgets the key: a caller that starts
 // the next flight then already sees the failure.
-func (b *retryBackoff) settle(flight, key string, ok bool) {
+func (b *retryBackoff) settle(c Cacher, flight, key string, ok bool) {
 	if ok {
 		b.succeeded(flight)
 		return
 	}
-	log.Printf("cache: build for %q failed; stale hits wait %s before asking the upstream again", key, b.failed(flight))
+	log.Printf("cache: build for %q failed; stale hits wait %s before asking the upstream again", key, b.failed(flight, c))
 }
