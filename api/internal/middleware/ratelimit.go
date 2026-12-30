@@ -22,16 +22,15 @@ const staleAfter = 10 * time.Minute
 const VisitorIPHeader = "X-Pypx-Visitor-IP"
 
 // defaultMaxVisitors bounds the visitor map, which a flood of distinct
-// addresses would otherwise grow without limit.
+// bucket keys would otherwise grow without limit.
 const defaultMaxVisitors = 50_000
 
-// visitor holds the rate limiter and last-seen time for a single IP.
 type visitor struct {
 	limiter  *rate.Limiter
 	lastSeen time.Time
 }
 
-// RateLimiter is a per-IP token bucket rate limiter middleware.
+// RateLimiter applies one token bucket per IPv4 address or IPv6 /64 prefix.
 type RateLimiter struct {
 	mu       sync.Mutex
 	visitors map[string]*visitor
@@ -45,13 +44,13 @@ type RateLimiter struct {
 // Option configures a RateLimiter.
 type Option func(*RateLimiter)
 
-// WithMaxVisitors sets how many addresses the limiter tracks at once.
+// WithMaxVisitors sets how many buckets the limiter tracks at once.
 func WithMaxVisitors(n int) Option {
 	return func(rl *RateLimiter) { rl.maxVisitors = n }
 }
 
-// NewRateLimiter creates a RateLimiter where each IP gets a token bucket
-// with the given sustained rate (tokens/second) and burst size.
+// NewRateLimiter creates a RateLimiter with the given sustained rate
+// (tokens/second) and burst size per bucket.
 // A background goroutine automatically purges stale entries every minute.
 func NewRateLimiter(r float64, burst int, opts ...Option) *RateLimiter {
 	rl := &RateLimiter{
@@ -71,12 +70,11 @@ func NewRateLimiter(r float64, burst int, opts ...Option) *RateLimiter {
 // Limit is the chi-compatible middleware handler.
 func (rl *RateLimiter) Limit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := extractIP(r)
-		ok, lim := rl.allow(ip)
+		ok, lim := rl.allow(bucketKey(extractIP(r)))
 		if !ok {
 			// Read-only: derive the retry delay analytically from the
 			// current token count instead of Reserve()+Cancel(), which
-			// mutates the bucket and drifts under concurrent same-IP 429s
+			// mutates the bucket and drifts under concurrent 429s for that bucket
 			// (Cancel only fully restores state when its reservation is
 			// still the most recent one recorded on the limiter).
 			tokens := lim.Tokens()
@@ -114,29 +112,41 @@ func formatRate(r rate.Limit) string {
 	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
-// allow checks the token bucket for ip and records the visit time.
-func (rl *RateLimiter) allow(ip string) (bool, *rate.Limiter) {
+func (rl *RateLimiter) allow(key string) (bool, *rate.Limiter) {
 	rl.mu.Lock()
-	v, ok := rl.visitors[ip]
+	v, ok := rl.visitors[key]
 	if !ok {
 		if len(rl.visitors) >= rl.maxVisitors {
 			// Drop an arbitrary visitor to make room. That resets one bucket
-			// to full, which costs a flooder nothing it did not have (each
-			// forged address already starts full) and never locks out a real
-			// visitor, as refusing newcomers would.
+			// to full, but never locks out a new visitor as refusing to
+			// allocate a bucket would.
 			for old := range rl.visitors {
 				delete(rl.visitors, old)
 				break
 			}
 		}
 		v = &visitor{limiter: rate.NewLimiter(rl.rate, rl.burst)}
-		rl.visitors[ip] = v
+		rl.visitors[key] = v
 	}
 	v.lastSeen = time.Now()
 	lim := v.limiter
 	rl.mu.Unlock()
 
 	return lim.Allow(), lim
+}
+
+// bucketKey groups IPv6 addresses by /64 so rotating interface identifiers
+// within a subnet does not grant fresh tokens.
+func bucketKey(address string) string {
+	ip, err := netip.ParseAddr(address)
+	switch {
+	case err != nil || ip.Is4():
+		return address
+	case ip.Is4In6():
+		return ip.Unmap().String()
+	default:
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
 }
 
 // extractIP returns the client IP for rate-limit bucketing.
@@ -221,25 +231,26 @@ func (rl *RateLimiter) Cleanup() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	cutoff := time.Now().Add(-staleAfter)
-	for ip, v := range rl.visitors {
+	for key, v := range rl.visitors {
 		if v.lastSeen.Before(cutoff) {
-			delete(rl.visitors, ip)
+			delete(rl.visitors, key)
 		}
 	}
 }
 
-// VisitorCount returns the current number of tracked IPs. Used in tests.
+// VisitorCount returns the current number of tracked buckets. Used in tests.
 func (rl *RateLimiter) VisitorCount() int {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	return len(rl.visitors)
 }
 
-// SetLastSeen overrides the last-seen time for an IP. Used in tests.
+// SetLastSeen overrides the last-seen time for the bucket containing ip. Used in tests.
 func (rl *RateLimiter) SetLastSeen(ip string, t time.Time) {
+	key := bucketKey(ip)
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	if v, ok := rl.visitors[ip]; ok {
+	if v, ok := rl.visitors[key]; ok {
 		v.lastSeen = t
 	}
 }

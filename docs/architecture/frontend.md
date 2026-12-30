@@ -88,7 +88,7 @@ const config = useRuntimeConfig()
 // On client: config.public.apiBase = '/api'
 ```
 
-Server-side calls also send the visitor's address (the `X-Real-IP` header Caddy sets on the page request) in an `X-Pypx-Visitor-IP` header, so the API's per-address rate limit counts each visitor on their own rather than counting every render against the web container. See [api.md](api.md#rate-limiting).
+Server-side calls also send the visitor's address (the `X-Real-IP` header Caddy sets on the page request) in an `X-Pypx-Visitor-IP` header, so the API applies the visitor's rate limit rather than counting every render against the web container. See [api.md](api.md#rate-limiting).
 
 **`composables/useSearchTypeahead.ts`**  
 Manages search input state: debounced API calls (150ms), keyboard navigation (arrow keys, Enter, Escape), dropdown open/close state, and loading indicators.

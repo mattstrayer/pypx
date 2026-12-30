@@ -73,8 +73,8 @@ func buildOpenAPI(types []any, defs []routeDef) (map[string]any, error) {
 				"Every JSON endpoint listed here that has a `.txt` sibling also honours " +
 				"`Accept: text/plain`, returning the plain-text representation instead. " +
 				"All responses are cacheable; requests are rate limited to 30 req/s " +
-				"(burst 60) per client at the origin, reported via the X-RateLimit-* " +
-				"headers and a 429 response. The edge additionally enforces 60 req/min " +
+				"(burst 60) per IPv4 address or IPv6 /64 prefix at the origin, reported via " +
+				"the X-RateLimit-* headers and a 429 response. The edge additionally enforces 60 req/min " +
 				"per IP on /api/*, with a 10-minute block for IPs that exceed it.",
 			"license": map[string]any{
 				"name":       "MIT",

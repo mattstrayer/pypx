@@ -86,7 +86,7 @@ Same data as .txt, structured. GET /api returns a JSON pointer to this file.
 
 ## Rate limits
 
-- Origin: 30 req/s, burst 60/IP. Edge: 60 req/min/IP on /api/* (10-min block).
+- Origin: 30 req/s, burst 60 per IPv4 address or IPv6 /64 prefix. Edge: 60 req/min/IP on /api/* (10-min block).
 - 429s include Retry-After and X-RateLimit-* headers.
 
 ## Examples

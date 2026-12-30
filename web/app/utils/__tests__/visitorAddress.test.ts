@@ -1,10 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { VISITOR_IP_HEADER, visitorAddress, visitorHeaders } from "../visitorAddress";
 
-// Source: the API buckets rate limits per address. Caddy sets X-Real-IP from the
-// connecting Cloudflare visitor and strips CF-Connecting-IP, so a page request
-// reaches the web server with the visitor in X-Real-IP and a Cloudflare server
-// at the end of X-Forwarded-For.
+// Caddy sets X-Real-IP from the connecting Cloudflare visitor and strips
+// CF-Connecting-IP. The last X-Forwarded-For entry is the Cloudflare server,
+// not the visitor.
 describe("visitorAddress", () => {
   it("reads the address Caddy set, not the forwarded chain", () => {
     expect(
