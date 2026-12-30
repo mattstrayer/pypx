@@ -135,9 +135,8 @@ func Load(ctx context.Context, c Cacher, key string, ttl time.Duration, fetch Fe
 func build(ctx context.Context, c Cacher, key string, ttl time.Duration, fetch Fetcher, timeout time.Duration) <-chan singleflight.Result {
 	fk := flightKey(c, key)
 	return loadGroup.DoChan(fk, func() (v any, err error) {
+		// ok stays false when fetch panics, so a panic counts as a failure.
 		fetched, ok := false, false
-		// Deferred before recoverFlight so that it runs after it and a panic
-		// counts as a failure.
 		defer func() {
 			if fetched {
 				retries.settle(fk, key, ok)
