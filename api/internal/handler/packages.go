@@ -65,6 +65,7 @@ type PackageResponse struct {
 	PlatformCoverage enrichment.PlatformCoverage  `json:"platform_coverage"`
 	ReleaseCadence   enrichment.ReleaseCadence    `json:"release_cadence"`
 	Maintainers      []enrichment.Maintainer      `json:"maintainers"`
+	PyPIRoles        []pypi.ProjectRole           `json:"pypi_roles,omitempty"`
 	DocURL           string                       `json:"doc_url"`
 }
 
@@ -558,6 +559,7 @@ func buildPackageMetadata(r *pypi.PyPIResponse) PackageResponse {
 		PlatformCoverage: enrichment.ExtractPlatformCoverage(r.URLs),
 		ReleaseCadence:   enrichment.ComputeReleaseCadence(r.Releases),
 		Maintainers:      enrichment.ParseMaintainers(info),
+		PyPIRoles:        r.Ownership.Roles,
 		DocURL:           enrichment.ExtractDocURL(info.ProjectURLs),
 	}
 	return normalizePackageResponse(result)

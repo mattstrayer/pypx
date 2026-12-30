@@ -102,6 +102,7 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 | Pattern | Example | TTL |
 |---|---|---|
 | `raw:{name}` | `raw:requests` | 1 hour |
+| `simple:{name}` | `simple:requests` | 1 hour (shared by project status and release file links) |
 | `pkg:{name}` | `pkg:requests` | 1 hour |
 | `stats:{name}:{period}` | `stats:requests:4w` | 24 hours |
 | `changelog:{name}` | `changelog:requests` | 7 days |

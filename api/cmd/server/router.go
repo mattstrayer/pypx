@@ -58,6 +58,7 @@ func newRouter(h apiHandlers, limit func(http.Handler) http.Handler) http.Handle
 		r.Get("/api/openapi.json", handler.OpenAPI)
 		r.Get("/api/packages/{name}", h.Package.Serve)
 		r.Get("/api/packages/{name}/versions", h.Package.GetVersions)
+		r.Get("/api/packages/{name}/versions/{version}/files", h.Package.GetReleaseFileLinks)
 		r.Get("/api/packages/{name}/dependencies", h.Package.GetDependencies)
 		r.Get("/api/packages/{name}/changelog", h.Changelog.Get)
 		r.Get("/api/packages/{name}/changelog.txt", h.Changelog.GetText)

@@ -1,0 +1,13 @@
+{
+  "meta": {
+    "api-version": "1.4"
+  },
+  "project-status": {
+    "status": "quarantined",
+    "reason": "the project is haunted"
+  },
+  "alternate-locations": [],
+  "files": [],
+  "name": "sampleproject",
+  "versions": ["1.2.0"]
+}

@@ -1,0 +1,104 @@
+{
+  "info": {
+    "name": "packaging",
+    "version": "26.4"
+  },
+  "releases": {
+    "26.3": [
+      {
+        "comment_text": null,
+        "core-metadata": {
+          "sha256": "70fdb89fc4d4a9a043bf7372b8972bcc883fddff34ab55e9cf80d73875384763"
+        },
+        "digests": {
+          "blake2b_256": "6334ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527",
+          "md5": "e5b3bd8ce52e8a8fe1ab400079171a1e",
+          "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
+        },
+        "downloads": -1,
+        "filename": "packaging-26.3-py3-none-any.whl",
+        "has_sig": false,
+        "md5_digest": "e5b3bd8ce52e8a8fe1ab400079171a1e",
+        "packagetype": "bdist_wheel",
+        "python_version": "py3",
+        "requires_python": ">=3.9",
+        "size": 129956,
+        "upload_time": "2026-08-04T18:15:27",
+        "upload_time_iso_8601": "2026-08-04T18:15:27.159957Z",
+        "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+        "yanked": false,
+        "yanked_reason": null
+      },
+      {
+        "comment_text": null,
+        "core-metadata": false,
+        "digests": {
+          "blake2b_256": "7dfa3944b40b07da9ce895c0e6303a5ab7d53da063554f534556b134a54d6093",
+          "md5": "c6809ec56986682ceffe573b8778a1ce",
+          "sha256": "94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79"
+        },
+        "downloads": -1,
+        "filename": "packaging-26.3.tar.gz",
+        "has_sig": false,
+        "md5_digest": "c6809ec56986682ceffe573b8778a1ce",
+        "packagetype": "sdist",
+        "python_version": "source",
+        "requires_python": ">=3.9",
+        "size": 313412,
+        "upload_time": "2026-08-04T18:15:28",
+        "upload_time_iso_8601": "2026-08-04T18:15:28.737071Z",
+        "url": "https://files.pythonhosted.org/packages/7d/fa/3944b40b07da9ce895c0e6303a5ab7d53da063554f534556b134a54d6093/packaging-26.3.tar.gz",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ],
+    "26.4": [
+      {
+        "comment_text": null,
+        "core-metadata": {
+          "sha256": "f2fe7a3440ed0e67f703ec9cf0275c9f9b27be0eae3844258606caa7b0c56d62"
+        },
+        "digests": {
+          "blake2b_256": "ba7b5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56",
+          "md5": "803e25cdb9e8916920c2d9d4600526bd",
+          "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+        },
+        "downloads": -1,
+        "filename": "packaging-26.4-py3-none-any.whl",
+        "has_sig": false,
+        "md5_digest": "803e25cdb9e8916920c2d9d4600526bd",
+        "packagetype": "bdist_wheel",
+        "python_version": "py3",
+        "requires_python": ">=3.10",
+        "size": 140049,
+        "upload_time": "2026-11-23T21:44:09",
+        "upload_time_iso_8601": "2026-11-23T21:44:09.531657Z",
+        "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+        "yanked": false,
+        "yanked_reason": null
+      },
+      {
+        "comment_text": null,
+        "core-metadata": false,
+        "digests": {
+          "blake2b_256": "c375ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b",
+          "md5": "88df38c3af84ee690290797ea28c701d",
+          "sha256": "c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a"
+        },
+        "downloads": -1,
+        "filename": "packaging-26.4.tar.gz",
+        "has_sig": false,
+        "md5_digest": "88df38c3af84ee690290797ea28c701d",
+        "packagetype": "sdist",
+        "python_version": "source",
+        "requires_python": ">=3.10",
+        "size": 355877,
+        "upload_time": "2026-11-23T21:44:11",
+        "upload_time_iso_8601": "2026-11-23T21:44:11.152574Z",
+        "url": "https://files.pythonhosted.org/packages/c3/75/ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b/packaging-26.4.tar.gz",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ]
+  }
+}

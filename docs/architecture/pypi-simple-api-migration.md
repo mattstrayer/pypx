@@ -7,6 +7,7 @@ pypx reads the per-version file lists from the `releases` key of the PyPI JSON A
 | Reader | File | What it takes from each file |
 |---|---|---|
 | Versions tab and `GetVersions` | `api/internal/handler/packages.go` | filename, size, upload time, package type, yanked flag and reason |
+| Release file links | `api/internal/handler/releasefiles.go` | filenames in the requested release, joined to the Simple index for links |
 | Release cadence and last-release date | `api/internal/enrichment/cadence.go`, called from `packages.go` | upload time, yanked flag |
 | Diff version checks | `api/internal/handler/diff.go` | whether a version exists |
 | Stub package picks | `api/internal/handler/docs.go` | the set of version strings and their files |
@@ -33,8 +34,8 @@ Measured on three projects, the v1 JSON index is smaller than the JSON API respo
 
 ## Order of work
 
-1. **Fetch.** Add `Client.FetchSimple(name)` returning the index, behind the same breaker and size cap as `FetchProjectStatus`, and cache it as `simple:{name}` beside `raw:{name}` with the one-hour stale-while-revalidate TTL that package metadata has.
-2. **Adapter.** Write `simpleToReleases(index) map[string][]ReleaseFile` that produces the structure the four readers already take, so none of them changes shape. Map `yanked` and `yanked_reason`, infer `packagetype`, and read the wheel tag from the filename.
+1. **Fetch.** Extend the existing `Client.FetchSimple` model and `simple:{name}` cache with the version and file fields the adapter needs.
+2. **Adapter.** Write `simpleToReleases(index) map[string][]ReleaseFile` that produces the structure the existing readers already take, so none of them changes shape. Map `yanked` and `yanked_reason`, infer `packagetype`, and read the wheel tag from the filename.
 3. **Prove equivalence.** Record real indexes and JSON responses for a few projects with yanked files, sdist-only releases and many wheels (requests, typed-ast, numpy). Test that the adapter and `releases` agree on version sets, upload times, sizes and yanked reasons, and fix each difference before going on.
 4. **Switch behind a setting.** Read the versions from the adapter when `PYPX_RELEASES_SOURCE=simple`, and from `releases` otherwise. Run both on a deployment, log disagreements, and leave the default on `releases` until there are none.
 5. **Flip and remove.** Make `simple` the default, and once a release has run on it, delete `Releases` from `PyPIResponse` and the `json` setting.
@@ -43,9 +44,6 @@ A failure of the Simple API must not take the page down. Until step 5, readers f
 
 ## Done so far
 
-PEP 792 `project-status` is already read from the Simple API (`Client.FetchProjectStatus`) and served as `project_status` on the extras endpoint. The package page shows an "Archived on PyPI" or "Deprecated on PyPI" badge, and a package page that would otherwise say "Package not found" explains a quarantined project instead.
+The extras endpoint and release file link endpoint share a cached Simple index. Extras serves PEP 792 `project_status` with a reason if the index provides one. The package page shows archived and deprecated badges and explains quarantined projects, including the reason when available.
 
-## Not planned here
-
-- PEP 740 provenance (the Trusted Publishing line) and PEP 658 core-metadata hashes come with the same index but are separate features.
-- Reading PyPI's `ownership` roles for the Maintainers panel.
+The release page links to per-file PEP 740 provenance and PEP 658 metadata when published, using the filename to join the current release list to the Simple index. The overview lists PyPI's JSON API `ownership` roles separately from package contacts.

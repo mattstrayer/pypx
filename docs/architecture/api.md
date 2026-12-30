@@ -46,6 +46,7 @@ graph TD
 | `GET /api/health` | `handler.NewHealth` | — | Readiness: 200 when both databases take a write, the search index has packages and `/data` has 50 MiB free; otherwise 503 |
 | `GET /api/packages/{name}` | `PackageHandler.Get` | 1 hour | Core enriched metadata |
 | `GET /api/packages/{name}/versions` | `PackageHandler.GetVersions` | 1 hour | All releases with file lists; a release whose files are all yanked carries `yanked` and `yanked_reason` |
+| `GET /api/packages/{name}/versions/{version}/files` | `PackageHandler.GetReleaseFileLinks` | 1 hour | Published core metadata and provenance links by filename; loaded separately from the file list |
 | `GET /api/packages/{name}/dependencies` | `PackageHandler.GetDependencies` | 1 hour | Parsed PEP 508 requires_dist; each entry keeps its environment marker, and extras are grouped by their PEP 685 normalized name |
 | `GET /api/packages/{name}/stats` | `StatsHandler.Get` | 24 hours | Download trends over complete Monday-to-Sunday weeks, each labelled by its Monday; `502` when pypistats could not be reached |
 | `GET /api/packages/{name}/changelog` | `ChangelogHandler.Get` | 7 days | Rendered markdown/HTML |
