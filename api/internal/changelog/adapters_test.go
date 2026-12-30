@@ -278,16 +278,12 @@ func TestTagsAdapter_CompareErrorSkipsPair(t *testing.T) {
 		URLFmt:     "https://github.com/{ref}/compare/{older}...{newer}",
 		ProjectRef: "owner/repo",
 	}
-	entries, err := a.Fetch(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	result := changelog.NewRegistry(a).Fetch(t.Context())
+	if !result.Incomplete {
+		t.Fatal("a failed compare left the tag result marked complete")
 	}
-	// Only the second pair (v1.0.0 → v1.1.0) succeeded.
-	if len(entries) != 1 {
-		t.Fatalf("len(entries) = %d, want 1", len(entries))
-	}
-	if entries[0].TagName != "v1.1.0" {
-		t.Errorf("TagName = %q, want v1.1.0", entries[0].TagName)
+	if len(result.Entries) != 1 || result.Entries[0].TagName != "v1.1.0" {
+		t.Errorf("entries = %v, want only the successful v1.1.0 pair", result.Entries)
 	}
 }
 

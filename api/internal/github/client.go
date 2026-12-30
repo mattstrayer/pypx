@@ -227,7 +227,7 @@ func (c *Client) get(ctx context.Context, rawURL, accept string) (*http.Response
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := changelog.ConditionalGET(req, c.httpClient.Do)
 	if err != nil {
 		return nil, err
 	}
@@ -278,9 +278,12 @@ func rateLimitReset(resp *http.Response, now time.Time) (time.Time, bool) {
 // It returns an empty slice (not an error) on 404 or 403 responses, and
 // ErrRateLimited when GitHub's rate limit is spent.
 func (c *Client) FetchReleases(ctx context.Context, owner, repo string) ([]Release, error) {
-	var raw []ghRelease
-	_, err := c.guardedGet(ctx, fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100", c.baseURL, owner, repo), owner, repo,
-		"github: request failed", "github: failed to decode response", &raw)
+	rawURL := fmt.Sprintf("%s/repos/%s/%s/releases?per_page=100", c.baseURL, owner, repo)
+	raw, err := changelog.Revalidate(ctx, rawURL, func(ctx context.Context) ([]ghRelease, error) {
+		var raw []ghRelease
+		_, err := c.guardedGet(ctx, rawURL, owner, repo, "github: request failed", "github: failed to decode response", &raw)
+		return raw, err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +313,7 @@ func (c *Client) guardedGet(ctx context.Context, rawURL, owner, repo, requestMsg
 	err = c.breaker.Do(ctx, func() (bool, error) {
 		resp, err := c.get(ctx, rawURL, acceptJSON)
 		if err != nil {
-			return errors.Is(err, ErrRateLimited), fmt.Errorf("%s: %w", requestMsg, err)
+			return errors.Is(err, ErrRateLimited) || errors.Is(err, changelog.ErrNotModified), fmt.Errorf("%s: %w", requestMsg, err)
 		}
 		defer func() { _ = resp.Body.Close() }()
 
@@ -378,63 +381,75 @@ func (c *Client) FetchRepoInfo(ctx context.Context, owner, repo string) (*RepoIn
 // Returns ("", "", nil) if none exist, changelog.ErrFileTooLarge when the file
 // found is over the size cap, and another error when GitHub could not say.
 func (c *Client) FetchRawFile(ctx context.Context, owner, repo string, candidates []string) (content, filename string, err error) {
-	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/contents", c.baseURL, owner, repo), acceptJSON)
-	if err != nil {
-		return "", "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
-		// A missing or inaccessible repository has no changelog file to find.
-		return "", "", nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("github: contents listing returned %d for %s/%s", resp.StatusCode, owner, repo)
-	}
-
-	var listing []struct {
-		Name string `json:"name"`
-		Type string `json:"type"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
-		return "", "", fmt.Errorf("github: decode contents listing: %w", err)
-	}
-
-	for _, want := range candidates {
-		for _, entry := range listing {
-			if entry.Type == "file" && strings.EqualFold(entry.Name, want) {
-				return c.fetchFile(ctx, owner, repo, entry.Name)
+	root := fmt.Sprintf("%s/repos/%s/%s/contents", c.baseURL, owner, repo)
+	name, err := changelog.Revalidate(ctx, root, func(ctx context.Context) (string, error) {
+		resp, err := c.get(ctx, root, acceptJSON)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
+			return "", nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("github: contents listing returned %d for %s/%s", resp.StatusCode, owner, repo)
+		}
+		var listing []struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
+			return "", fmt.Errorf("github: decode contents listing: %w", err)
+		}
+		for _, want := range candidates {
+			for _, entry := range listing {
+				if entry.Type == "file" && strings.EqualFold(entry.Name, want) {
+					return entry.Name, nil
+				}
 			}
 		}
-	}
-	return "", "", nil
-}
-
-// fetchFile returns the raw content of one file at the repository root. name
-// comes from a listing the repository controls, so it is escaped as one path
-// segment.
-func (c *Client) fetchFile(ctx context.Context, owner, repo, name string) (content, filename string, err error) {
-	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/contents/%s", c.baseURL, owner, repo, url.PathEscape(name)), acceptRaw)
-	if err != nil {
+		return "", nil
+	})
+	if err != nil || name == "" {
 		return "", "", err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound {
-		return "", "", nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("github: file %s returned %d for %s/%s", name, resp.StatusCode, owner, repo)
-	}
-	content, err = changelog.ReadFile(resp.Body)
+
+	fileURL := root + "/" + url.PathEscape(name)
+	body, err := changelog.Revalidate(ctx, fileURL, func(ctx context.Context) (*string, error) {
+		resp, err := c.get(ctx, fileURL, acceptRaw)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("file returned %d", resp.StatusCode)
+		}
+		text, err := changelog.ReadFile(resp.Body)
+		return &text, err
+	})
 	if err != nil {
 		return "", "", fmt.Errorf("github: %s/%s/%s: %w", owner, repo, name, err)
 	}
-	return content, name, nil
+	if body == nil {
+		return "", "", nil
+	}
+	return *body, name, nil
 }
 
 // FetchTags retrieves up to 50 tags for owner/repo, filtering to version-like tags.
 // A repository that does not exist has no tags; any other failure is an error.
 func (c *Client) FetchTags(ctx context.Context, owner, repo string) ([]Tag, error) {
-	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/tags?per_page=50", c.baseURL, owner, repo), acceptJSON)
+	rawURL := fmt.Sprintf("%s/repos/%s/%s/tags?per_page=50", c.baseURL, owner, repo)
+	return changelog.Revalidate(ctx, rawURL, func(ctx context.Context) ([]Tag, error) {
+		return c.fetchTags(ctx, rawURL, owner, repo)
+	})
+}
+
+func (c *Client) fetchTags(ctx context.Context, rawURL, owner, repo string) ([]Tag, error) {
+	resp, err := c.get(ctx, rawURL, acceptJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -468,16 +483,24 @@ func (c *Client) FetchTags(ctx context.Context, owner, repo string) ([]Tag, erro
 // FetchCompare retrieves commit messages between base and head refs, filtering
 // noise commits. Returns the messages and the date of the head commit.
 func (c *Client) FetchCompare(ctx context.Context, owner, repo, base, head string) (messages []string, headDate string, err error) {
-	resp, err := c.get(ctx, fmt.Sprintf("%s/repos/%s/%s/compare/%s...%s", c.baseURL, owner, repo, base, head), acceptJSON)
+	rawURL := fmt.Sprintf("%s/repos/%s/%s/compare/%s...%s", c.baseURL, owner, repo, base, head)
+	cmp, err := changelog.Revalidate(ctx, rawURL, func(ctx context.Context) (changelog.CompareResult, error) {
+		return c.fetchCompare(ctx, rawURL)
+	})
+	return cmp.Messages, cmp.HeadDate, err
+}
+
+func (c *Client) fetchCompare(ctx context.Context, rawURL string) (changelog.CompareResult, error) {
+	resp, err := c.get(ctx, rawURL, acceptJSON)
 	if err != nil {
-		return nil, "", err
+		return changelog.CompareResult{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, "", nil
+		return changelog.CompareResult{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("compare API returned %d", resp.StatusCode)
+		return changelog.CompareResult{}, fmt.Errorf("compare API returned %d", resp.StatusCode)
 	}
 
 	var payload struct {
@@ -491,11 +514,11 @@ func (c *Client) FetchCompare(ctx context.Context, owner, repo, base, head strin
 		} `json:"commits"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, "", err
+		return changelog.CompareResult{}, err
 	}
 
 	const maxCommits = 30
-	messages = make([]string, 0, len(payload.Commits))
+	messages := make([]string, 0, min(maxCommits, len(payload.Commits)))
 	for _, c := range payload.Commits {
 		msg := strings.SplitN(c.Commit.Message, "\n", 2)[0]
 		if !noiseCommitRE.MatchString(msg) {
@@ -506,10 +529,11 @@ func (c *Client) FetchCompare(ctx context.Context, owner, repo, base, head strin
 		}
 	}
 
+	cmp := changelog.CompareResult{Messages: messages}
 	if n := len(payload.Commits); n > 0 {
-		headDate = payload.Commits[n-1].Commit.Author.Date
+		cmp.HeadDate = payload.Commits[n-1].Commit.Author.Date
 	}
-	return messages, headDate, nil
+	return cmp, nil
 }
 
 // fetchOwnerName calls /orgs/{login} or /users/{login} to get the display name.
