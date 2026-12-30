@@ -453,6 +453,76 @@ func TestExtrasGet_WheelReadFailureDoesNotPinUntyped(t *testing.T) {
 	}
 }
 
+// A repository whose owner name GitHub did not give used to be stored for a day
+// with the login as the name. The answer keeps the repo info without a name, is
+// not stored, and the next visitor gets the name.
+func TestExtrasGet_FailedOwnerNameIsNotCached(t *testing.T) {
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/pypi/requests/json" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"info":{"name":"requests","version":"2.32.3","project_urls":{"Source":"https://github.com/psf/requests"}},"urls":[],"releases":{}}`)
+	}))
+	defer pypiSrv.Close()
+	condaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	defer condaSrv.Close()
+	var ownerDown atomic.Bool
+	ownerDown.Store(true)
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/psf/requests":
+			fmt.Fprint(w, `{"stargazers_count":52000,"owner":{"login":"psf","type":"Organization"}}`)
+		case "/orgs/psf":
+			if ownerDown.Load() {
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+				return
+			}
+			fmt.Fprint(w, `{"login":"psf","name":"Python Software Foundation"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghSrv.Close()
+
+	c := handler.NewTTLCache()
+	pypiClient := pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL))
+	pkg := handler.NewPackageHandler(pypiClient, c)
+	h := handler.NewExtrasHandler(pypiClient, conda.NewClient(conda.WithBaseURL(condaSrv.URL)), gh.NewClient(gh.WithBaseURL(ghSrv.URL)), pkg, c)
+	r := extrasRouter(h)
+	owner := func(rec *httptest.ResponseRecorder) gh.RepoOwner {
+		t.Helper()
+		var body struct {
+			RepoInfo *gh.RepoInfo `json:"repo_info"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.RepoInfo == nil {
+			t.Fatalf("body = %s, want repo info (decode error %v)", rec.Body.String(), err)
+		}
+		return body.RepoInfo.Owner
+	}
+
+	rec := serve(r, "/api/packages/requests/extras")
+	if got := owner(rec); got.Login != "psf" || got.DisplayName != "" {
+		t.Errorf("during the outage owner = %+v, want login psf and no display name", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=60" {
+		t.Errorf("during the outage Cache-Control = %q, want public, max-age=60", got)
+	}
+	if c.Wrote("extras:requests") {
+		t.Fatal("the answer without the owner name was stored")
+	}
+
+	ownerDown.Store(false)
+	rec = serve(r, "/api/packages/requests/extras")
+	if got := owner(rec).DisplayName; got != "Python Software Foundation" {
+		t.Errorf("after recovery display name = %q, want Python Software Foundation", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=86400" {
+		t.Errorf("after recovery Cache-Control = %q, want the full day", got)
+	}
+}
+
 func githubRateLimited(w http.ResponseWriter) {
 	w.Header().Set("X-RateLimit-Remaining", "0")
 	http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
@@ -755,6 +825,37 @@ func TestPackageGet_MissOverStaleRawRowFetchesFreshMetadata(t *testing.T) {
 	if !strings.Contains(string(c.Row("raw:testpkg")), "2.0.0") {
 		t.Error("the raw row was not refreshed")
 	}
+}
+
+// A package page past its hour is served at once while it is rebuilt, and is
+// kept by browsers and edge caches for a minute, not for another hour.
+func TestPackageGet_StaleRowIsServedWithAMinuteMaxAge(t *testing.T) {
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"info":{"name":"testpkg","version":"2.0.0"},"releases":{},"urls":[]}`)
+	}))
+	defer pypiSrv.Close()
+
+	c := handler.NewTTLCache()
+	c.Put("pkg:testpkg", []byte(`{"name":"testpkg","version":"1.0.0"}`), 2*time.Hour)
+
+	h := handler.NewPackageHandler(pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL)), c)
+	r := chi.NewRouter()
+	r.Get("/api/packages/{name}", h.Get)
+
+	rec := serve(r, "/api/packages/testpkg")
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":"1.0.0"`) {
+		t.Fatalf("response = %d %s, want the stale row", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=60" {
+		t.Errorf("Cache-Control = %q, want public, max-age=60", got)
+	}
+	// The refresh writes after the response; waiting for it keeps it from
+	// outliving the PyPI stand-in.
+	eventually(t, "the refreshed row", func() bool {
+		return strings.Contains(string(c.Row("pkg:testpkg")), `"version":"2.0.0"`)
+	})
 }
 
 // Every consumer of the raw row refreshes it, not only the package page: a

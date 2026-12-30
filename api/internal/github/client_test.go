@@ -336,6 +336,57 @@ func TestFetchRepoInfoUserOwner(t *testing.T) {
 	}
 }
 
+// A failed owner lookup used to put the login where the display name belongs,
+// and the repo info holding it was cached for a day. The name is left empty and
+// the failure is reported beside the rest of the info.
+func TestFetchRepoInfo_FailedOwnerLookupLeavesDisplayNameEmpty(t *testing.T) {
+	cases := []struct {
+		name  string
+		owner http.HandlerFunc
+	}{
+		{"rate limited", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+		}},
+		{"server error", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		}},
+		{"undecodable answer", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, "<html>unicorn</html>")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/psf/requests":
+					fmt.Fprint(w, `{"stargazers_count":52000,"owner":{"login":"psf","type":"Organization"}}`)
+				case "/orgs/psf":
+					tc.owner(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			info, err := NewClient(WithBaseURL(srv.URL)).FetchRepoInfo(context.Background(), "psf", "requests")
+
+			if !errors.Is(err, ErrOwnerNameUnavailable) {
+				t.Errorf("error = %v, want ErrOwnerNameUnavailable", err)
+			}
+			if info == nil {
+				t.Fatal("info = nil, want the repository's info")
+			}
+			if info.Stars != 52000 || info.Owner.Login != "psf" {
+				t.Errorf("info = %+v, want 52000 stars and login psf", info)
+			}
+			if info.Owner.DisplayName != "" {
+				t.Errorf("DisplayName = %q, want empty", info.Owner.DisplayName)
+			}
+		})
+	}
+}
+
 func TestFetchRawFile_ReturnsContent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

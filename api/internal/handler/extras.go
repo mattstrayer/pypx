@@ -120,6 +120,8 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 			repoErr = nil
 			return
 		}
+		// An info whose owner name could not be read comes with an error: it is
+		// shown, and the answer is partial, so the name is asked for again.
 		repoInfo, repoErr = h.github.FetchRepoInfo(ctx, owner, repo)
 	})
 	wg.Wait()

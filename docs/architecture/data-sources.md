@@ -63,13 +63,14 @@ The per-project index, `https://pypi.org/simple/{name}/` with `Accept: applicati
 
 ### GitHub API
 **URL:** `https://api.github.com`  
-**Used by:** Changelog handler  
+**Used by:** Changelog and extras handlers  
 **Provides:**
 - `GET /repos/{owner}/{repo}/releases` — release notes (title, tag, markdown body, published_at)
 - `GET /repos/{owner}/{repo}/tags` — tag list (name, commit SHA)
 - `GET /repos/{owner}/{repo}/contents` — root listing, to find the changelog file's actual name
 - `GET /repos/{owner}/{repo}/contents/{path}` — raw file contents (for CHANGELOG.md)
 - `GET /repos/{owner}/{repo}` — repo metadata (stars, forks, open issues, last push)
+- `GET /orgs/{login}` or `GET /users/{login}` — the owner's display name. When GitHub does not give it (an error or a rate limit), the name is left empty and the extras answer is not stored, so the next request asks again.
 - `GET /repos/{owner}/{repo}/compare/{base}...{head}` — commit comparison
 
 **Rate limit:** 60 req/hr unauthenticated, 5,000 req/hr with token. A spent limit (`429`, or `403` with no requests left) is reported as an error, not as "no data", and pauses the client until the reset time GitHub names.  

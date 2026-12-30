@@ -226,7 +226,7 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 
 	// Check cache.
 	if data, fresh, err := h.cache.Get(cacheKey, packageTTL); err == nil && data != nil {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", packageCacheControl(fresh))
 		w.Header().Set("Content-Type", "application/json")
 		var pkg PackageResponse
 		if json.Unmarshal(data, &pkg) == nil {
@@ -303,9 +303,18 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", packageCacheControl(true))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
+}
+
+// packageCacheControl lets a client keep a fresh package page for the full TTL
+// and a stale one, served while its refresh runs, for a minute.
+func packageCacheControl(fresh bool) string {
+	if fresh {
+		return "public, max-age=3600"
+	}
+	return "public, max-age=60"
 }
 
 // GetDependencies handles GET /api/packages/{name}/dependencies.

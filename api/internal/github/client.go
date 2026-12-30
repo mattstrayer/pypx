@@ -145,6 +145,12 @@ type ghOrgUser struct {
 	Name string `json:"name"`
 }
 
+// ErrOwnerNameUnavailable is returned by FetchRepoInfo, beside a usable RepoInfo,
+// when the repository answered but its owner's display name could not be read.
+// The info's DisplayName is then empty rather than the login, so a caller that
+// caches the info knows to ask again instead of keeping a login as the name.
+var ErrOwnerNameUnavailable = errors.New("github: owner name unavailable")
+
 // ErrRateLimited is returned when GitHub has refused a request because the rate
 // limit is spent, and by every later call until the limit resets. Such a call
 // makes no request.
@@ -334,7 +340,9 @@ const (
 
 // FetchRepoInfo retrieves health signals for owner/repo.
 // Returns nil (no error) on 404 or 403 — the package simply has no GitHub repo —
-// and ErrRateLimited when GitHub's rate limit is spent.
+// and ErrRateLimited when GitHub's rate limit is spent. When only the owner's
+// display name could not be read, it returns the info with an empty DisplayName
+// and an error wrapping ErrOwnerNameUnavailable.
 func (c *Client) FetchRepoInfo(ctx context.Context, owner, repo string) (*RepoInfo, error) {
 	var raw ghRepo
 	found, err := c.guardedGet(ctx, fmt.Sprintf("%s/repos/%s/%s", c.baseURL, owner, repo), owner, repo,
@@ -344,7 +352,7 @@ func (c *Client) FetchRepoInfo(ctx context.Context, owner, repo string) (*RepoIn
 	}
 
 	isOrg := strings.EqualFold(raw.Owner.Type, "Organization")
-	displayName := c.fetchOwnerName(ctx, raw.Owner.Login, isOrg)
+	displayName, nameErr := c.fetchOwnerName(ctx, raw.Owner.Login, isOrg)
 
 	ownerURL := "https://github.com/" + raw.Owner.Login
 	return &RepoInfo{
@@ -360,7 +368,7 @@ func (c *Client) FetchRepoInfo(ctx context.Context, owner, repo string) (*RepoIn
 			URL:         ownerURL,
 			IsOrg:       isOrg,
 		},
-	}, nil
+	}, nameErr
 }
 
 // FetchRawFile returns the content and name of the first candidate filename the
@@ -505,8 +513,11 @@ func (c *Client) FetchCompare(ctx context.Context, owner, repo, base, head strin
 }
 
 // fetchOwnerName calls /orgs/{login} or /users/{login} to get the display name.
-// Returns login as fallback if the request fails.
-func (c *Client) fetchOwnerName(ctx context.Context, login string, isOrg bool) string {
+// An account GitHub answers for without a name, or will not show (404 or a 403
+// that is not a rate limit), is named by its login. Any other failure returns
+// "" and an error wrapping ErrOwnerNameUnavailable: the name is unknown, not the
+// login.
+func (c *Client) fetchOwnerName(ctx context.Context, login string, isOrg bool) (string, error) {
 	path := "users"
 	if isOrg {
 		path = "orgs"
@@ -514,16 +525,22 @@ func (c *Client) fetchOwnerName(ctx context.Context, login string, isOrg bool) s
 
 	resp, err := c.get(ctx, fmt.Sprintf("%s/%s/%s", c.baseURL, path, login), acceptJSON)
 	if err != nil {
-		return login
+		return "", fmt.Errorf("%w: %w", ErrOwnerNameUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return login
+	switch {
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden:
+		return login, nil
+	case resp.StatusCode != http.StatusOK:
+		return "", fmt.Errorf("%w: %s/%s returned %d", ErrOwnerNameUnavailable, path, login, resp.StatusCode)
 	}
 
 	var ou ghOrgUser
-	if err := json.NewDecoder(resp.Body).Decode(&ou); err != nil || ou.Name == "" {
-		return login
+	if err := json.NewDecoder(resp.Body).Decode(&ou); err != nil {
+		return "", fmt.Errorf("%w: decode %s/%s: %w", ErrOwnerNameUnavailable, path, login, err)
 	}
-	return ou.Name
+	if ou.Name == "" {
+		return login, nil
+	}
+	return ou.Name, nil
 }

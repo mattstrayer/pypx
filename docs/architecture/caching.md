@@ -82,7 +82,7 @@ sequenceDiagram
 
 - **One build per key.** Concurrent misses for a key, and a stale refresh running at the same time, share one fetch (`singleflight`). Twenty visitors at a cold cache cost one upstream call.
 - **The build outlives the request.** It runs on a context detached from the request, with its own 30-second timeout, so a visitor who closes the tab does not cancel the fetch for the others waiting on it or leave a half-built answer behind. The request's own context only bounds how long that caller waits.
-- **A failure is never stored.** A fetch that returns an error stores nothing; a stale value stays and is served. A fetch that returns a `Partial` value (a rate-limited GitHub, one failed pypistats call, a conda-forge or Simple API outage) is served to the waiting requests with `Cache-Control: public, max-age=60`, but it is not stored and never replaces a stale value, so the next request asks the upstream again.
+- **A failure is never stored.** A fetch that returns an error stores nothing; a stale value stays and is served. A fetch that returns a `Partial` value (a rate-limited GitHub, a repository owner's name GitHub did not give, one failed pypistats call, a conda-forge or Simple API outage) is served to the waiting requests with `Cache-Control: public, max-age=60`, but it is not stored and never replaces a stale value, so the next request asks the upstream again.
 - **`RefetchStale()`** makes `Load` wait for a fresh build instead of serving stale. The package page uses it so `pkg:{name}` is never stamped fresh from a stale `raw:{name}`.
 
 `pkg:{name}` has its own stale path in `PackageHandler.Get`, built on `cache.RefreshInBackground`, which shares the same per-key build group.
@@ -113,11 +113,11 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 
 ## HTTP Cache-Control Headers
 
-The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page does not use `cache.Load`: it sends one hour whether or not its own copy is stale, and it has no partial answers.
+The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page (`/api/packages/{name}`) does not use `cache.Load` but follows the same rule: an hour for a fresh copy and a minute for a stale one served while it is rebuilt. It has no partial answers. Its text twin and the versions and dependencies routes read the raw PyPI row and send one hour whether or not that row is stale.
 
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
-| Package metadata | `public, max-age=3600` (1 hour) | same |
+| Package page | `public, max-age=3600` (1 hour) | `public, max-age=60` |
 | Stats | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Security, extras | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Changelog | `public, max-age=604800` (7 days) | `public, max-age=60` |
