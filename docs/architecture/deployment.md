@@ -217,6 +217,8 @@ Both this workflow and Invalidate Cache read the droplet's identity from GitHub 
 
 The workflows write `DROPLET_HOST_KEY` to `known_hosts` and connect with `StrictHostKeyChecking=yes`, so a host that presents any other key is refused. They fail before connecting when the variable is empty or malformed. To set it, run `ssh-keyscan -t ed25519 <droplet host>` and keep the part after the host name. Confirm it against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the droplet. Update the variable if the droplet is rebuilt.
 
+Invalidate Cache also needs [Cloudflare settings](../cloudflare-setup.md#invalidate-cache-workflow-setup) to purge package pages or the popular list from the edge.
+
 ## Container hardening
 
 `deploy/docker-compose.prod.yml` runs every container with a read-only root filesystem and a `/tmp` tmpfs, all capabilities dropped, `no-new-privileges` and a process limit. Caddy adds back `NET_BIND_SERVICE` to bind ports 80 and 443; it does not receive the API tokens or the zone's client private key. The API image runs as uid 10001 and the web image as `node`.

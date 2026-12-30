@@ -4,7 +4,7 @@
 WEB_TOOL := "$(CURDIR)/scripts/web-tool.sh"
 PNPM ?= $(WEB_TOOL) pnpm
 
-.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-uptime test-release test-pr-lint test-goopy bench-goopy lint typecheck gentypes fmt web-tools
+.PHONY: help install dev dev-api dev-web test test-api test-web test-web-built test-uptime test-cache-purge test-release test-pr-lint test-goopy bench-goopy lint typecheck gentypes fmt web-tools
 
 help: ## List available targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-12s %s\n", $$1, $$2}'
@@ -37,6 +37,9 @@ test-web-built: ## Build the web app, then check its pages, headers and server r
 
 test-uptime: ## Check scripts/check-uptime.sh against a local server (no network)
 	bash scripts/check-uptime.test.sh
+
+test-cache-purge: ## Check Cloudflare cache purge selection and requests locally
+	python3 -B scripts/test_purge_cloudflare_cache.py
 
 test-release: ## Run deploy/release.sh against the production compose file with stand-in images (needs Docker, about 10 minutes)
 	bash deploy/test-release.sh

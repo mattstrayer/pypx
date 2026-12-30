@@ -25,6 +25,7 @@ jobs:
       goopy: ${{ steps.filter.outputs.goopy }}
       web: ${{ steps.filter.outputs.web }}
       web-tool: ${{ steps.filter.outputs.web-tool }}
+      cache-purge: ${{ steps.filter.outputs.cache-purge }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +56,23 @@ jobs:
               - 'scripts/web-tool.sh'
               - 'scripts/check-web-tool-isolation.sh'
               - '.github/workflows/ci.yml'
+            cache-purge:
+              - 'Makefile'
+              - 'scripts/purge_cloudflare_cache.py'
+              - 'scripts/test_purge_cloudflare_cache.py'
+              - '.github/workflows/invalidate-cache.yml'
+              - '.github/workflows/ci.yml'
+
+  cache-purge:
+    name: Cloudflare cache purge
+    needs: changes
+    if: ${{ needs.changes.outputs.cache-purge == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test-cache-purge
 
   api:
     name: API (Go 1.27.x)

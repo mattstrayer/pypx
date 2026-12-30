@@ -93,7 +93,11 @@ Endpoints that do **not** use stale-while-revalidate: docs (indefinite TTL — k
 
 ## Invalidating the cache
 
-The **Invalidate Cache** workflow deletes rows by key prefix from `pypx.db` and then sends `SIGHUP` to the `api` container, which clears the memory tier (`docker compose kill -s HUP api`). Rows are rebuilt on the next request. The workflow does not touch Cloudflare: an answer already held at the edge by the cache rules in `docs/cloudflare-setup.md` keeps being served until its edge time runs out, so purge it from the Cloudflare dashboard as well (Caching → Configuration → Purge Cache).
+The **Invalidate Cache** workflow deletes rows by key prefix from `pypx.db` and then sends `SIGHUP` to the `api` container, which clears the memory tier (`docker compose kill -s HUP api`). Rows are rebuilt on the next request.
+
+After clearing the origin, the workflow purges the Cloudflare route families that the key pattern can affect. A `pkg:` purge (including `pkg:requests`) purges `/api/packages/` at the edge, covering all package-name spellings, `.txt` URLs and query-string variants. A `popular:` purge (including `popular:12`) purges `/api/popular` with all query-string variants. `%` purges both families, not the entire zone. Origin-only keys such as `stats:` do not contact Cloudflare. The SQLite purge still uses the submitted key pattern, not the broader route family.
+
+Set up the [zone-scoped token and zone ID](../cloudflare-setup.md#invalidate-cache-workflow-setup) before invalidating an edge-cached family. If either setting is missing, the workflow stops before changing the origin. If Cloudflare fails after the origin purge, the workflow fails rather than reporting that both caches were cleared.
 
 ## Cache Key Naming
 
