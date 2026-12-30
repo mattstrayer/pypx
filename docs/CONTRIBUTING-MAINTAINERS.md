@@ -24,7 +24,7 @@ Settings → General → Pull Requests:
 Settings → Code security:
 
 - [x] Dependabot alerts
-- [x] Dependabot security updates
+- [ ] Dependabot security updates — **disabled**; Renovate opens the security updates (see `renovate.json`)
 - [x] Secret scanning
 - [x] Push protection (block commits containing secrets)
 - [x] Private vulnerability reporting
