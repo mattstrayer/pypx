@@ -20,6 +20,17 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate prefix and Cloudflare settings
+        env:
+          PREFIX: ${{ inputs.prefix }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_CACHE_PURGE_TOKEN: ${{ secrets.CLOUDFLARE_CACHE_PURGE_TOKEN }}
+        run: python3 scripts/purge_cloudflare_cache.py --check
+
       # The host key comes from the DROPLET_HOST_KEY repository variable, never
       # from ssh-keyscan at run time: a scan trusts whatever answers on the
       # network path to the droplet. The variable holds the public key only
@@ -39,17 +50,6 @@ jobs:
           install -m 600 /dev/null ~/.ssh/deploy_key
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
           printf '%s\n' "$KEYS" | awk '{ print ENVIRON["HOST"], $0 }' > ~/.ssh/known_hosts
-
-      - name: Validate prefix input
-        env:
-          PREFIX: ${{ inputs.prefix }}
-        run: |
-          # Allow only safe characters for SQL LIKE patterns: alnum, ':', '_', '-', '%'.
-          # Rejects shell metacharacters and quote injection before we hand the value to ssh/sqlite.
-          if ! printf '%s' "$PREFIX" | grep -Eq '^[A-Za-z0-9:_%-]{1,64}$'; then
-            echo "Invalid prefix: must match ^[A-Za-z0-9:_%-]{1,64}$" >&2
-            exit 1
-          fi
 
       - name: Purge cache entries
         env:
@@ -82,3 +82,12 @@ jobs:
           # server clears it on SIGHUP.
           $SSH "cd /opt/pypx && docker compose kill -s HUP api"
           echo "Cleared the API's memory cache"
+
+      # Cloudflare can refill a purged URL at once, so clear the origin first.
+      - name: Purge Cloudflare edge cache
+        timeout-minutes: 1
+        env:
+          PREFIX: ${{ inputs.prefix }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_CACHE_PURGE_TOKEN: ${{ secrets.CLOUDFLARE_CACHE_PURGE_TOKEN }}
+        run: python3 scripts/purge_cloudflare_cache.py

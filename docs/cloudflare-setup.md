@@ -67,9 +67,15 @@ Create these rules to control what gets cached at the edge. Cloudflare applies e
 - Search needs no rule: nothing marks `/api/search` eligible, so Cloudflare never caches it. Do not widen Rule 1 to `/api/` without adding a bypass for `/api/search` after it.
 - `/_nuxt/*` needs no rule: Cloudflare caches those script and style files by default and Nuxt sends `public, max-age=31536000, immutable`.
 - The docs routes (`/docs`, `/docs/status`, `/docs.txt`, `/docs/{symbol}`, `/symbols.txt`) name no version, so the API answers them with `max-age=3600` for browsers, and the edge does not hold them.
-- **The Invalidate Cache workflow does not purge Cloudflare.** It clears the API's own cache, so once Rule 1 exists a purged package page or `/api/popular` answer is still served from the edge until its edge time runs out. After invalidating, purge the edge too: **Caching → Configuration → Purge Cache → Custom Purge** with the URLs, or **Purge Everything**. Doing it from the workflow needs a Cloudflare API token, a new secret, and is not built.
 
 See "AI agent traffic" below for the `/llms.txt` cache rule.
+
+### Invalidate Cache workflow setup
+
+- Create a [custom Cloudflare API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with only the **Cache Purge** zone permission, limited to the **pypx.app** zone. Save it as the GitHub Actions repository secret `CLOUDFLARE_CACHE_PURGE_TOKEN`.
+- Store the [pypx.app Zone ID](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/#copy-your-zone-id), not the Account ID, as the repository variable `CLOUDFLARE_ZONE_ID`. The token does not need permission to look up zones.
+
+[Invalidate Cache](architecture/caching.md#invalidating-the-cache) clears the origin first and then uses [Cloudflare purge by prefix](https://developers.cloudflare.com/cache/how-to/purge-cache/purge_by_prefix/) for the affected API route families. It does not purge the whole zone. If Cloudflare rejects a purge after the origin was cleared, correct the settings and rerun, or use **Caching → Configuration → Purge Cache → Custom Purge → Prefix** with `pypx.app/api/packages/` or `pypx.app/api/popular` as applicable.
 
 ## AI agent traffic (REQUIRED end-state)
 
