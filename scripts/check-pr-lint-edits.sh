@@ -4,12 +4,12 @@
 #
 # GitHub reads a commit as failing while it carries a cancelled check run, even
 # after a newer run of the same check passed. PR Lint runs on each push and on
-# each title or description edit. Its concurrency group cancelled the run in
-# progress, so a description edited seconds after a push left the pull request
-# red although its title passed. This edits the description of an open pull
-# request twice in a row, ending as it was. Both edits start PR Lint runs on the
-# same head commit, as a push and an edit do. It then waits for those runs and
-# checks that each one passed.
+# each title or description edit. A concurrency group that cancels the run in
+# progress would leave a pull request red, although its title passes, whenever
+# its description is edited seconds after a push. This edits the description of
+# an open pull request twice in a row, ending as it was. Both edits start PR
+# Lint runs on the same head commit, as a push and an edit do. It then waits for
+# those runs and checks that each one passed.
 #
 # Runs against GitHub, with the PR Lint workflow on the pull request's branch.
 # The title must already pass PR Lint. Needs gh signed in with permission to
