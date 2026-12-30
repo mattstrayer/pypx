@@ -60,7 +60,9 @@ api (healthy) → [web (healthy), caddy]
 
 ```
 {$DOMAIN:localhost} {
-    tls internal   # in every environment; Cloudflare runs in Full, not Full (strict)
+    tls internal {
+        import {$CADDY_ORIGIN_PULLS:origin_pulls_off}
+    }
 
     header {
         X-Content-Type-Options nosniff
@@ -82,7 +84,7 @@ Caddy sets no `Content-Security-Policy` on pages. The web server sets it ([`web/
 
 Caddy trusts Cloudflare's IP ranges (the full CIDR list is in the Caddyfile global block) and takes the visitor's address from `CF-Connecting-IP` only for connections from them. Each proxied request carries `X-Real-IP` set by Caddy, and the client's own `CF-Connecting-IP` is removed. The API rate-limits on `X-Real-IP`, or on the visitor address the web server forwards for page renders (see `api.md`); the web server reads that address from `X-Real-IP` too.
 
-A DigitalOcean cloud firewall allows ports 80 and 443 from Cloudflare's ranges only, so the origin cannot be reached around Cloudflare; see "Close the origin" in `docs/cloudflare-setup.md`.
+A DigitalOcean cloud firewall allows ports 80 and 443 from Cloudflare's ranges only. Those ranges do not distinguish zones. Set `CADDY_ORIGIN_PULLS=origin_pulls_required` and install the dedicated zone CA so Caddy accepts HTTPS only with a verified zone client certificate. See [Close the origin](../cloudflare-setup.md#close-the-origin) for activation and rollback.
 
 ## Cloudflare Configuration
 
@@ -97,7 +99,7 @@ See `docs/cloudflare-setup.md` for the full setup guide. Key settings:
 
 The other package routes (`/api/packages/{name}/stats`, `/security`, `/changelog`, `/docs` and so on), search, HTML pages and `/_nuxt/*` have no rule: the API's own cache serves the package routes, search and HTML are not cached, and Cloudflare already caches the hashed `/_nuxt/*` files.
 
-**SSL/TLS:** Full mode — Cloudflare ↔ origin uses HTTPS with Caddy's internal-CA certificate, which Cloudflare does not validate. Full (strict) needs an Origin CA certificate in Caddy first.
+**SSL/TLS:** Full mode — Cloudflare encrypts the origin connection but does not validate Caddy's internal server certificate. Zone-level Authenticated Origin Pulls separately lets Caddy authenticate Cloudflare's client connection.
 
 **WAF:** Bot management enabled, DDoS protection on.
 
@@ -146,8 +148,8 @@ The workflow copies `release.sh` to `/opt/pypx` first and runs `release.sh --kee
 4. Stops here, as in step 1, when `.search-rollback/` already holds a complete copy, which is the index of a release whose rollback did not finish: replacing it could destroy the only index the older api can use, and a release that keeps the api image would start that older api on the converted index. The lines below put it back. While the api image changes, it also checks that the `api_data` volume has room to copy the search index: twice the index plus 50 MiB free (`INDEX_FLOOR_MB` changes the 50). Without room it stops here, as in step 1, and says so.
 5. While the api image changes, stops the api and copies `pypx.db-search` with its `-wal` and `-shm` files to `.search-rollback/` in the volume, then compares the copies. A release can convert the index in place, and the api of the release before it then runs on the converted index: it rebuilds its search table but ignores every package it ingests afterwards, because the converted table needs a column that api does not write. A release that keeps the api image skips the room check of step 4 and the copy of step 6, because that api cannot change the index.
 6. When the API image changes and supports database preparation, runs that image in a one-off container under the API user with the same volume and resource limits. `pypx-api prepare-databases` opens and closes the cache and search databases without starting the server or its background workers, and deletes the cached docs, diff and diffjson results of an older docs extractor version, which the server would otherwise delete in the background while its readiness check needs a cache write. The cache migrations are additive, and a rollback after the purge only rebuilds those results on demand; the search conversion is protected by the copy from step 6. Preparation logs the time each step takes. If preparation fails or reaches its separate 10-minute limit, the one-off exits and the previous release is restored before the new API service is started. Older images, such as a historical tag used for a manual rollback, skip this step.
-7. Runs `docker compose up -d --wait`. Compose recreates only services whose image or configuration changed. Caddy takes only `DOMAIN` from `.env`, so a new release leaves it running; the one release that first ships this setting recreates it once. `release.sh` reloads Caddy in place when the Caddyfile changed.
-8. Requests `/`, `/api/health` and `/api/search?q=requests` through Caddy on the droplet (`curl --resolve pypx.app:443:127.0.0.1`).
+7. Runs `docker compose up -d --wait`. Compose recreates only services whose image or configuration changed. Caddy receives only `DOMAIN` and `CADDY_ORIGIN_PULLS` from `.env`, so changing the app images alone leaves Caddy running. `release.sh` reloads Caddy in place when the Caddyfile changed.
+8. Requests `/`, `/api/health` and `/api/search?q=requests` through Cloudflare. Keep these routes out of edge cache rules so they exercise the deployed origin. This also checks the edge-to-origin TLS path when Authenticated Origin Pulls is enabled; a Cloudflare outage can fail the release probe. The isolated release test substitutes its local Caddy and CA.
 9. On success, makes the staged directory the last good config with one rename of `.applied/current`, so the compose file, Caddyfile and image references of the release before stay together until those of the new release are recorded. Then removes `.applied/images.previous`, `.search-rollback/`, the older config directories, and the api and web images of every release but the new and the previous one; a removal that fails only prints a warning and never fails a release that is recorded. When the rename fails the release is rolled back, because a release that runs without being recorded would leave the next rollback with the wrong files.
 10. On any failure, restores the previous image references (those in the override file, or those the running containers were started from when it has none), compose file, Caddyfile and search index, waits for health, repeats the probe and exits non-zero. The workflow stops there, so `latest` and the GitHub release do not move. The log says `Rollback failed` when the previous release does not come back either. When the references or the compose file and Caddyfile cannot be put back, it restores no index and recreates no service, because they would run under files it could not restore. If database preparation had not started, it starts the containers it stopped by their ids, without reading the compose file. Otherwise it leaves the previous API stopped so it cannot write to an index that may already be converted. It names the override or the config to put back by hand: `.applied/images.previous` and the directory `.applied/current` names. It also names `.search-rollback/` if that holds an index to put back by hand.
 
@@ -184,7 +186,7 @@ done
 sync'; }; } &&
 docker compose up -d --wait &&
 docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile &&
-curl --fail --silent --insecure --resolve pypx.app:443:127.0.0.1 https://pypx.app/api/health &&
+curl --fail --silent --show-error --max-time 15 https://pypx.app/api/health &&
 vol 'rm -rf /data/.search-rollback'
 ```
 
@@ -217,7 +219,7 @@ The workflows write `DROPLET_HOST_KEY` to `known_hosts` and connect with `Strict
 
 ## Container hardening
 
-`deploy/docker-compose.prod.yml` runs every container with a read-only root filesystem and a `/tmp` tmpfs, all capabilities dropped, `no-new-privileges` and a process limit. Caddy adds back `NET_BIND_SERVICE` to bind ports 80 and 443, and receives only `DOMAIN`, not the API tokens. The API image runs as uid 10001 and the web image as `node`.
+`deploy/docker-compose.prod.yml` runs every container with a read-only root filesystem and a `/tmp` tmpfs, all capabilities dropped, `no-new-privileges` and a process limit. Caddy adds back `NET_BIND_SERVICE` to bind ports 80 and 443; it does not receive the API tokens or the zone's client private key. The API image runs as uid 10001 and the web image as `node`.
 
 A new `api_data` volume takes its owner from `/data` in the API image.
 

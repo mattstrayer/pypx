@@ -239,6 +239,8 @@ jobs:
       # does not show that a client cannot forge it.
       - name: Client IP handling
         run: scripts/check-caddy-client-ip.sh
+      - name: Zone-level Authenticated Origin Pulls
+        run: scripts/check-caddy-origin-pulls.sh
       # The web server owns each page's policy and its script nonce. A policy
       # from Caddy on the same route, or one allowing 'unsafe-inline' scripts,
       # would undo it.
