@@ -24,7 +24,7 @@ type SecurityResponse struct {
 
 // SecurityHandler serves vulnerability data from OSV.dev.
 type SecurityHandler struct {
-	pkg   packageFetcher
+	pkg   *PackageHandler
 	osv   *osv.Client
 	cache cache.Cacher
 }
@@ -32,7 +32,7 @@ type SecurityHandler struct {
 // NewSecurityHandler creates a new SecurityHandler. pkg confirms that a
 // package and version exist before a request spends an OSV call and a
 // permanent cache row on them.
-func NewSecurityHandler(osvClient *osv.Client, c cache.Cacher, pkg packageFetcher) *SecurityHandler {
+func NewSecurityHandler(osvClient *osv.Client, c cache.Cacher, pkg *PackageHandler) *SecurityHandler {
 	return &SecurityHandler{osv: osvClient, cache: c, pkg: pkg}
 }
 
@@ -99,6 +99,7 @@ func (h *SecurityHandler) resolveVersion(w http.ResponseWriter, r *http.Request,
 	if version == "" {
 		return pkg.Info.Version, true
 	}
+	pkg, _ = h.pkg.withReleases(r.Context(), name, pkg)
 	if _, released := pkg.Releases[version]; !released && len(pkg.Releases) > 0 {
 		http.Error(w, "version does not exist: "+version, http.StatusBadRequest)
 		return "", false

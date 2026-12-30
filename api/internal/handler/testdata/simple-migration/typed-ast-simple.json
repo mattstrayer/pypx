@@ -1,0 +1,10 @@
+{
+  "meta": {"_last-serial":18758482,"api-version":"1.4"},
+  "name": "typed-ast",
+  "versions": ["0.5","0.5.1"],
+  "files": [
+    {"filename":"typed-ast-0.5.tar.gz","hashes":{"sha256":"e765508253e15a0eac839d167708a8732e79d87558e9be2c4fbecdc50360b673"},"requires-python":null,"size":162178,"upload-time":"2016-04-28T20:50:27.657830Z","url":"https://files.pythonhosted.org/packages/f1/13/cc751312c354414bac07601ece7d76e25584a6ddad8fa54e96f02078e3ab/typed-ast-0.5.tar.gz","yanked":false},
+    {"filename":"typed-ast-0.5.1.tar.gz","hashes":{"sha256":"0c1659cacccc18217b34d15774310b2ef784a6cc658394507472bc562d25c406"},"requires-python":null,"size":180886,"upload-time":"2016-04-28T21:13:30.789196Z","url":"https://files.pythonhosted.org/packages/c7/9b/a8abc80ad86cc2b90d42c2b5be5a7730054e92be417a90c144856401ecef/typed-ast-0.5.1.tar.gz","yanked":false},
+    {"filename":"typed_ast-0.5.1-cp35-cp35m-macosx_10_11_x86_64.whl","hashes":{"sha256":"fd472ed8a790232dc6ee5934d2d49ca35fa93aa61248bb774398b1221d1530a9"},"requires-python":null,"size":204282,"upload-time":"2016-06-01T18:49:13.930657Z","url":"https://files.pythonhosted.org/packages/8f/b3/95d48d1c7c9a3b7366ee03931f1ef8cd869b8f568943e8affa69cb794b6b/typed_ast-0.5.1-cp35-cp35m-macosx_10_11_x86_64.whl","yanked":false}
+  ]
+}

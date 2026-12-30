@@ -72,10 +72,11 @@ func parseNames(raw string) ([]string, string) {
 
 // build assembles a CompareInput for the given package names. It fans out
 // per-package fetches in parallel and preserves input order.
-func (h *CompareHandler) build(ctx context.Context, names []string) *textfmt.CompareInput {
+func (h *CompareHandler) build(ctx context.Context, names []string) (*textfmt.CompareInput, bool) {
 	type slot struct {
 		input   *textfmt.ComparePackageInput
 		skipped *textfmt.SkippedPackage
+		stale   bool
 	}
 	results := make([]slot, len(names))
 	// Every slot starts as a failure, so a package whose goroutine panicked is
@@ -94,7 +95,9 @@ func (h *CompareHandler) build(ctx context.Context, names []string) *textfmt.Com
 	wg.Wait()
 
 	in := &textfmt.CompareInput{}
+	fresh := true
 	for _, res := range results {
+		fresh = fresh && !res.stale
 		if res.skipped != nil {
 			in.Skipped = append(in.Skipped, *res.skipped)
 		}
@@ -102,7 +105,7 @@ func (h *CompareHandler) build(ctx context.Context, names []string) *textfmt.Com
 			in.Packages = append(in.Packages, *res.input)
 		}
 	}
-	return in
+	return in, fresh
 }
 
 // Get handles GET /api/compare.txt?pkgs=a,b,c.
@@ -113,9 +116,9 @@ func (h *CompareHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	in := h.build(r.Context(), names)
+	in, fresh := h.build(r.Context(), names)
 
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", packageCacheControl(fresh))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(textfmt.FormatCompare(in))) //nolint:errcheck
 }
@@ -129,9 +132,9 @@ func (h *CompareHandler) GetJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	in := h.build(r.Context(), names)
+	in, fresh := h.build(r.Context(), names)
 
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", packageCacheControl(fresh))
 	w.Header().Set("Content-Type", "application/json")
 	if err := jsonEncode(w, compareResponse(in)); err != nil {
 		// Header already sent; nothing useful to do here.
@@ -145,8 +148,9 @@ func (h *CompareHandler) GetJSON(w http.ResponseWriter, r *http.Request) {
 func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct {
 	input   *textfmt.ComparePackageInput
 	skipped *textfmt.SkippedPackage
+	stale   bool
 }) {
-	resp, err := h.pkg.FetchPackage(ctx, name)
+	resp, fresh, err := h.pkg.fetchPackageWithReleases(ctx, name)
 	if err != nil {
 		switch {
 		case errors.Is(err, pypi.ErrNotFound):
@@ -159,6 +163,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 		return
 	}
 
+	out.stale = !fresh
 	pkg := buildPackageMetadata(resp)
 	row := textfmt.ComparePackageInput{
 		Name:             pkg.Name,

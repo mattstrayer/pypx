@@ -209,7 +209,8 @@ type DocsHandler struct {
 	stubs func(ctx context.Context, name, version string) (stubIndex, string)
 	// worker runs each extraction in a child process. Nil extracts in this process,
 	// which only tests and the worker itself do.
-	worker *extractionWorker
+	worker        *extractionWorker
+	releaseSource ReleaseSource
 }
 
 // DocsOption changes how NewDocsHandler builds a DocsHandler.
@@ -817,32 +818,33 @@ func (h *DocsHandler) findStubs(ctx context.Context, name, version string) (stub
 	if h.stubs != nil {
 		return h.stubs(ctx, name, version)
 	}
-	return resolveStubs(ctx, h.pypi, pypi.NormalizeName(name), version)
+	return resolveStubs(ctx, releaseReader{client: h.pypi, cache: h.cache, source: h.releaseSource}, pypi.NormalizeName(name), version)
 }
 
 // resolveStubs fetches and parses a stub package for the given source package.
 // Returns the populated stubIndex and the stub package name used (empty if none).
 // All failures are silent — stubs are best-effort enrichment only.
-func resolveStubs(ctx context.Context, pypiClient *pypi.Client, pkgName, sourceVersion string) (stubIndex, string) {
+func resolveStubs(ctx context.Context, reader releaseReader, pkgName, sourceVersion string) (stubIndex, string) {
 	stubPkgName, ok := lookupStubPackage(pkgName)
 	if !ok {
 		return stubIndex{}, ""
 	}
 
-	stubPyPI, err := pypiClient.FetchPackage(ctx, stubPkgName)
+	stubPyPI, err := reader.client.FetchPackage(ctx, stubPkgName)
 	if err != nil {
 		log.Printf("stubs: failed to fetch %s metadata: %v", stubPkgName, err)
 		return stubIndex{}, ""
 	}
 
+	releases, _ := reader.read(ctx, stubPkgName, stubPyPI.Releases)
 	sourceMajor := strings.SplitN(sourceVersion, ".", 2)[0]
-	stubVersion := resolveStubVersion(stubPyPI.Releases, sourceMajor)
+	stubVersion := resolveStubVersion(releases, sourceMajor)
 	if stubVersion == "" {
 		log.Printf("stubs: no releases found for %s", stubPkgName)
 		return stubIndex{}, ""
 	}
 
-	stubPkg, err := fetchStubPackage(ctx, stubPkgName, stubPyPI.Releases, stubVersion)
+	stubPkg, err := fetchStubPackage(ctx, stubPkgName, releases, stubVersion)
 	if err != nil {
 		log.Printf("stubs: failed to extract %s@%s: %v", stubPkgName, stubVersion, err)
 		return stubIndex{}, ""

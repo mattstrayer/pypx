@@ -62,17 +62,18 @@ const (
 // extractionWorker runs each extraction in a child process of the API binary.
 type extractionWorker struct {
 	// exe is the binary to start. It is the running server's own.
-	exe    string
-	memory uint64 // MiB
-	cpu    time.Duration
+	exe           string
+	memory        uint64 // MiB
+	cpu           time.Duration
+	releaseSource ReleaseSource
 }
 
 // WithExtractionWorker makes the handler extract every release in a child process
 // that runs the binary at exe with DocsWorkerCommand. A defect in the extraction
 // then ends the child, not the API.
-func WithExtractionWorker(exe string) DocsOption {
+func WithExtractionWorker(exe string, source ReleaseSource) DocsOption {
 	return func(h *DocsHandler) {
-		h.worker = &extractionWorker{exe: exe, memory: workerMemoryMiB, cpu: workerCPULimit}
+		h.worker = &extractionWorker{exe: exe, memory: workerMemoryMiB, cpu: workerCPULimit, releaseSource: source}
 	}
 }
 
@@ -88,6 +89,7 @@ func (w *extractionWorker) run(ctx context.Context, name, version string) ([]byt
 			DocsWorkerCommand,
 			"-memory", strconv.FormatUint(w.memory, 10),
 			"-cpu", w.cpu.String(),
+			"-releases-source", string(w.releaseSource),
 			"--", name, version,
 		},
 		Env:        workerEnv(os.Environ()),
@@ -195,8 +197,14 @@ func runDocsWorker(args []string, stdout, stderr io.Writer, newHandler func() *D
 	flags.SetOutput(stderr)
 	memory := flags.Uint64("memory", 0, "memory limit in MiB")
 	cpu := flags.Duration("cpu", 0, "processor time limit")
+	sourceFlag := flags.String("releases-source", "json", "PyPI release source")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 2 || *memory == 0 || *cpu <= 0 {
-		_, _ = fmt.Fprintf(stderr, "usage: %s -memory MiB -cpu DURATION [--] name version\n", DocsWorkerCommand)
+		_, _ = fmt.Fprintf(stderr, "usage: %s -memory MiB -cpu DURATION [-releases-source json|compare|simple] [--] name version\n", DocsWorkerCommand)
+		return workerExitUsage
+	}
+	source, err := ParseReleaseSource(*sourceFlag)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
 		return workerExitUsage
 	}
 	name, version := flags.Arg(0), flags.Arg(1)
@@ -209,6 +217,7 @@ func runDocsWorker(args []string, stdout, stderr io.Writer, newHandler func() *D
 	log.SetFlags(0)
 
 	h := newHandler()
+	h.releaseSource = source
 	ctx := context.Background()
 	stubs, stubPkgName := h.findStubs(ctx, name, version)
 	resp, err := h.buildResponse(ctx, name, version, stubs, stubPkgName)

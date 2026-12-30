@@ -41,7 +41,7 @@ func (h *PackageHandler) GetReleaseFileLinks(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	pkg, err := h.fetchPackage(r.Context(), name)
+	pkg, releasesFresh, err := h.fetchPackageWithReleases(r.Context(), name)
 	if errors.Is(err, pypi.ErrNotFound) {
 		http.Error(w, "package not found", http.StatusNotFound)
 		return
@@ -83,7 +83,7 @@ func (h *PackageHandler) GetReleaseFileLinks(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to encode response", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Cache-Control", packageCacheControl(entry.Fresh))
+	w.Header().Set("Cache-Control", packageCacheControl(entry.Fresh && releasesFresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
