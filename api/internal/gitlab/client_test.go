@@ -91,14 +91,13 @@ func TestGitLabClient_FetchReleases(t *testing.T) {
 	}
 }
 
-func TestGitLabClient_FetchRawFile(t *testing.T) {
+func TestGitLabClient_MissingChangelogUsesOneTreeRequest(t *testing.T) {
+	var requests, trees atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rawPath := r.URL.RawPath
-		if rawPath == "" {
-			rawPath = r.URL.Path
-		}
-		if rawPath == "/api/v4/projects/user%2Frepo/repository/files/CHANGELOG.md/raw" {
-			fmt.Fprint(w, "## 1.0.0\ncontent")
+		requests.Add(1)
+		if r.URL.EscapedPath() == "/api/v4/projects/group%2Fsub%2Frepo/repository/tree" {
+			trees.Add(1)
+			fmt.Fprint(w, `[{"name":"README.md","type":"blob"}]`)
 			return
 		}
 		http.NotFound(w, r)
@@ -106,14 +105,56 @@ func TestGitLabClient_FetchRawFile(t *testing.T) {
 	defer srv.Close()
 
 	c := gitlab.NewClient(gitlab.WithBaseURL(srv.URL))
-	content, filename, err := c.FetchRawFile(context.Background(), "user/repo", []string{"CHANGELOG.md", "CHANGES.md"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	entries, err := gitlab.NewFileSource(c, "group/sub/repo").Fetch(t.Context())
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("missing file: entries = %v, err = %v", entries, err)
 	}
-	if filename != "CHANGELOG.md" {
-		t.Errorf("filename = %q, want CHANGELOG.md", filename)
+	if calls, listings := requests.Load(), trees.Load(); calls != 1 || listings != 1 {
+		t.Errorf("GitLab file lookup made %d requests (%d tree listings), want one tree listing and no probes", calls, listings)
 	}
-	_ = content
+}
+
+func TestGitLabClient_FetchRawFile(t *testing.T) {
+	for _, paginated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paginated=%t", paginated), func(t *testing.T) {
+			const content = "## 1.0.0\ncontent"
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				switch r.URL.EscapedPath() {
+				case "/api/v4/projects/group%2Fsub%2Frepo/repository/tree":
+					if r.URL.Query().Get("page") == "1" && paginated {
+						w.Header().Set("X-Next-Page", "2")
+						fmt.Fprint(w, `[{"name":"CHANGES.md","type":"blob"},{"name":"CHANGELOG.md","type":"tree"}]`)
+						return
+					}
+					fmt.Fprint(w, `[{"name":"CHANGES.md","type":"blob"},{"name":"Changelog.MD","type":"blob"}]`)
+				case "/api/v4/projects/group%2Fsub%2Frepo/repository/files/Changelog.MD/raw":
+					if r.URL.Query().Get("ref") != "HEAD" {
+						t.Error("file read did not target the default branch")
+					}
+					fmt.Fprint(w, content)
+				default:
+					t.Errorf("unexpected request: %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			c := gitlab.NewClient(gitlab.WithBaseURL(srv.URL))
+			got, name, err := c.FetchRawFile(t.Context(), "group/sub/repo", []string{"CHANGELOG.md", "CHANGES.md"})
+			if err != nil || name != "Changelog.MD" || got != content {
+				t.Fatalf("got %q, %q, %v; want %q, %q, nil", got, name, err, content, "Changelog.MD")
+			}
+			want := int32(2)
+			if paginated {
+				want++
+			}
+			if n := requests.Load(); n != want {
+				t.Errorf("requests = %d, want %d", n, want)
+			}
+		})
+	}
 }
 
 // Any package can name a GitLab project holding a huge changelog. A file over
@@ -123,15 +164,15 @@ func TestGitLabClient_FetchRawFile_OversizedFileIsRefused(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		rawPath := r.URL.RawPath
-		if rawPath == "" {
-			rawPath = r.URL.Path
-		}
-		if rawPath == "/api/v4/projects/user%2Frepo/repository/files/CHANGELOG.md/raw" {
+		switch r.URL.EscapedPath() {
+		case "/api/v4/projects/user%2Frepo/repository/tree":
+			fmt.Fprint(w, `[{"name":"CHANGELOG.md","type":"blob"},{"name":"CHANGES.md","type":"blob"}]`)
+		case "/api/v4/projects/user%2Frepo/repository/files/CHANGELOG.md/raw":
 			fmt.Fprint(w, strings.Repeat("x", changelog.MaxFileBytes+1))
-			return
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+			http.NotFound(w, r)
 		}
-		fmt.Fprint(w, "## 1.0.0\nsmall")
 	}))
 	defer srv.Close()
 
@@ -144,8 +185,8 @@ func TestGitLabClient_FetchRawFile_OversizedFileIsRefused(t *testing.T) {
 	if content != "" || filename != "" {
 		t.Errorf("got content of %d bytes and filename %q, want none", len(content), filename)
 	}
-	if n := requests.Load(); n != 1 {
-		t.Errorf("client made %d requests, want 1 (no fallback to CHANGES.md)", n)
+	if n := requests.Load(); n != 2 {
+		t.Errorf("client made %d requests, want a listing and one file read (no fallback to CHANGES.md)", n)
 	}
 }
 
@@ -229,8 +270,8 @@ func TestGitLabClient_BreakerOpensOn5xx(t *testing.T) {
 	c := gitlab.NewClient(gitlab.WithBaseURL(srv.URL))
 
 	for i := 0; i < 5; i++ {
-		if _, err := c.FetchTags(context.Background(), "user/repo"); err != nil {
-			t.Fatalf("call %d: unexpected error: %v", i, err)
+		if _, err := c.FetchTags(t.Context(), "user/repo"); err == nil || errors.Is(err, circuitbreaker.ErrOpen) {
+			t.Fatalf("call %d: err = %v, want upstream 500", i, err)
 		}
 	}
 	if got := atomic.LoadInt32(&hits); got != 5 {

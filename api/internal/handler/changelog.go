@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -64,6 +65,7 @@ type changelogResult struct {
 // built while a source failed is served but not stored as the 7-day answer.
 func (h *ChangelogHandler) fetchChangelog(ctx context.Context, name string) (changelogResult, error) {
 	cacheKey := "changelog:" + pypi.NormalizeName(name)
+	revalidationKey := cacheKey + ":http"
 
 	resp, entry, err := cache.LoadJSON(ctx, h.cache, cacheKey, changelogTTL, func(ctx context.Context) (ChangelogResponse, bool, error) {
 		// Fetch PyPI package info to get project URLs.
@@ -71,7 +73,31 @@ func (h *ChangelogHandler) fetchChangelog(ctx context.Context, name string) (cha
 		if err != nil {
 			return ChangelogResponse{}, false, err
 		}
-		resp, incomplete := h.buildResponse(ctx, pypiResp.Info.Name, pypiResp.Info.ProjectURLs)
+		var previous map[string]changelog.Representation
+		var cached struct{ Source string }
+		if data, fresh, err := h.cache.Get(cacheKey, changelogTTL); err == nil && data != nil && !fresh {
+			if err := json.Unmarshal(data, &cached); err != nil {
+				cached.Source = ""
+			}
+			if data, _, err := h.cache.Get(revalidationKey, changelogTTL); err == nil && data != nil {
+				if err := json.Unmarshal(data, &previous); err != nil {
+					previous = nil
+				}
+			}
+		}
+		ctx, reads := changelog.WithRevalidation(ctx, previous)
+		resp, incomplete := h.buildResponse(ctx, pypiResp.Info.Name, pypiResp.Info.ProjectURLs, cached.Source)
+		if !incomplete {
+			// Keep upstream representations out of the public response. Both keys
+			// share the changelog prefix so a cache purge removes the two together.
+			if snapshot := reads.Snapshot(); len(snapshot) > 0 {
+				if data, err := json.Marshal(snapshot); err == nil {
+					_ = h.cache.Set(revalidationKey, data, changelogTTL)
+				}
+			} else if len(previous) > 0 {
+				_ = h.cache.Delete(revalidationKey)
+			}
+		}
 		return resp, incomplete, nil
 	})
 	if err != nil {
@@ -140,19 +166,23 @@ func (h *ChangelogHandler) GetText(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(body)) //nolint:errcheck
 }
 
-// buildResponse constructs a ChangelogResponse from the repository's releases,
-// then its changelog file, then its tags. incomplete is true when a source
-// failed or ctx ended, so the response may lack what a later try would find.
-func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, projectURLs map[string]string) (resp ChangelogResponse, incomplete bool) {
+func changelogRegistry(previousSource string, releases, file, tags changelog.Source) *changelog.Registry {
+	if previousSource == releases.Name() {
+		// The cold build may have cancelled the losing file read before saving
+		// validators. Don't spend a request on that fallback unless needed.
+		return changelog.NewRegistry(releases).Then(file).Then(tags)
+	}
+	return changelog.NewRegistry(releases, file).Then(tags)
+}
+
+// buildResponse takes the first usable result by priority: releases, file,
+// tags. An incomplete answer is missing data a later try could find.
+func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, projectURLs map[string]string, previousSource string) (resp ChangelogResponse, incomplete bool) {
 	// Detect GitHub.
 	if owner, repo, ok := gh.ExtractGitHubRepo(projectURLs); ok {
 		repoURL := "https://github.com/" + owner + "/" + repo
-		// Tags cost a request per release, so they are consulted only when the
-		// releases and the changelog file have nothing.
-		reg := changelog.NewRegistry(
-			gh.NewReleasesSource(h.github, owner, repo),
-			gh.NewFileSource(h.github, owner, repo),
-		).Then(gh.NewTagsSource(h.github, owner, repo))
+		reg := changelogRegistry(previousSource, gh.NewReleasesSource(h.github, owner, repo),
+			gh.NewFileSource(h.github, owner, repo), gh.NewTagsSource(h.github, owner, repo))
 		result := reg.Fetch(ctx)
 
 		// Render markdown bodies to HTML.
@@ -168,10 +198,8 @@ func (h *ChangelogHandler) buildResponse(ctx context.Context, pkgName string, pr
 
 	// Detect GitLab.
 	if projectPath, repoURL, ok := gitlab.ExtractGitLabRepo(projectURLs); ok {
-		reg := changelog.NewRegistry(
-			gitlab.NewReleasesSource(h.gitlab, projectPath),
-			gitlab.NewFileSource(h.gitlab, projectPath),
-		).Then(gitlab.NewTagsSource(h.gitlab, projectPath))
+		reg := changelogRegistry(previousSource, gitlab.NewReleasesSource(h.gitlab, projectPath),
+			gitlab.NewFileSource(h.gitlab, projectPath), gitlab.NewTagsSource(h.gitlab, projectPath))
 		result := reg.Fetch(ctx)
 		entries := renderHTML(result.Entries)
 

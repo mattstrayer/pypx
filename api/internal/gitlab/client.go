@@ -125,9 +125,9 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	var resp *http.Response
 	err = c.breaker.Do(ctx, func() (bool, error) {
 		var err error
-		resp, err = c.httpClient.Do(req)
+		resp, err = changelog.ConditionalGET(req, c.httpClient.Do)
 		if err != nil {
-			return false, err
+			return errors.Is(err, changelog.ErrNotModified), err
 		}
 		return circuitbreaker.HealthyStatus(resp.StatusCode), nil
 	})
@@ -144,7 +144,14 @@ var tagVersionRE = regexp.MustCompile(`^v?\d+\.\d[\d.a-zA-Z\-]*$`)
 
 // FetchReleases fetches GitLab releases for the given project path.
 func (c *Client) FetchReleases(ctx context.Context, projectPath string) ([]Release, error) {
-	resp, err := c.get(ctx, fmt.Sprintf("/api/v4/projects/%s/releases", c.encodedPath(projectPath)))
+	path := fmt.Sprintf("/api/v4/projects/%s/releases", c.encodedPath(projectPath))
+	return changelog.Revalidate(ctx, c.baseURL+path, func(ctx context.Context) ([]Release, error) {
+		return c.fetchReleases(ctx, path, projectPath)
+	})
+}
+
+func (c *Client) fetchReleases(ctx context.Context, path, projectPath string) ([]Release, error) {
+	resp, err := c.get(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -181,49 +188,123 @@ func (c *Client) FetchReleases(ctx context.Context, projectPath string) ([]Relea
 	return releases, nil
 }
 
-// FetchRawFile fetches the first file in candidates that exists in the repo.
-// It returns changelog.ErrFileTooLarge when that file is over the size cap.
-// NOTE: Do NOT use defer inside the loop — bodies are closed explicitly before continue.
+// FetchRawFile lists the root and reads the first candidate that exists,
+// matched without regard to case. An oversized file is not replaced by a
+// lower-priority candidate.
 func (c *Client) FetchRawFile(ctx context.Context, projectPath string, candidates []string) (content, filename string, err error) {
-	for _, name := range candidates {
-		path := fmt.Sprintf("/api/v4/projects/%s/repository/files/%s/raw?ref=HEAD",
-			c.encodedPath(projectPath), url.PathEscape(name))
+	root := fmt.Sprintf("/api/v4/projects/%s/repository", c.encodedPath(projectPath))
+	name, err := c.findChangelog(ctx, root, candidates)
+	if err != nil || name == "" {
+		return "", "", err
+	}
+	path := fmt.Sprintf("%s/files/%s/raw?ref=HEAD", root, url.PathEscape(name))
+	body, err := changelog.Revalidate(ctx, c.baseURL+path, func(ctx context.Context) (*string, error) {
 		resp, err := c.get(ctx, path)
 		if err != nil {
-			continue
+			return nil, err
 		}
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode == http.StatusNotFound {
-			_ = resp.Body.Close()
-			continue
+			return nil, nil
 		}
 		if resp.StatusCode != http.StatusOK {
-			_ = resp.Body.Close()
-			continue
+			return nil, fmt.Errorf("file returned %d", resp.StatusCode)
 		}
-		content, err := changelog.ReadFile(resp.Body)
-		_ = resp.Body.Close()
-		if errors.Is(err, changelog.ErrFileTooLarge) {
-			// Stop here: a later candidate would be a different file, and the
-			// project has already shown it holds an oversized one.
-			return "", "", fmt.Errorf("gitlab: %s/%s: %w", projectPath, name, err)
-		}
-		if err != nil {
-			continue
-		}
-		return content, name, nil
+		text, err := changelog.ReadFile(resp.Body)
+		return &text, err
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("gitlab: %s/%s: %w", projectPath, name, err)
 	}
-	return "", "", nil
+	if body == nil {
+		return "", "", nil
+	}
+	return *body, name, nil
+}
+
+type treePage struct {
+	Entries []struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+	More bool
+}
+
+func (c *Client) findChangelog(ctx context.Context, root string, candidates []string) (string, error) {
+	const perPage, maxPages = 100, 10
+	var best string
+	rank := len(candidates)
+	for page := 1; page <= maxPages && rank > 0; page++ {
+		path := fmt.Sprintf("%s/tree?per_page=%d&page=%d", root, perPage, page)
+		listing, err := changelog.Revalidate(ctx, c.baseURL+path, func(ctx context.Context) (treePage, error) {
+			return c.fetchTreePage(ctx, path, perPage)
+		})
+		if err != nil {
+			return "", err
+		}
+		for i, candidate := range candidates[:rank] {
+			for _, entry := range listing.Entries {
+				if entry.Type == "blob" && strings.EqualFold(entry.Name, candidate) {
+					best, rank = entry.Name, i
+					break
+				}
+			}
+			if rank == i {
+				break
+			}
+		}
+		if !listing.More || rank == 0 {
+			return best, nil
+		}
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	// A partial listing cannot settle whether a better candidate exists.
+	return "", fmt.Errorf("gitlab: repository tree exceeds %d pages", maxPages)
+}
+
+func (c *Client) fetchTreePage(ctx context.Context, path string, perPage int) (treePage, error) {
+	resp, err := c.get(ctx, path)
+	if err != nil {
+		return treePage{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
+		return treePage{}, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return treePage{}, fmt.Errorf("gitlab: repository tree returned %d", resp.StatusCode)
+	}
+	var page treePage
+	if err := json.NewDecoder(resp.Body).Decode(&page.Entries); err != nil {
+		return treePage{}, fmt.Errorf("gitlab: decode repository tree: %w", err)
+	}
+	// GitLab.com may omit pagination headers. Never follow a server-supplied
+	// URL with credentials; on a full page also check the next offset locally.
+	page.More = resp.Header.Get("X-Next-Page") != "" || strings.Contains(resp.Header.Get("Link"), `rel="next"`) || len(page.Entries) == perPage
+	return page, nil
 }
 
 // FetchTags returns version-like tags for the project, preserving API order (newest-first).
 func (c *Client) FetchTags(ctx context.Context, projectPath string) ([]Tag, error) {
-	resp, err := c.get(ctx, fmt.Sprintf("/api/v4/projects/%s/repository/tags?per_page=50", c.encodedPath(projectPath)))
+	path := fmt.Sprintf("/api/v4/projects/%s/repository/tags?per_page=50", c.encodedPath(projectPath))
+	return changelog.Revalidate(ctx, c.baseURL+path, func(ctx context.Context) ([]Tag, error) {
+		return c.fetchTags(ctx, path)
+	})
+}
+
+func (c *Client) fetchTags(ctx context.Context, path string) ([]Tag, error) {
+	resp, err := c.get(ctx, path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
 		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("gitlab tags API returned %d", resp.StatusCode)
 	}
 
 	var raw []struct {
@@ -252,16 +333,23 @@ var noiseCommitRE = regexp.MustCompile(`(?i)^(merge\b|bump version|version bump|
 func (c *Client) FetchCompare(ctx context.Context, projectPath, base, head string) (messages []string, headDate string, err error) {
 	path := fmt.Sprintf("/api/v4/projects/%s/repository/compare?from=%s&to=%s",
 		c.encodedPath(projectPath), url.QueryEscape(base), url.QueryEscape(head))
+	cmp, err := changelog.Revalidate(ctx, c.baseURL+path, func(ctx context.Context) (changelog.CompareResult, error) {
+		return c.fetchCompare(ctx, path)
+	})
+	return cmp.Messages, cmp.HeadDate, err
+}
+
+func (c *Client) fetchCompare(ctx context.Context, path string) (changelog.CompareResult, error) {
 	resp, err := c.get(ctx, path)
 	if err != nil {
-		return nil, "", err
+		return changelog.CompareResult{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, "", nil
+		return changelog.CompareResult{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("gitlab compare API returned %d", resp.StatusCode)
+		return changelog.CompareResult{}, fmt.Errorf("gitlab compare API returned %d", resp.StatusCode)
 	}
 
 	var payload struct {
@@ -271,11 +359,11 @@ func (c *Client) FetchCompare(ctx context.Context, projectPath, base, head strin
 		} `json:"commits"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, "", err
+		return changelog.CompareResult{}, err
 	}
 
 	const maxCommits = 30
-	messages = make([]string, 0, len(payload.Commits))
+	messages := make([]string, 0, min(maxCommits, len(payload.Commits)))
 	for _, cm := range payload.Commits {
 		msg := strings.SplitN(cm.Message, "\n", 2)[0]
 		if !noiseCommitRE.MatchString(msg) {
@@ -286,8 +374,9 @@ func (c *Client) FetchCompare(ctx context.Context, projectPath, base, head strin
 		}
 	}
 
+	cmp := changelog.CompareResult{Messages: messages}
 	if n := len(payload.Commits); n > 0 {
-		headDate = payload.Commits[n-1].AuthoredDate
+		cmp.HeadDate = payload.Commits[n-1].AuthoredDate
 	}
-	return messages, headDate, nil
+	return cmp, nil
 }

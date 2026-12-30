@@ -40,7 +40,7 @@ type outcome struct {
 // picks its winner.
 //
 // Result.Incomplete is set when the answer may not be the final one: a source
-// that ranks above the winner failed, or nothing won and a source failed or ctx
+// at or above the winner failed, or nothing won and a source failed or ctx
 // ended. A caller must not store such a result as if it were settled.
 //
 // Never returns an error — individual source errors are logged and reported
@@ -76,8 +76,8 @@ func (r *Registry) Fetch(ctx context.Context) Result {
 // higher one — in particular Fetch still waits for a slow priority-0 source
 // before returning a fast priority-1 result.
 //
-// failed reports whether a source ranking above the winner returned an error, or
-// whether any source did when there is no winner.
+// failed reports whether a source at or above the winner returned an error,
+// or whether any source did when there is no winner.
 func fetchStage(ctx context.Context, sources []Source) (result Result, failed bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -110,23 +110,22 @@ func fetchStage(ctx context.Context, sources []Source) (result Result, failed bo
 		// unresolved index (that source could still win — keep waiting). Return
 		// the first resolved index with non-empty entries (it is the winner).
 		decided := true
-		failedAbove := false
+		incomplete := false
 		for i := range resolved {
 			if resolved[i] == nil {
 				decided = false
 				break
 			}
 			if resolved[i].err != nil {
-				failedAbove = true
-				continue
+				incomplete = true
 			}
 			if len(resolved[i].result.Entries) > 0 {
-				return resolved[i].result, failedAbove
+				return resolved[i].result, incomplete
 			}
 		}
 		if decided {
 			// All sources resolved, none produced entries.
-			return Result{Source: "none"}, failedAbove
+			return Result{Source: "none"}, incomplete
 		}
 	}
 	return Result{Source: "none"}, false

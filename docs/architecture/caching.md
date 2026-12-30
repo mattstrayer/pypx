@@ -106,6 +106,7 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 | `pkg:{name}` | `pkg:requests` | 1 hour |
 | `stats:{name}:{period}` | `stats:requests:4w` | 24 hours |
 | `changelog:{name}` | `changelog:requests` | 7 days |
+| `changelog:{name}:http` | `changelog:requests:http` | 7 days ([forge read validators and snapshots](changelog.md#cache)) |
 | `security:v2:{name}:{version}` | `security:v2:requests:2.32.3` | 24 hours |
 | `extras:{name}` | `extras:requests` | 24 hours |
 | `docs:v{ExtractorVersion}:{name}:{version}` | `docs:v4:requests:2.31.0` | Indefinite (0 = no expiry) |

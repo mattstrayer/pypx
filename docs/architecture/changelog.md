@@ -30,7 +30,7 @@ graph TD
     Render --> Cache["Cache 7 days\n(key: changelog:{name})\nonly when complete"]
 ```
 
-GitLab sources are registered the same way: releases and the changelog file in the first stage, tags in the second.
+GitLab uses the same priority order. On a stale refresh whose previous winner was releases, the handler checks releases first and starts the file lookup only if releases don't win again. This avoids a speculative file request that may not have a saved validator.
 
 ## Source Interface
 
@@ -55,11 +55,11 @@ type Entry struct {
 
 Within a stage the registry starts every source in its own goroutine (`safego.Go`) and resolves the winner as results arrive. A source is returned only once every higher-priority source has finished with no entries; the lower-priority sources still running are then cancelled, which also saves rate-limit budget. A source that panics counts as a failed source.
 
-A source returns an error only when it could not find out, not when there was nothing to find. A rate-limited GitHub, a 5xx, or a cancelled context is an error; a repository without releases is an empty result.
+A source returns an error only when it could not find out, not when there was nothing to find. A rate limit, a 5xx, or a cancelled context is an error; a repository without releases is an empty result. If only some tag comparisons fail, the successful pairs are available on a cold miss, but they are incomplete and cannot replace a cached changelog.
 
 ## Incomplete results
 
-`Result.Incomplete` is true when the answer may not be the final one: a source ranking above the winner returned an error (releases failed, so the changelog file won), or nothing won and some source failed or the context ended. The handler serves an incomplete result but does not store it, and marks it `Cache-Control: public, max-age=60`, so a GitHub rate limit or a closed browser tab cannot leave a "no changelog" answer cached for seven days.
+`Result.Incomplete` is true when the winner or a higher-priority source returned an error, or when nothing won and a source failed or the context ended. The handler serves an incomplete result but does not store it, and marks it `Cache-Control: public, max-age=60`, so a GitHub rate limit or a closed browser tab cannot leave a "no changelog" answer cached for seven days.
 
 ### Limits
 
@@ -80,7 +80,7 @@ Lists the repo root once with `GET /repos/{owner}/{repo}/contents`, matches the 
 Fetches the tag list, then one compare request per adjacent pair of tags to collect commit messages, as a fallback for packages that tag releases but don't write release notes. Only the newest 10 pairs are compared, and the source runs only when releases and the changelog file found nothing. A rate limit ends the run at once.
 
 ### GitLab equivalents
-`gitlab.ReleasesSource`, `gitlab.FileSource`, `gitlab.TagsSource` — mirror the GitHub implementations but call the GitLab API. Used when the package's `project_url` points to `gitlab.com`.
+`gitlab.ReleasesSource`, `gitlab.FileSource`, and `gitlab.TagsSource` use the GitLab API when the package links to `gitlab.com`. File discovery lists the default branch's root with `GET /projects/{id}/repository/tree` (up to 100 entries per page), matches blob names case-insensitively in candidate order, and reads only the matching file. A typical root with no changelog takes one listing request instead of 12 filename probes; one with a match takes a listing and one raw read. If the root spans several pages, the client continues until it can settle the highest-priority candidate, up to 10 pages. An unresolved listing at that limit is incomplete, not a cached absence.
 
 ## Changelog File Parser
 
@@ -118,4 +118,8 @@ GitHub signals a spent limit with `429`, or with `403` and `X-RateLimit-Remainin
 
 ## Cache
 
-Changelog results are cached for **7 days** under the key `changelog:{name}`. This is a long TTL because changelogs change infrequently and the GitHub/GitLab API calls are the most rate-limit-sensitive operations in the system. A row past its TTL is served stale and rebuilt in the background (see [Caching](caching.md)), concurrent cold requests for one package share one build, and the build runs on a context detached from the request so a closed tab does not abandon it. An incomplete result is served but not stored.
+Changelog results are cached for **7 days** under `changelog:{name}`. A row past its TTL is served stale and refreshed in the background (see [Caching](caching.md)). Concurrent builds for one package share one build, and a closed tab cannot cancel it. An incomplete build does not replace the stale row.
+
+A complete build also stores available `ETag` and `Last-Modified` values and bounded, decoded copies of their corresponding reads in `changelog:{name}:http`. These include releases, tree or contents listings, raw files, tags, and comparisons; the validators are never sent to API consumers. The next stale refresh sends `If-None-Match` and/or `If-Modified-Since` on the matching reads. A `304 Not Modified` reuses that read's saved value, while a `200 OK` supplies new data and validators. If everything is unchanged, the same changelog is kept and its TTL is renewed. Old rows and responses without usable validators refresh unconditionally until validators are available. Purging the `changelog:` prefix removes both rows.
+
+GitHub [does not charge a `304` against the primary rate limit](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate) when the request is correctly authenticated with an `Authorization` header. This is not a guarantee for anonymous requests, endpoints that return no validators, or requests that return changed data. GitLab revalidation reduces repeated response transfers where the API supplies validators; it makes no quota guarantee.

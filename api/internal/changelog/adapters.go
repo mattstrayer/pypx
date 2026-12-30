@@ -132,6 +132,7 @@ func (a *TagsAdapter) Fetch(ctx context.Context) ([]Entry, error) {
 	// costs a request, so only the newest maxTagPairs are compared.
 	pairs := min(len(tags)-1, maxTagPairs)
 	entries := make([]Entry, 0, pairs)
+	var compareErr error
 	for i := 0; i < pairs; i++ {
 		newer := tags[i]
 		older := tags[i+1]
@@ -141,7 +142,11 @@ func (a *TagsAdapter) Fetch(ctx context.Context) ([]Entry, error) {
 			if errors.Is(err, ErrAbort) || ctx.Err() != nil {
 				return nil, err
 			}
-			// Skip this pair on error rather than failing the whole source.
+			// Keep any other pairs for a cold caller, but don't replace a
+			// complete cached changelog with a result missing this pair.
+			if compareErr == nil {
+				compareErr = err
+			}
 			continue
 		}
 
@@ -172,5 +177,5 @@ func (a *TagsAdapter) Fetch(ctx context.Context) ([]Entry, error) {
 			URL:         compareURL,
 		})
 	}
-	return entries, nil
+	return entries, compareErr
 }

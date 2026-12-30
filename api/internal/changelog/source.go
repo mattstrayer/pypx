@@ -23,8 +23,8 @@ type Entry struct {
 type Source interface {
 	// Name returns the source identifier used in the API response "source" field.
 	Name() string
-	// Fetch retrieves changelog entries. Returns empty slice (not error) when no
-	// data is available from this source.
+	// Fetch returns no error for a settled absence. Entries returned with an
+	// error can be served but cannot be cached as the complete answer.
 	Fetch(ctx context.Context) ([]Entry, error)
 }
 
@@ -38,8 +38,7 @@ type Result struct {
 	Source  string
 	Entries []Entry
 
-	// Incomplete is true when a source that ranks above the winner failed, or,
-	// when nothing won, when any source failed or the context ended. The result
-	// is then the best answer available now, not a settled one.
+	// Incomplete means the winner or a higher-priority source failed, or
+	// nothing won and a source failed or the context ended.
 	Incomplete bool
 }
