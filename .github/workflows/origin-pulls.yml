@@ -1,0 +1,83 @@
+name: Origin Pulls
+
+# Switches Caddy's check for the pypx.app zone's client certificate on the
+# droplet. required installs deploy/origin-pulls/zone-ca.pem and makes Caddy
+# demand a certificate it issued; off accepts connections without one.
+# deploy/origin-pulls.sh checks the site through Cloudflare and on loopback, and
+# switches back off by itself when required mode fails. See "Require the zone's
+# client certificate" in docs/cloudflare-setup.md for the order of steps.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'required: install the zone CA and require its client certificate; off: accept connections without one'
+        required: true
+        type: choice
+        options:
+          - required
+          - 'off'
+
+# Shares the deploy group so it never runs beside a release or a cache purge.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  switch:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The host key comes from the DROPLET_HOST_KEY repository variable, never
+      # from ssh-keyscan at run time: a scan trusts whatever answers on the
+      # network path to the droplet. The variable holds the public key only
+      # (`ssh-keyscan -t ed25519 <droplet host>` without its first column).
+      - name: Set up SSH
+        env:
+          HOST: ${{ secrets.DROPLET_HOST }}
+          HOST_KEY: ${{ vars.DROPLET_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.DROPLET_SSH_KEY }}
+        run: |
+          KEYS=$(printf '%s\n' "$HOST_KEY" | sed '/^[[:space:]]*$/d')
+          if [ -z "$KEYS" ] || printf '%s\n' "$KEYS" | grep -Evq '^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]+$'; then
+            echo "::error::Repository variable DROPLET_HOST_KEY is empty or not a list of '<key type> <base64 key>' lines."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          install -m 600 /dev/null ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$KEYS" | awk '{ print ENVIRON["HOST"], $0 }' > ~/.ssh/known_hosts
+
+      - name: Switch origin pulls
+        env:
+          HOST: ${{ secrets.DROPLET_HOST }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          SSH="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes root@$HOST"
+          SCP="scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes"
+
+          $SCP deploy/origin-pulls.sh root@$HOST:/opt/pypx/origin-pulls.sh
+          case "$MODE" in
+            required)
+              $SCP deploy/origin-pulls/zone-ca.pem root@$HOST:/opt/pypx/zone-ca.pem.new
+              $SSH 'cd /opt/pypx && bash origin-pulls.sh required zone-ca.pem.new'
+              ;;
+            off)
+              $SSH 'cd /opt/pypx && bash origin-pulls.sh off'
+              ;;
+            *)
+              echo "::error::Unknown mode $MODE"
+              exit 1
+              ;;
+          esac
+
+      - name: Remove deploy key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

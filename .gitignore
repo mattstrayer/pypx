@@ -44,6 +44,10 @@ coverage.out
 *.pem
 *.key
 *.p12
+# The public certificate of the CA behind the zone's origin pulls client
+# certificate, which origin-pulls.yml installs on the droplet. Its key never
+# belongs here.
+!deploy/origin-pulls/zone-ca.pem
 
 # Superpowers
 .superpowers/

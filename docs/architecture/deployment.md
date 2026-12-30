@@ -84,7 +84,7 @@ Caddy sets no `Content-Security-Policy` on pages. The web server sets it ([`web/
 
 Caddy trusts Cloudflare's IP ranges (the full CIDR list is in the Caddyfile global block) and takes the visitor's address from `CF-Connecting-IP` only for connections from them. Each proxied request carries `X-Real-IP` set by Caddy, and the client's own `CF-Connecting-IP` is removed. The API rate-limits on `X-Real-IP`, or on the visitor address the web server forwards for page renders (see `api.md`); the web server reads that address from `X-Real-IP` too.
 
-A DigitalOcean cloud firewall allows ports 80 and 443 from Cloudflare's ranges only. Those ranges do not distinguish zones. Set `CADDY_ORIGIN_PULLS=origin_pulls_required` and install the dedicated zone CA so Caddy accepts HTTPS only with a verified zone client certificate. See [Close the origin](../cloudflare-setup.md#close-the-origin) for activation and rollback.
+A DigitalOcean cloud firewall allows ports 80 and 443 from Cloudflare's ranges only. Those ranges do not distinguish zones. With `CADDY_ORIGIN_PULLS=origin_pulls_required` in `/opt/pypx/.env` and the dedicated zone CA from `deploy/origin-pulls/zone-ca.pem` installed, Caddy accepts HTTPS only with a verified zone client certificate. The Origin Pulls workflow (`.github/workflows/origin-pulls.yml`) switches the mode with `deploy/origin-pulls.sh`, checks the site through Cloudflare and on loopback, and switches back off when required mode fails. `deploy/test-origin-pulls.sh` runs that script against the production compose file and Caddyfile with stand-in services, and CI's Caddyfile job runs it. See [Close the origin](../cloudflare-setup.md#close-the-origin) for activation and rollback.
 
 ## Cloudflare Configuration
 
@@ -207,7 +207,7 @@ The workflow (`.github/workflows/deploy.yml`) runs two jobs:
 - `deploy` tags the version and retags the CI-built images with it, then syncs `release.sh`, the compose file and Caddyfile to the droplet as described above. `release.sh` recreates the services whose image changed, checks the public site through Caddy and rolls back on failure. Only after it passes does the workflow move the registry's `latest` tags. The root SSH key exists on that runner only from the SSH setup step until the step right after the deploy, which removes it even when the deploy fails.
 - `release` needs `deploy`, never sees the SSH key and holds `contents: write` only. It installs git-cliff from a pinned release asset whose sha256 is recorded in the workflow, renders the notes without the token, and then creates the GitHub release.
 
-Both this workflow and Invalidate Cache read the droplet's identity from GitHub settings:
+This workflow, Invalidate Cache and Origin Pulls read the droplet's identity from GitHub settings:
 
 | Setting | Kind | Holds |
 |---|---|---|
