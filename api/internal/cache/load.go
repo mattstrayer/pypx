@@ -83,6 +83,9 @@ func RefetchStale() LoadOption {
 //   - A stale value is returned at once and rebuilt in the background.
 //   - On a miss the caller waits for the build. Concurrent misses for one key
 //     share a single fetch.
+//   - After a build of key fails or is Partial, a stale value is served without
+//     a fetch for 30s, doubling with each failure in a row up to 5 minutes,
+//     until a build succeeds. A miss still fetches: it has nothing to serve.
 //
 // The build runs on a context detached from ctx, with its own timeout, so a
 // visitor who closes the tab neither cancels the fetch for the others waiting
@@ -100,6 +103,9 @@ func Load(ctx context.Context, c Cacher, key string, ttl time.Duration, fetch Fe
 		return Entry{Data: data, Fresh: true}, nil
 	}
 
+	if have && retries.waiting(flightKey(c, key)) {
+		return Entry{Data: data}, nil
+	}
 	if have && !o.refetch {
 		build(ctx, c, key, ttl, fetch, o.timeout) // the build stores its result; nobody waits on it
 		return Entry{Data: data}, nil
@@ -127,25 +133,44 @@ func Load(ctx context.Context, c Cacher, key string, ttl time.Duration, fetch Fe
 // returns the channel its result arrives on. It spawns no goroutine for a key
 // already in flight, so a burst of stale hits costs one goroutine, not one per hit.
 func build(ctx context.Context, c Cacher, key string, ttl time.Duration, fetch Fetcher, timeout time.Duration) <-chan singleflight.Result {
-	return loadGroup.DoChan(flightKey(c, key), func() (v any, err error) {
+	fk := flightKey(c, key)
+	return loadGroup.DoChan(fk, func() (v any, err error) {
+		fetched, ok := false, false
+		// Deferred before recoverFlight so that it runs after it and a panic
+		// counts as a failure.
+		defer func() {
+			if fetched {
+				retries.settle(fk, key, ok)
+			}
+		}()
 		defer recoverFlight("cache.Load", key, &err)
 
-		// A caller can miss, and then start its flight just after the previous
-		// flight for this key finished and stored its value; singleflight has
-		// forgotten that flight by then. Looking again closes that window.
-		if data, fresh, err := c.Get(key, ttl); err == nil && data != nil && fresh {
+		// A caller can read the cache, and then start its flight just after the
+		// previous flight for this key finished and stored its value, or failed;
+		// singleflight has forgotten that flight by then. Looking again closes
+		// that window.
+		data, fresh, gerr := c.Get(key, ttl)
+		have := gerr == nil && data != nil
+		if have && fresh {
 			return Value{Data: data}, nil
+		}
+		if have && retries.waiting(fk) {
+			// Partial, so that a caller waiting on this flight serves the stale
+			// value it holds, or this one, and nothing is stored.
+			return Value{Data: data, Partial: true}, nil
 		}
 
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
 
+		fetched = true
 		val, err := fetch(fctx)
 		if err != nil {
 			log.Printf("cache: fetch for %q failed: %v", key, err)
 			return nil, err
 		}
-		if !val.Partial {
+		ok = !val.Partial
+		if ok {
 			// Cache.Set logs a failed write; the value is still good for the callers.
 			_ = c.Set(key, val.Data, ttl)
 		}
