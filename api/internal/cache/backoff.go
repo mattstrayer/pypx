@@ -92,5 +92,5 @@ func (b *retryBackoff) settle(flight, key string, ok bool) {
 		b.succeeded(flight)
 		return
 	}
-	log.Printf("cache: build for %q failed; its stale value is served without asking the upstream for %s", key, b.failed(flight))
+	log.Printf("cache: build for %q failed; stale hits wait %s before asking the upstream again", key, b.failed(flight))
 }
