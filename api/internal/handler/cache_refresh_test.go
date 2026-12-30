@@ -757,6 +757,37 @@ func TestPackageGet_MissOverStaleRawRowFetchesFreshMetadata(t *testing.T) {
 	}
 }
 
+// A package page past its hour is served at once while it is rebuilt, and is
+// kept by browsers and edge caches for a minute, not for another hour.
+func TestPackageGet_StaleRowIsServedWithAMinuteMaxAge(t *testing.T) {
+	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"info":{"name":"testpkg","version":"2.0.0"},"releases":{},"urls":[]}`)
+	}))
+	defer pypiSrv.Close()
+
+	c := handler.NewTTLCache()
+	c.Put("pkg:testpkg", []byte(`{"name":"testpkg","version":"1.0.0"}`), 2*time.Hour)
+
+	h := handler.NewPackageHandler(pypi.NewClient(pypi.WithBaseURL(pypiSrv.URL)), c)
+	r := chi.NewRouter()
+	r.Get("/api/packages/{name}", h.Get)
+
+	rec := serve(r, "/api/packages/testpkg")
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":"1.0.0"`) {
+		t.Fatalf("response = %d %s, want the stale row", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=60" {
+		t.Errorf("Cache-Control = %q, want public, max-age=60", got)
+	}
+	// The refresh writes after the response; waiting for it keeps it from
+	// outliving the PyPI stand-in.
+	eventually(t, "the refreshed row", func() bool {
+		return strings.Contains(string(c.Row("pkg:testpkg")), `"version":"2.0.0"`)
+	})
+}
+
 // Every consumer of the raw row refreshes it, not only the package page: a
 // stale raw row read through FetchPackage is rebuilt in the background.
 func TestFetchPackage_StaleRawRowIsServedThenRefreshed(t *testing.T) {

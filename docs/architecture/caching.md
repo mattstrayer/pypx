@@ -113,11 +113,11 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 
 ## HTTP Cache-Control Headers
 
-The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page does not use `cache.Load`: it sends one hour whether or not its own copy is stale, and it has no partial answers.
+The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page (`/api/packages/{name}`) does not use `cache.Load` but follows the same rule: an hour for a fresh copy and a minute for a stale one served while it is rebuilt. It has no partial answers. Its text twin and the versions and dependencies routes read the raw PyPI row and send one hour whether or not that row is stale.
 
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
-| Package metadata | `public, max-age=3600` (1 hour) | same |
+| Package page | `public, max-age=3600` (1 hour) | `public, max-age=60` |
 | Stats | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Security, extras | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Changelog | `public, max-age=604800` (7 days) | `public, max-age=60` |
