@@ -120,6 +120,9 @@ GITHUB_TOKEN=stand-in
 NUXT_APP_SECRET=$(openssl rand -hex 32)
 ENV
 chmod 600 "$stack/.env"
+# Docker creates a missing bind-mount folder as root on Linux. The script runs
+# as root on the droplet; here it runs as the user who owns the stack.
+mkdir -p "$stack/origin-pulls"
 caddy_image=$(sed -n 's/^ *image: \(caddy:.*\)$/\1/p' "$repo/deploy/docker-compose.prod.yml")
 # Only host ports and the two app services change; Caddy keeps every other
 # setting of the production file. The stand-ins answer every path with their
@@ -214,6 +217,18 @@ status=0; switch required zone-ca.pem.new || status=$?
 expect "the switch fails" "$status" 1
 expect "the CA in place stays" "$(cmp -s origin-pulls/zone-ca.pem "$certs/zone-ca.pem" && echo same)" same
 expect "the live Caddy keeps running" "$(caddy_id)" "$before"
+
+echo "--- a CA folder the script cannot write changes nothing"
+stage zone
+chmod a-w origin-pulls
+status=0; switch required zone-ca.pem.new || status=$?
+chmod u+w origin-pulls
+expect "the switch fails" "$status" 1
+expect "the CA in place stays" "$(cmp -s origin-pulls/zone-ca.pem "$certs/zone-ca.pem" && echo same)" same
+expect "the mode in .env stays" "$(env_mode)" origin_pulls_required
+expect "the live Caddy keeps running" "$(caddy_id)" "$before"
+if said 'The new CA could not be written'; then pass "the script names the write failure"; else
+  fail "the script does not name the write failure"; fi
 
 echo "--- required with a CA that did not issue the edge's certificate"
 stage other

@@ -111,6 +111,17 @@ loopback_refused() {
   done
 }
 
+# install_ca keeps the CA in place as $ca.previous until Caddy accepts the new
+# one. It is one && chain because set -e does not stop a function called as a
+# condition, so a failed copy would otherwise go on to the validation.
+install_ca() { # staged file
+  mkdir -p origin-pulls &&
+    rm -f "$ca.previous" &&
+    { [ ! -f "$ca" ] || cp -p "$ca" "$ca.previous"; } &&
+    cp "$1" "$ca.new" &&
+    mv "$ca.new" "$ca"
+}
+
 switch_off() {
   set_mode origin_pulls_off && recreate_caddy && edge_ok
 }
@@ -122,10 +133,11 @@ case "$mode" in
       echo "$staged holds no PEM certificate; nothing changed" >&2
       exit 1
     }
-    mkdir -p origin-pulls
-    rm -f "$ca.previous"
-    [ ! -f "$ca" ] || cp -p "$ca" "$ca.previous"
-    cp "$staged" "$ca.new" && mv "$ca.new" "$ca"
+    install_ca "$staged" || {
+      rm -f "$ca.new" || true
+      echo "The new CA could not be written to $ca; enforcement was not changed" >&2
+      exit 1
+    }
     rm -f "$staged"
     # Caddy refuses required mode without a CA it can read, so check the new one
     # in a one-off container before the live container can stop on it. Until
