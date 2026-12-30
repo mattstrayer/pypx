@@ -7,16 +7,16 @@ x-logging: &logging
 services:
   caddy:
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-    # Only the Caddyfile's {$DOMAIN}. The whole .env would make Compose recreate
-    # Caddy whenever release.sh rewrites the image references in it, and would
-    # hand Caddy the API tokens.
+    # Passing the whole .env would hand Caddy the API tokens.
     environment:
       - DOMAIN=${DOMAIN:-localhost}
+      - CADDY_ORIGIN_PULLS=${CADDY_ORIGIN_PULLS:-origin_pulls_off}
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./origin-pulls:/etc/caddy/origin-pulls:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

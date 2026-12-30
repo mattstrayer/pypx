@@ -10,14 +10,13 @@
 
 Use either the A record or CNAME for `www` — not both. CNAME is simpler if you ever change the droplet IP.
 
-Every record that resolves to the droplet must stay proxied. A DNS-only (grey cloud) record publishes the droplet's address, and "Close the origin" below is the only thing that keeps that address from being used to skip Cloudflare.
+Every record that resolves to the droplet must stay proxied. A DNS-only (grey cloud) record publishes the droplet's address. Keep both layers in [Close the origin](#close-the-origin): the firewall restricts source networks, and zone-level Authenticated Origin Pulls authenticates the client at Caddy.
 
 ## SSL/TLS
 
 **Settings → SSL/TLS → Overview:**
 - Encryption mode: **Full**
-  - The Caddyfile uses `tls internal`, so Caddy serves a certificate from its own local CA. Cloudflare cannot validate it, so **Full (strict)** would fail every request with a 526. Moving to Full (strict) means installing a Cloudflare Origin CA certificate in Caddy first; it is not set up.
-  - Full still encrypts the Cloudflare-to-origin hop but does not authenticate the origin. Who may connect to the origin is decided by the firewall in "Close the origin", not by this setting.
+  - Caddy uses `tls internal`, so Cloudflare does not validate its certificate in **Full**. Leave this setting unchanged for Authenticated Origin Pulls. **Full (strict)** would need a server certificate Cloudflare can verify and does not replace client-certificate enforcement.
 
 **Settings → SSL/TLS → Edge Certificates:**
 - Always Use HTTPS: **On**
@@ -130,7 +129,7 @@ Cloudflare's DDoS protection is always on (free tier). No configuration needed. 
 
 ## Close the origin
 
-Cloudflare's WAF, its rate-limit rule and its cache only help when traffic goes through Cloudflare. The droplet answers on 80 and 443 for anyone who has its address, so a DigitalOcean cloud firewall allows those two ports from Cloudflare's published ranges only.
+Cloudflare's WAF, its rate-limit rule and its cache only help when traffic goes through the pypx.app zone. A DigitalOcean cloud firewall restricts ports 80 and 443 to Cloudflare's published ranges; those ranges are shared by all zones. Configure [zone-level Authenticated Origin Pulls](#require-the-zones-client-certificate) as well. Port 80 only redirects to HTTPS; it does not proxy to the app.
 
 A cloud firewall is used rather than `ufw` because Docker publishes Caddy's ports through its own iptables chains, ahead of `ufw`'s. `ufw` rules do not filter them; the cloud firewall filters before the packet reaches the droplet. `deploy/provision.sh` still sets matching `ufw` rules for the host itself.
 
@@ -165,6 +164,27 @@ curl -s -o /dev/null -w '%{http_code}\n' "https://pypx.app/api/packages/outbound
 # SSH must still answer.
 nc -z -w 5 <droplet-ip> 22 && echo ssh-open
 ```
+
+### Require the zone's client certificate
+
+Use Cloudflare's [zone-level Authenticated Origin Pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/zone-level/) with a client certificate issued by a CA dedicated to the pypx.app zone. Do not use the shared **Global** AOP certificate or a CA that issues credentials for another zone. The AOP certificate is a client identity for Cloudflare; it does not replace Caddy's server certificate.
+
+1. Deploy a release containing the AOP configuration with `CADDY_ORIGIN_PULLS` unset. Verify the public health endpoint still returns 200. Enforcement is off by default so the release can come up before the zone has a client certificate.
+2. On a trusted system, create a dedicated CA and a leaf certificate with `extendedKeyUsage=clientAuth`, following Cloudflare's guide. Upload **only the leaf and its private key** to the pypx.app zone under **SSL/TLS → Origin Server → Authenticated Origin Pulls → Zone-level**. Keep the CA signing key offline and do not put either private key on the droplet, in Git, or in CI. Check whether Global or per-hostname AOP is already configured before uploading; if it is, follow [Cloudflare's guidance on interacting AOP levels](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/#known-issue-aop-levels-can-affect-each-other) before changing anything. Enable **Zone-level** AOP, not Global, while Caddy still accepts connections without a certificate.
+3. Install the **public CA certificate** at `/opt/pypx/origin-pulls/zone-ca.pem`. This host directory is mounted read-only into Caddy and survives releases. Validate the required configuration without changing the live container:
+
+   ```bash
+   cd /opt/pypx
+   CADDY_ORIGIN_PULLS=origin_pulls_required docker compose run --rm --no-deps -T caddy \
+     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+   ```
+
+4. In a maintenance window, set `CADDY_ORIGIN_PULLS=origin_pulls_required` in `/opt/pypx/.env` and run `docker compose up -d --no-deps caddy` there. Compose recreates Caddy so the new mode takes effect and old TLS connections are closed. A missing or invalid CA file in required mode stops Caddy rather than allowing unauthenticated requests.
+5. Verify both sides. Through Cloudflare, GET `/` and the uncached `/api/health`: both must return 200, not a 520 or 525. On the droplet, `curl -sk --max-time 10 --resolve pypx.app:443:127.0.0.1 https://pypx.app/api/health` must fail TLS without receiving an HTTP response. Unlike the Internet-side direct probe, the loopback probe is not blocked by the cloud firewall. Confirm the existing `www` redirect and the firewall checks above still work.
+
+**Rollback:** If the edge stops serving after enforcement, restore `CADDY_ORIGIN_PULLS=origin_pulls_off` and recreate Caddy first, then recheck public health. Do not disable AOP at Cloudflare while Caddy still requires its client certificate. Keep the firewall in place. Re-enable enforcement after fixing the client identity; rolling back temporarily leaves only the shared-range firewall. A rollback to a release predating this configuration also loses enforcement.
+
+**Rotation:** Set expiry alerts for the leaf and CA. When rotating the leaf, issue its replacement from the same dedicated CA, upload it to the same zone, and verify the uncached health endpoint before removing the old leaf. If rotating the CA, install a PEM bundle with both dedicated CA certificates and force a Caddy reload before uploading the new leaf. Remove the old CA from the bundle and force another reload after Cloudflare has switched. See [Cloudflare's certificate rotation guide](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/manage-certificates/).
 
 ## Page Rules (Settings → Rules → Page Rules — 3 free)
 

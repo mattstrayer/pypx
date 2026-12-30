@@ -87,3 +87,4 @@ echo "     (seconds when PyPI answers), so run it again if it stops at the API h
 echo "     Later releases: the Deploy workflow runs release.sh, which also rolls back."
 echo "  5. Create the DigitalOcean cloud firewall (docs/cloudflare-setup.md, \"Close the origin\") and attach it to this droplet"
 echo "  6. Configure Cloudflare DNS (A record → $(curl -s ifconfig.me))"
+echo "  7. Enable zone-level Authenticated Origin Pulls (docs/cloudflare-setup.md, \"Require the zone's client certificate\")"

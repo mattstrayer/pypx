@@ -105,6 +105,7 @@ esac
 compose_command=${COMPOSE_COMMAND:-docker compose}
 probe_host=${PROBE_HOST:-pypx.app}
 probe_port=${PROBE_PORT:-443}
+probe_local_ca=${PROBE_LOCAL_CA:-}
 image_prefix=${IMAGE_PREFIX:-ghcr.io/mattstrayer/pypx}
 wait_timeout=${WAIT_TIMEOUT:-180}
 index_floor_mb=${INDEX_FLOOR_MB:-50} # the API reports itself unready below this much free space
@@ -146,16 +147,23 @@ restore_images() {
   mv "$applied/images.previous" "$images_file" && images_committed=0
 }
 
-# probe requests the public path the way Cloudflare does, through Caddy on this
-# host. -k because the origin certificate is Caddy's own, not Cloudflare's: the
-# probe checks routing, not the certificate. Search must name the package, so
-# an empty index fails the release.
+# Probe uncached routes through Cloudflare: only the edge holds the zone's
+# client key. In the isolated release harness, trust the stand-in Caddy CA
+# instead and stay on loopback. An empty search index must fail either probe.
 probe() {
-  local path url body
+  local path url body status tls_args=()
+  if [ -n "$probe_local_ca" ]; then
+    tls_args=(--resolve "${probe_host}:${probe_port}:127.0.0.1" --cacert "$probe_local_ca")
+  fi
   for path in / /api/health '/api/search?q=requests'; do
     url="https://${probe_host}:${probe_port}${path}"
-    body=$(curl --fail --silent --show-error --insecure --max-time 15 \
-      --resolve "${probe_host}:${probe_port}:127.0.0.1" "$url") || return 1
+    body=$(curl --fail --silent --show-error --max-time 15 --write-out '\n%{http_code}' \
+      ${tls_args[@]+"${tls_args[@]}"} "$url") || return 1
+    status=${body##*$'\n'}
+    if [ "$status" != 200 ]; then
+      echo "Expected HTTP 200 at $path, got $status" >&2
+      return 1
+    fi
     case "$path" in
       /api/search*)
         case "$body" in *requests*) ;; *) echo "No results for requests at $path" >&2; return 1 ;; esac ;;

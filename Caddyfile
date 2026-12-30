@@ -32,8 +32,21 @@
     header_up X-Real-IP {client_ip}
 }
 
+(origin_pulls_off) {
+}
+
+(origin_pulls_required) {
+    client_auth {
+        mode require_and_verify
+        # This CA signs only the client certificate uploaded to this zone.
+        trust_pool file /etc/caddy/origin-pulls/zone-ca.pem
+    }
+}
+
 {$DOMAIN:localhost} {
-    tls internal
+    tls internal {
+        import {$CADDY_ORIGIN_PULLS:origin_pulls_off}
+    }
 
     encode gzip zstd
 

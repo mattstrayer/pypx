@@ -281,7 +281,8 @@ deploy() { # release [release whose api image to run]; output appended to $log, 
   local status=0
   rm -f "$work"/mv-count "$work"/cp-count "$work"/rm-count
   PATH="$work/shim:$PATH" PYPX_API_IMAGE=$(ref "${2:-$1}" api) PYPX_WEB_IMAGE=$(ref "$1" web) COMPOSE_COMMAND=$engine \
-    IMAGE_PREFIX=$prefix PROBE_PORT=$https_port bash release.sh "$1" >> "$log" 2>&1 || status=$?
+    IMAGE_PREFIX=$prefix PROBE_PORT=$https_port PROBE_LOCAL_CA=$work/caddy-ca.pem \
+    bash release.sh "$1" >> "$log" 2>&1 || status=$?
   return $status
 }
 cid() { compose ps -q "$1"; }
@@ -327,13 +328,12 @@ open(p, "w").write(s.replace("X-Release-Test changed", "X-Release-Test candidate
 PY
 }
 # docs_block prints the command block of docs/architecture/deployment.md whose
-# first line matches the pattern, ready to run in the stack folder. Only where
-# the commands run changes: this run's folder, compose command and public port
-# stand in for the droplet's.
+# first line matches the pattern. Point the public health check at the local
+# stack and trust its test CA so recovery never checks the live site.
 docs_block() { # pattern of the block's first line
   awk -v start="$1" '$0 ~ start {on=1} on && /^```/ {exit} on {print}' "$repo/docs/architecture/deployment.md" |
     sed -e "s|^cd /opt/pypx|cd \"$stack\"|" -e "s|docker compose|$engine|g" \
-      -e "s|pypx.app:443:127.0.0.1 https://pypx.app/|pypx.app:$https_port:127.0.0.1 https://pypx.app:$https_port/|"
+      -e "s| https://pypx.app/api/health| --cacert \"$work/caddy-ca.pem\" --resolve pypx.app:$https_port:127.0.0.1 https://pypx.app:$https_port/api/health|"
 }
 run_docs_block() { # description, pattern
   local block
@@ -389,6 +389,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 expect "old Caddyfile served" "$(served_header x-release-test)" "x-release-test: old"
+compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$work/caddy-ca.pem"
 bash release.sh --keep-config >> "$log" 2>&1 && pass "--keep-config exits 0" || fail "--keep-config failed"
 expect "old Caddyfile saved" "$(grep -c 'X-Release-Test old' "$(applied_now)/Caddyfile" || true)" 1
 # deploy.yml copies the release's Caddyfile in next.
