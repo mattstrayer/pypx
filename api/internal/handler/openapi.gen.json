@@ -935,6 +935,12 @@
             },
             "type": "object"
           },
+          "pypi_roles": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectRole"
+            },
+            "type": "array"
+          },
           "python_versions": {
             "$ref": "#/components/schemas/PythonVersionInfo"
           },
@@ -1019,8 +1025,26 @@
         ],
         "type": "object"
       },
+      "ProjectRole": {
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "user"
+        ],
+        "type": "object"
+      },
       "ProjectStatus": {
         "properties": {
+          "reason": {
+            "type": "string"
+          },
           "status": {
             "type": "string"
           }
@@ -1083,6 +1107,23 @@
           "avg_days_between_releases",
           "last_released_at",
           "quarterly_counts"
+        ],
+        "type": "object"
+      },
+      "ReleaseFileLinks": {
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "metadata_url": {
+            "type": "string"
+          },
+          "provenance_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename"
         ],
         "type": "object"
       },
@@ -2760,7 +2801,7 @@
     },
     "/api/packages/{name}/extras": {
       "get": {
-        "description": "Type-checking support, conda-forge availability, and repository health signals. Sending `Accept: text/plain` returns the plain-text representation served at `/api/packages/{name}/extras.txt` instead of JSON. Server-side timeout: 30s.",
+        "description": "Type-checking support, conda-forge availability, repository health signals, and PyPI project status with its reason when published. Sending `Accept: text/plain` returns the plain-text representation served at `/api/packages/{name}/extras.txt` instead of JSON. Server-side timeout: 30s.",
         "operationId": "getApiPackagesByNameExtras",
         "parameters": [
           {
@@ -2850,7 +2891,7 @@
     },
     "/api/packages/{name}/extras.txt": {
       "get": {
-        "description": "Type-checking support, conda-forge availability, and repository health signals. Plain-text representation of GET /api/packages/{name}/extras. Requesting the JSON path with `Accept: text/plain` returns this same body. Server-side timeout: 30s.",
+        "description": "Type-checking support, conda-forge availability, repository health signals, and PyPI project status with its reason when published. Plain-text representation of GET /api/packages/{name}/extras. Requesting the JSON path with `Accept: text/plain` returns this same body. Server-side timeout: 30s.",
         "operationId": "getApiPackagesByNameExtrasTxt",
         "parameters": [
           {
@@ -3652,6 +3693,108 @@
           }
         },
         "summary": "Release history"
+      }
+    },
+    "/api/packages/{name}/versions/{version}/files": {
+      "get": {
+        "description": "PyPI provenance and core metadata URLs, when published for a distribution file in the release. This route has no plain-text twin; `Accept: text/plain` is ignored. Server-side timeout: 30s.",
+        "operationId": "getApiPackagesByNameVersionsByVersionFiles",
+        "parameters": [
+          {
+            "description": "PyPI project name (case-insensitive, PEP 503 normalized).",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Published release version.",
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReleaseFileLinks"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid package name."
+          },
+          "404": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Package not found on PyPI."
+          },
+          "429": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Rate limit exceeded. See the X-RateLimit-* and Retry-After headers.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-RateLimit-Limit": {
+                "description": "Configured requests-per-second rate, as a string.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-RateLimit-Remaining": {
+                "description": "Remaining requests in the current burst window.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Error. Upstream failures surface as 502; internal failures as 500."
+          }
+        },
+        "summary": "Published distribution file links"
       }
     },
     "/api/popular": {

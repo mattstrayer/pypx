@@ -24,6 +24,12 @@ const quarantined = computed(
         PyPI has quarantined "{{ name }}" because it may be harmful, and no longer offers its files
         for install. pypx has no package data to show for it.
       </p>
+      <p
+        v-if="projectStatus?.reason"
+        class="mx-auto mt-2 max-w-prose whitespace-pre-wrap break-words text-sm text-muted"
+      >
+        {{ projectStatus.reason }}
+      </p>
     </template>
     <template v-else-if="status === 404">
       <p class="text-lg font-medium text-zinc-700 dark:text-zinc-300">Package not found</p>

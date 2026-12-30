@@ -31,6 +31,7 @@ export interface PackageResponse {
   platform_coverage: PlatformCoverage;
   release_cadence: ReleaseCadence;
   maintainers: Maintainer[];
+  pypi_roles?: ProjectRole[];
   doc_url: string;
 }
 
@@ -85,6 +86,11 @@ export interface Maintainer {
   email: string;
 }
 
+export interface ProjectRole {
+  role: string;
+  user: string;
+}
+
 export interface VersionInfo {
   version: string;
   install_size: number;
@@ -93,6 +99,12 @@ export interface VersionInfo {
   files: FileInfo[];
   yanked?: boolean;
   yanked_reason?: string;
+}
+
+export interface ReleaseFileLinks {
+  filename: string;
+  metadata_url?: string;
+  provenance_url?: string;
 }
 
 export interface DateRange {
@@ -179,6 +191,7 @@ export interface TypeSupport {
 
 export interface ProjectStatus {
   status: string;
+  reason?: string;
 }
 
 export interface CondaForgeInfo {

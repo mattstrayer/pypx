@@ -217,7 +217,11 @@ onMounted(() => {
 
       <!-- Maintainers card -->
       <div class="rounded-lg border border-subtle bg-surface p-4">
-        <PackageMaintainers :maintainers="pkg.maintainers" :repo-info="repoInfo" />
+        <PackageMaintainers
+          :maintainers="pkg.maintainers"
+          :pypi-roles="pkg.pypi_roles"
+          :repo-info="repoInfo"
+        />
       </div>
 
       <AdSlot

@@ -116,4 +116,10 @@ const projectStatus = computed(() => describeProjectStatus(props.extras?.project
       Likely Unmaintained
     </span>
   </div>
+  <p
+    v-if="projectStatus && extras?.project_status?.reason"
+    class="mt-2 max-w-prose whitespace-pre-wrap break-words text-sm text-muted"
+  >
+    {{ extras.project_status.reason }}
+  </p>
 </template>

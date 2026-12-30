@@ -83,6 +83,7 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 		typeSupport = pypi.TypeSupport{Status: "untyped"}
 		typeErr     = safego.ErrPanicked
 		status      *pypi.ProjectStatus
+		statusFresh bool
 		statusErr   = safego.ErrPanicked
 		condaInfo   conda.CondaForgeInfo
 		condaErr    = safego.ErrPanicked
@@ -98,9 +99,12 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 	})
 	safego.Go("extras.projectStatus", func() {
 		defer wg.Done()
-		status, statusErr = h.pypi.FetchProjectStatus(ctx, name)
-		if errors.Is(statusErr, pypi.ErrNotFound) {
-			statusErr = nil // the Simple API answered: it has no such project
+		index, entry, err := loadSimple(ctx, h.cache, h.pypi, name, cache.RefetchStale())
+		statusErr = err
+		if errors.Is(err, pypi.ErrNotFound) {
+			statusErr, statusFresh = nil, true
+		} else if index != nil {
+			status, statusFresh = index.Status(), entry.Fresh
 		}
 	})
 	safego.Go("extras.conda", func() {
@@ -138,7 +142,7 @@ func (h *ExtrasHandler) buildExtras(ctx context.Context, name string) (resp Extr
 	if condaErr == nil {
 		resp.CondaForge = &condaInfo
 	}
-	return resp, partial || typeErr != nil || statusErr != nil || condaErr != nil || repoErr != nil, nil
+	return resp, partial || typeErr != nil || statusErr != nil || !statusFresh || condaErr != nil || repoErr != nil, nil
 }
 
 // extrasCacheControl lets a client keep a fresh answer for the full TTL and a

@@ -1,6 +1,7 @@
 import type {
   PackageData,
   VersionInfo,
+  ReleaseFileLinks,
   DependencyTree,
   StatsData,
   SearchResult,
@@ -66,6 +67,10 @@ export function useApi() {
     return request(packagePath(name, "/versions"));
   }
 
+  async function fetchReleaseFileLinks(name: string, version: string): Promise<ReleaseFileLinks[]> {
+    return request(packagePath(name, `/versions/${encodeURIComponent(version)}/files`));
+  }
+
   async function fetchDependencies(name: string): Promise<DependencyTree> {
     return request(packagePath(name, "/dependencies"));
   }
@@ -115,6 +120,7 @@ export function useApi() {
   return {
     fetchPackage,
     fetchVersions,
+    fetchReleaseFileLinks,
     fetchDependencies,
     fetchStats,
     searchPackages,

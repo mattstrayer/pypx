@@ -1,0 +1,80 @@
+{
+  "name": "packaging",
+  "meta": {
+    "_last-serial": 44076739,
+    "api-version": "1.4"
+  },
+  "project-status": {
+    "status": "active"
+  },
+  "versions": [
+    "26.3",
+    "26.4"
+  ],
+  "files": [
+    {
+      "core-metadata": {
+        "sha256": "70fdb89fc4d4a9a043bf7372b8972bcc883fddff34ab55e9cf80d73875384763"
+      },
+      "data-dist-info-metadata": {
+        "sha256": "70fdb89fc4d4a9a043bf7372b8972bcc883fddff34ab55e9cf80d73875384763"
+      },
+      "filename": "packaging-26.3-py3-none-any.whl",
+      "hashes": {
+        "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
+      },
+      "provenance": "https://pypi.org/integrity/packaging/26.3/packaging-26.3-py3-none-any.whl/provenance",
+      "requires-python": ">=3.9",
+      "size": 129956,
+      "upload-time": "2026-08-04T18:15:27.159957Z",
+      "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+      "yanked": false
+    },
+    {
+      "core-metadata": false,
+      "data-dist-info-metadata": false,
+      "filename": "packaging-26.3.tar.gz",
+      "hashes": {
+        "sha256": "94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79"
+      },
+      "provenance": "https://pypi.org/integrity/packaging/26.3/packaging-26.3.tar.gz/provenance",
+      "requires-python": ">=3.9",
+      "size": 313412,
+      "upload-time": "2026-08-04T18:15:28.737071Z",
+      "url": "https://files.pythonhosted.org/packages/7d/fa/3944b40b07da9ce895c0e6303a5ab7d53da063554f534556b134a54d6093/packaging-26.3.tar.gz",
+      "yanked": false
+    },
+    {
+      "core-metadata": {
+        "sha256": "f2fe7a3440ed0e67f703ec9cf0275c9f9b27be0eae3844258606caa7b0c56d62"
+      },
+      "data-dist-info-metadata": {
+        "sha256": "f2fe7a3440ed0e67f703ec9cf0275c9f9b27be0eae3844258606caa7b0c56d62"
+      },
+      "filename": "packaging-26.4-py3-none-any.whl",
+      "hashes": {
+        "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+      },
+      "provenance": "https://pypi.org/integrity/packaging/26.4/packaging-26.4-py3-none-any.whl/provenance",
+      "requires-python": ">=3.10",
+      "size": 140049,
+      "upload-time": "2026-11-23T21:44:09.531657Z",
+      "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+      "yanked": false
+    },
+    {
+      "core-metadata": false,
+      "data-dist-info-metadata": false,
+      "filename": "packaging-26.4.tar.gz",
+      "hashes": {
+        "sha256": "c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a"
+      },
+      "provenance": "https://pypi.org/integrity/packaging/26.4/packaging-26.4.tar.gz/provenance",
+      "requires-python": ">=3.10",
+      "size": 355877,
+      "upload-time": "2026-11-23T21:44:11.152574Z",
+      "url": "https://files.pythonhosted.org/packages/c3/75/ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b/packaging-26.4.tar.gz",
+      "yanked": false
+    }
+  ]
+}

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import type { Maintainer, RepoInfo } from "~/types/api";
+import type { Maintainer, ProjectRole, RepoInfo } from "~/types/api";
 
 const props = defineProps<{
   maintainers: Maintainer[] | null;
+  pypiRoles?: ProjectRole[] | null;
   repoInfo?: RepoInfo | null;
 }>();
 
@@ -11,13 +12,47 @@ const displayMaintainers = computed(() => {
   return (props.maintainers ?? []).slice(0, 5); // cap at 5
 });
 
-const hasAny = computed(() => displayMaintainers.value.length > 0 || !!props.repoInfo?.owner);
+// PyPI accounts that can publish, from the JSON API's ownership field. The
+// contacts below come from the package's own metadata and may name other people.
+const roles = computed(() =>
+  (props.pypiRoles ?? []).filter(
+    ({ user, role }) => user && (role === "Owner" || role === "Maintainer"),
+  ),
+);
+
+const hasContacts = computed(() => displayMaintainers.value.length > 0 || !!props.repoInfo?.owner);
+const hasAny = computed(() => roles.value.length > 0 || hasContacts.value);
 </script>
 
 <template>
   <div v-if="hasAny">
-    <h2 class="mb-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">
-      Maintainers
+    <template v-if="roles.length">
+      <h2 class="mb-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">
+        PyPI roles
+      </h2>
+      <ul class="space-y-1" :class="{ 'mb-4': hasContacts }">
+        <li
+          v-for="{ user, role } in roles"
+          :key="user"
+          class="flex flex-wrap items-baseline gap-x-2 text-sm"
+        >
+          <a
+            :href="`https://pypi.org/user/${encodeURIComponent(user)}/`"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="min-w-0 break-words text-zinc-700 transition-colors hover:text-primary dark:text-zinc-300"
+            >{{ user }}</a
+          >
+          <span class="text-xs text-muted">{{ role }}</span>
+        </li>
+      </ul>
+    </template>
+
+    <h2
+      v-if="hasContacts"
+      class="mb-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted"
+    >
+      {{ roles.length ? "Package contacts" : "Maintainers" }}
     </h2>
 
     <!-- GitHub org/owner badge -->

@@ -3,7 +3,7 @@ const route = useRoute();
 const name = computed(() => route.params.name as string);
 const version = computed(() => route.params.version as string);
 
-const { fetchPackage, fetchVersions, fetchChangelog } = useApi();
+const { fetchPackage, fetchVersions, fetchChangelog, fetchReleaseFileLinks } = useApi();
 
 const [{ data: pkg, error: pkgError }, { data: versions, error: versionsError }] =
   await Promise.all([
@@ -29,6 +29,22 @@ const { data: changelog } = useAsyncData(
 
 const matchedVersion = computed(
   () => versions.value?.find((v) => v.version === version.value) ?? null,
+);
+
+const {
+  data: publishedLinks,
+  error: fileLinksError,
+  refresh: retryFileLinks,
+} = useAsyncData(
+  () => `file-links-${name.value}-${version.value}`,
+  () =>
+    matchedVersion.value?.files?.length
+      ? fetchReleaseFileLinks(name.value, version.value)
+      : Promise.resolve([]),
+  { server: false },
+);
+const linksByFilename = computed(
+  () => new Map(publishedLinks.value?.map((file) => [file.filename, file])),
 );
 
 const packageStatus = computed(() => pageStatusForApiError(pkgError.value ?? versionsError.value));
@@ -148,16 +164,42 @@ if (matchedVersion.value) {
           <li
             v-for="file in matchedVersion.files"
             :key="file.filename"
-            class="flex items-center justify-between px-4 py-3"
+            class="flex items-start justify-between gap-4 px-4 py-3"
           >
-            <span class="font-mono text-sm text-zinc-700 dark:text-zinc-300">{{
-              file.filename
-            }}</span>
-            <span class="ml-4 shrink-0 font-mono text-xs text-[var(--color-brand)]">{{
+            <div class="min-w-0">
+              <span class="break-words font-mono text-sm text-zinc-700 dark:text-zinc-300">{{
+                file.filename
+              }}</span>
+              <div
+                v-if="linksByFilename.has(file.filename)"
+                class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted"
+              >
+                <a
+                  v-if="linksByFilename.get(file.filename)?.metadata_url"
+                  :href="linksByFilename.get(file.filename)?.metadata_url"
+                  :aria-label="`Metadata for ${file.filename}`"
+                  class="underline decoration-subtle underline-offset-2 hover:text-primary"
+                  >Metadata</a
+                >
+                <a
+                  v-if="linksByFilename.get(file.filename)?.provenance_url"
+                  :href="linksByFilename.get(file.filename)?.provenance_url"
+                  :aria-label="`Provenance for ${file.filename}`"
+                  class="underline decoration-subtle underline-offset-2 hover:text-primary"
+                  >Provenance</a
+                >
+              </div>
+            </div>
+            <span class="shrink-0 font-mono text-xs text-[var(--color-brand)]">{{
               formatSize(file.size)
             }}</span>
           </li>
         </ul>
+        <FetchError
+          v-if="fileLinksError"
+          message="Could not load metadata and provenance links."
+          @retry="retryFileLinks()"
+        />
       </div>
 
       <!-- Changelog entry -->

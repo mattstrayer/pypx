@@ -1,0 +1,20 @@
+{
+  "info": {
+    "name": "httpx",
+    "version": "0.29.0",
+    "summary": "The next generation HTTP client."
+  },
+  "ownership": {
+    "organization": null,
+    "roles": [
+      {
+        "role": "Owner",
+        "user": "lovelydinosaur"
+      },
+      {
+        "role": "Maintainer",
+        "user": "cagil"
+      }
+    ]
+  }
+}

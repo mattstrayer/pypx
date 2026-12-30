@@ -115,6 +115,18 @@ var routes = []routeDef{
 		Timeout:     "30s",
 	},
 	{
+		Path:        "/api/packages/{name}/versions/{version}/files",
+		Summary:     "Published distribution file links",
+		Description: "PyPI provenance and core metadata URLs, when published for a distribution file in the release.",
+		Params: []paramDef{
+			nameParam,
+			{Name: "version", In: "path", Required: true, Type: "string", Description: "Published release version."},
+		},
+		ResponseRef: "ReleaseFileLinks",
+		ArrayOf:     true,
+		Timeout:     "30s",
+	},
+	{
 		Path:        "/api/packages/{name}/dependencies",
 		Summary:     "Parsed dependency tree",
 		Description: "PEP 508 `requires_dist` parsed into required dependencies and extras.",
@@ -172,7 +184,7 @@ var routes = []routeDef{
 	{
 		Path:        "/api/packages/{name}/extras",
 		Summary:     "Supplementary signals",
-		Description: "Type-checking support, conda-forge availability, and repository health signals.",
+		Description: "Type-checking support, conda-forge availability, repository health signals, and PyPI project status with its reason when published.",
 		Params:      []paramDef{nameParam},
 		ResponseRef: "ExtrasResponse",
 		TextTwin:    true,

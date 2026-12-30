@@ -179,11 +179,20 @@ func YankStatus(files []ReleaseFile) (yanked bool, reason string) {
 	return true, reason
 }
 
+// ProjectRole is a PyPI account's publishing role, not package-supplied attribution.
+type ProjectRole struct {
+	Role string `json:"role"`
+	User string `json:"user"`
+}
+
 // PyPIResponse is the top-level response from the PyPI JSON API.
 type PyPIResponse struct {
-	Info     PackageInfo               `json:"info"`
-	Releases map[string][]ReleaseFile  `json:"releases"`
-	URLs     []ReleaseFile             `json:"urls"`
+	Info      PackageInfo              `json:"info"`
+	Releases  map[string][]ReleaseFile `json:"releases"`
+	URLs      []ReleaseFile            `json:"urls"`
+	Ownership struct {
+		Roles []ProjectRole `json:"roles"`
+	} `json:"ownership"`
 }
 
 // Client fetches package metadata from the PyPI JSON API.

@@ -169,6 +169,7 @@ Full architecture documentation: [`docs/architecture/`](docs/architecture/)
 | `GET /api/health` | — | Readiness check: 200, or 503 when a database, the search index or disk space is failing |
 | `GET /api/packages/{name}` | 1 hour | Enriched package metadata |
 | `GET /api/packages/{name}/versions` | 1 hour | Full version history with file lists |
+| `GET /api/packages/{name}/versions/{version}/files` | 1 hour | PyPI metadata and provenance links for the release's files |
 | `GET /api/packages/{name}/dependencies` | 1 hour | Parsed dependency tree with extras |
 | `GET /api/packages/{name}/stats?period=4w\|3m\|6m` | 24 hours | Download trends and breakdowns |
 | `GET /api/packages/{name}/changelog` | 7 days | Changelog from GitHub/GitLab/file sources |

@@ -102,6 +102,7 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 | Pattern | Example | TTL |
 |---|---|---|
 | `raw:{name}` | `raw:requests` | 1 hour |
+| `simple:{name}` | `simple:requests` | 1 hour (shared by project status and release file links) |
 | `pkg:{name}` | `pkg:requests` | 1 hour |
 | `stats:{name}:{period}` | `stats:requests:4w` | 24 hours |
 | `changelog:{name}` | `changelog:requests` | 7 days |
@@ -120,6 +121,7 @@ The API also sets `Cache-Control` headers on responses. Browsers follow them, an
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
 | Package page | `public, max-age=3600` (1 hour) | `public, max-age=60` |
+| Release file links | `public, max-age=3600` (1 hour) | `public, max-age=60`, while the Simple index is rebuilt |
 | Stats | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Security, extras | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Changelog | `public, max-age=604800` (7 days) | `public, max-age=60` |
