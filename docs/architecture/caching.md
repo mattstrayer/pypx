@@ -121,6 +121,7 @@ The API also sets `Cache-Control` headers on responses. Browsers follow them, an
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
 | Package page | `public, max-age=3600` (1 hour) | `public, max-age=60` |
+| Release file links | `public, max-age=3600` (1 hour) | `public, max-age=60`, while the Simple index is rebuilt |
 | Stats | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Security, extras | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Changelog | `public, max-age=604800` (7 days) | `public, max-age=60` |

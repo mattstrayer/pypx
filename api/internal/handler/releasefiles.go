@@ -83,11 +83,7 @@ func (h *PackageHandler) GetReleaseFileLinks(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to encode response", http.StatusInternalServerError)
 		return
 	}
-	if entry.Fresh {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-	} else {
-		w.Header().Set("Cache-Control", "public, max-age=60")
-	}
+	w.Header().Set("Cache-Control", packageCacheControl(entry.Fresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
