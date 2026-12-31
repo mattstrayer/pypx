@@ -93,7 +93,7 @@ See `docs/cloudflare-setup.md` for the full setup guide. Key settings:
 **Cache Rules:**
 | URL pattern | Edge TTL | Browser TTL |
 |---|---|---|
-| `pypx.app/api/packages/{name}` (one path segment), `pypx.app/api/popular` | The API's own `Cache-Control` (1 hour for a package page, 6 hours for the popular list); no `Cache-Control`, or a status of 400 or above, is not cached | Respect origin |
+| `pypx.app/api/packages/{name}` and its `.txt` twin (one path segment), `pypx.app/api/popular` | The API's own `Cache-Control` (1 hour for a fresh package page, 6 hours for a fresh popular list, 1 minute when stale); no `Cache-Control`, or a status of 400 or above, is not cached | Respect origin |
 | `pypx.app/llms.txt` | A fixed time of 2 hours or more (the Free plan's shortest) | Respect origin |
 | `/api/*` when `Accept` contains `text/` | Bypass (listed after the package rule so it wins) | — |
 

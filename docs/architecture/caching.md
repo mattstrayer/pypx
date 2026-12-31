@@ -122,11 +122,11 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 
 ## HTTP Cache-Control Headers
 
-The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page (`/api/packages/{name}`) does not use `cache.Load` but follows the same rule: an hour for a fresh copy and a minute for a stale one served while it is rebuilt. It has no partial answers. Its text twin and the versions and dependencies routes read the raw PyPI row and send one hour whether or not that row is stale. With `PYPX_RELEASES_SOURCE=simple`, a package page built from a stale Simple index or the JSON fallback is sent for a minute and not stored, and so are the text twin, versions, summary and compare answers that read release history from one.
+The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page (`/api/packages/{name}`) does not use `cache.Load` but follows the same rule: an hour for a fresh copy and a minute for a stale one served while it is rebuilt. Its text twin and the versions and dependencies routes also send an hour for a fresh raw PyPI row and a minute for a stale one. With `PYPX_RELEASES_SOURCE=simple`, a package page built from a stale Simple index or the JSON fallback is sent for a minute and not stored. The text twin, versions, summary and compare routes also send a minute when they read release history from a stale Simple index or the JSON fallback.
 
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
-| Package page | `public, max-age=3600` (1 hour) | `public, max-age=60` |
+| Package page (JSON and `.txt`), versions, dependencies | `public, max-age=3600` (1 hour) | `public, max-age=60` |
 | Release file links | `public, max-age=3600` (1 hour) | `public, max-age=60`, while the Simple index is rebuilt |
 | Stats | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Security, extras | `public, max-age=86400` (24 hours) | `public, max-age=60` |

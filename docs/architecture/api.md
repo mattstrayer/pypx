@@ -41,6 +41,8 @@ graph TD
 
 ## Endpoints
 
+Cache TTLs below are for fresh responses. See [HTTP cache headers](caching.md#http-cache-control-headers) for the shorter `max-age` sent with stale responses.
+
 | Endpoint | Handler | Cache TTL | Notes |
 |---|---|---|---|
 | `GET /api/health` | `handler.NewHealth` | — | Readiness: 200 when both databases take a write, the search index has packages and `/data` has 50 MiB free; otherwise 503 |
