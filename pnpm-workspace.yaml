@@ -16,5 +16,5 @@ ignoredOptionalDependencies:
 # their parents' ranges (pnpm audit). Remove each one when the parent moves.
 overrides:
   tar: '>=8.2.1'
-  glob: '>=14.0.6'
+  glob: '>=15.0.14'
   minimatch: '>=11.0.25'
