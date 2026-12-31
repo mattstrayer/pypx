@@ -33,6 +33,9 @@
 #     left puts the recorded files back
 #   - a complete index copy left by an earlier release is never replaced, and no
 #     release starts over it, whether or not it keeps the api image
+#   - a release's cache phase runs while the previous api serves, and one that
+#     fails leaves that api running untouched; an image from before the phases
+#     prepares in one command after the api stopped
 #   - only the running and the previous release stay on disk
 #
 # Needs docker, plus docker compose or docker-compose, and pulls registry:2 and
@@ -123,13 +126,26 @@ curl -fs "http://127.0.0.1:$registry_port/v2/" >/dev/null || { echo "registry di
 # The base is the Caddy image the compose file pins, so nothing else is pulled.
 # RELEASE makes every release's image differ, as a real build does.
 # A converting image must have a complete backup before it writes and must
-# finish the one-off conversion before its server starts.
+# finish the one-off conversion before its server starts. Its cache phase must
+# run while the previous api serves, and its search phase, or the one command of
+# an image from before the phases, after that api stopped. The name api reaches
+# only the service's own container, not this one-off.
 cat > "$work/build/prepare.sh" <<'SCRIPT'
 #!/bin/sh
 set -eu
-test "$#" -eq 1
 test "$1" = prepare-databases
 cd /data
+api_up() { wget -q -T 3 -O /dev/null http://api:8080/api/health; }
+case "$#:${2:-}" in
+  2:cache)
+    api_up
+    test ! -e .fail-prepare-cache
+    echo "cache phase of $TEST_RELEASE ran while the previous api served"
+    exit 0 ;;
+  2:search|1:) ;;
+  *) exit 64 ;;
+esac
+if api_up; then echo "the previous api still serves" >&2; exit 1; fi
 test -f .search-rollback/complete
 cmp pypx.db-search .search-rollback/pypx.db-search
 printf 'converted by %s\n' "$TEST_RELEASE" > pypx.db-search
@@ -157,7 +173,7 @@ RUN if [ "\$MODE" = nosearch ] || [ "\$MODE" = convert-fail ]; then rm /www/api/
  && if [ "\$ROLE" = api ]; then port=8080; else port=3000; fi \\
  && echo "exec caddy file-server --listen :\$port --root /www" > /start.sh \\
  && if [ "\$MODE" = dead ]; then echo 'exec sleep 100000' > /start.sh; fi \\
- && if [ "\$MODE" = convert ] || [ "\$MODE" = convert-fail ]; then \\
+ && if [ "\$MODE" = convert ] || [ "\$MODE" = convert-fail ] || [ "\$MODE" = convert-v1 ]; then \\
       printf 'grep -qx "converted by %s" /data/pypx.db-search || exit 1\\n' "\$RELEASE" | cat - /start.sh > /start.new \\
       && mv /start.new /start.sh; fi
 # The production api image runs as uid 10001, so a stand-in that writes the
@@ -171,7 +187,7 @@ DOCKERFILE
 # deploy has to pull it by digest. The reference is saved in $work/refs.
 publish() { # release role mode
   local release=$1 role=$2 mode=$3 digest prepare=0
-  case "$mode" in convert|convert-fail) prepare=1 ;; esac
+  case "$mode" in convert|convert-fail) prepare=2 ;; convert-v1) prepare=1 ;; esac
   docker build -q --build-arg ROLE="$role" --build-arg MODE="$mode" --build-arg RELEASE="$release" --build-arg PREPARE="$prepare" \
     -t "$prefix/$role:$release" "$work/build" >/dev/null
   digest=$(docker push "$prefix/$role:$release" 2>&1 | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')
@@ -185,8 +201,9 @@ digest_of() { local r; r=$(ref "$1" "$2"); echo "${r#*@}"; }
 # What each release's api image does. v99 is never published: it stands for an
 # image missing from the registry. The convert modes rewrite the search index
 # in the preparation command before they start; convert-fail then fails the
-# search probe, convert passes. nocmp is an image
-# whose tools cannot compare the index copy the script makes from it.
+# search probe, convert passes, and convert-v1 passes as an image from before the
+# cache and search phases. nocmp is an image whose tools cannot compare the index
+# copy the script makes from it.
 api_mode() {
   case "$1" in
     v3) echo dead ;;
@@ -194,6 +211,7 @@ api_mode() {
     v8) echo convert-fail ;;
     v9) echo convert ;;
     v11) echo nocmp ;;
+    v12) echo convert-v1 ;;
     *) echo good ;;
   esac
 }
@@ -205,7 +223,7 @@ missing=sha256:0000000000000000000000000000000000000000000000000000000000000000
 echo "$prefix/api@$missing" > "$work/refs/v99.api"
 echo "$prefix/web@$missing" > "$work/refs/v99.web"
 # latest is what a compose file that hard-codes :latest would run.
-for release in v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 latest; do publish_release "$release"; done
+for release in v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 latest; do publish_release "$release"; done
 
 # ---- the production compose file, Caddyfile and script under test ----
 cp "$repo/deploy/docker-compose.prod.yml" "$stack/docker-compose.yml"
@@ -808,6 +826,30 @@ if recover; then pass "recovery commands restore the previous release after prep
 check_release v7
 expect "previous index usable again" "$(as_root 'cat /data/pypx.db-search')" before-prepare
 expect "index copy removed after recovery" "$(copy_now)" absent
+
+echo "--- 21. a failed cache phase leaves the previous api serving, and a passing one runs while it serves"
+as_root 'cd /data && echo pre-index > pypx.db-search && echo pre-wal > pypx.db-search-wal && echo pre-shm > pypx.db-search-shm && chown 10001:10001 pypx.db-search pypx.db-search-wal pypx.db-search-shm && touch .fail-prepare-cache'
+before=$(state)
+api_started=$(started_at api)
+if deploy v9; then fail "release.sh v9 exited 0 when its cache phase failed"; else pass "release.sh v9 exits non-zero when its cache phase fails"; fi
+check_release v7
+expect "containers untouched" "$(state)" "$before"
+expect "api not stopped" "$(started_at api)" "$api_started"
+expect "search index untouched" "$(index_now)" "pre-index pre-wal pre-shm "
+expect "no index copy made" "$(copy_now)" absent
+expect "failure named in the log" "$(grep -c 'Could not prepare the cache database of v9; nothing was changed' "$log" || true)" 1
+as_root 'rm /data/.fail-prepare-cache'
+cache_runs=$(grep -c 'cache phase of v9 ran while the previous api served' "$log" || true)
+if deploy v9; then pass "release.sh v9 exits 0"; else fail "release.sh v9 failed"; fi
+check_release v9
+expect "cache phase ran while the previous api served" "$(grep -c 'cache phase of v9 ran while the previous api served' "$log" || true)" "$((cache_runs + 1))"
+expect "search index of the new release" "$(index_now)" "converted by v9 wal-v9 pre-shm "
+
+echo "--- 22. an image from before the phases prepares in one command after the api stopped"
+if deploy v12; then pass "release.sh v12 exits 0"; else fail "release.sh v12 failed"; fi
+check_release v12
+expect "no cache phase run" "$(grep -c 'cache phase of v12' "$log" || true)" 0
+expect "search index of the new release" "$(index_now)" "converted by v12 wal-v12 pre-shm "
 
 echo
 echo "release log: $log"

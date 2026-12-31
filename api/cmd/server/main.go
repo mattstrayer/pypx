@@ -20,6 +20,7 @@ import (
 	"github.com/pypx/api/internal/handler"
 	"github.com/pypx/api/internal/osv"
 	"github.com/pypx/api/internal/pypi"
+	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/search"
 	"github.com/pypx/api/internal/stats"
 	"github.com/pypx/api/internal/worker"
@@ -52,44 +53,47 @@ func clearMemoryOnSIGHUP(c *cache.MemoryCache) (stop func()) {
 	}
 }
 
-// prepareDatabases runs the server's synchronous migrations without starting
-// the listener or any background writers. The deploy can then wait for the
-// migrations separately from waiting for the server to become healthy.
+// prepareDatabases runs the server's synchronous migrations of the database
+// that phase names, without starting the listener or any background writers.
+// The deploy runs each phase in a one-off container and waits for it apart from
+// the server's health window:
 //
-// It also runs the docs purge that the server starts in the background. After
-// an ExtractorVersion bump that purge deletes every older docs and diff row in
-// one write per family, and while it runs the readiness check, which needs a
-// cache write within two seconds, answers 503.
-func prepareDatabases(path string) error {
+//   - cache migrates the cache database while the previous release still serves
+//     from it. The migrations only add, so the previous release, which a
+//     rollback also starts on them, keeps working; its reads go on while a
+//     migration holds the write lock, and its cache writes wait and then fail,
+//     which loses only answers it would have cached.
+//   - search may convert the search index in place, so the deploy runs it only
+//     after it has stopped the previous release and saved its index.
+//
+// Neither deletes the docs of older extractor versions: the server does that
+// while it serves.
+func prepareDatabases(path, phase string) error {
 	start := time.Now()
-	log.Print("preparing cache database")
-	c, err := cache.New(path)
-	if err != nil {
-		return fmt.Errorf("open cache: %w", err)
+	switch phase {
+	case "cache":
+		log.Print("preparing cache database")
+		c, err := cache.New(path)
+		if err != nil {
+			return fmt.Errorf("open cache: %w", err)
+		}
+		if err := c.Close(); err != nil {
+			return fmt.Errorf("close cache: %w", err)
+		}
+		log.Printf("cache database prepared in %s", time.Since(start))
+	case "search":
+		log.Print("preparing search index")
+		idx, err := search.NewIndex(path + "-search")
+		if err != nil {
+			return fmt.Errorf("open search index: %w", err)
+		}
+		if err := idx.Close(); err != nil {
+			return fmt.Errorf("close search index: %w", err)
+		}
+		log.Printf("search index prepared in %s", time.Since(start))
+	default:
+		return fmt.Errorf("unknown phase %q, want cache or search", phase)
 	}
-	log.Printf("cache database prepared in %s", time.Since(start))
-
-	start = time.Now()
-	n, err := c.PurgeDocsBefore(goopy.ExtractorVersion)
-	if err != nil {
-		_ = c.Close()
-		return fmt.Errorf("purge old docs cache: %w", err)
-	}
-	log.Printf("purged %d stale docs cache rows in %s", n, time.Since(start))
-	if err := c.Close(); err != nil {
-		return fmt.Errorf("close cache: %w", err)
-	}
-
-	start = time.Now()
-	log.Print("preparing search index")
-	idx, err := search.NewIndex(path + "-search")
-	if err != nil {
-		return fmt.Errorf("open search index: %w", err)
-	}
-	if err := idx.Close(); err != nil {
-		return fmt.Errorf("close search index: %w", err)
-	}
-	log.Printf("search index prepared in %s", time.Since(start))
 	return nil
 }
 
@@ -120,8 +124,11 @@ func main() {
 	if sqlitePath == "" {
 		sqlitePath = "pypx.db"
 	}
-	if len(os.Args) == 2 && os.Args[1] == "prepare-databases" {
-		if err := prepareDatabases(sqlitePath); err != nil {
+	if len(os.Args) > 1 && os.Args[1] == "prepare-databases" {
+		if len(os.Args) != 3 {
+			log.Fatalf("usage: %s prepare-databases cache|search", os.Args[0])
+		}
+		if err := prepareDatabases(sqlitePath, os.Args[2]); err != nil {
 			log.Fatalf("database preparation failed: %v", err)
 		}
 		return
@@ -141,14 +148,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to open cache: %v", err)
 	}
-	go func() {
-		n, err := sqliteCache.PurgeDocsBefore(goopy.ExtractorVersion)
-		if err != nil {
-			log.Printf("purge old docs cache: %v", err)
-			return
-		}
-		log.Printf("purged %d stale docs cache rows", n)
-	}()
 	c := cache.NewMemoryCache(sqliteCache, 1000, cache.WithMaxBytes(128<<20))
 	defer func() {
 		if err := c.Close(); err != nil {
@@ -214,6 +213,18 @@ func main() {
 	bgWorker := worker.New(pypiClient, c, searchIdx, worker.Config{CacheSweeper: sqliteCache})
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	bgWorker.Start(workerCtx)
+
+	// Docs rows are keyed by extractor version, so the server never reads those
+	// of another version, and deleting them can wait until it serves.
+	safego.Go("purge old docs cache", func() {
+		start := time.Now()
+		n, err := sqliteCache.PurgeDocsBefore(workerCtx, goopy.ExtractorVersion)
+		if err != nil {
+			log.Printf("purge old docs cache: stopped after %d rows: %v", n, err)
+			return
+		}
+		log.Printf("purged %d stale docs cache rows in %s", n, time.Since(start))
+	})
 
 	limiter := mw.NewRateLimiter(30, 60) // 30 req/s sustained, burst of 60
 	r := newRouter(apiHandlers{
