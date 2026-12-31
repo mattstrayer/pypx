@@ -130,16 +130,9 @@ type VersionInfo struct {
 	YankedReason string `json:"yanked_reason,omitempty"`
 }
 
-// fetchPackage retrieves a PyPIResponse, using the raw cache to avoid redundant
-// upstream requests from both Get and GetVersions. A stale entry is returned at
-// once and rebuilt in the background.
-func (h *PackageHandler) fetchPackage(ctx context.Context, name string) (*pypi.PyPIResponse, error) {
-	return h.loadPackage(ctx, name)
-}
-
 // loadPackage reads the raw PyPI response through the cache.
-func (h *PackageHandler) loadPackage(ctx context.Context, name string, opts ...cache.LoadOption) (*pypi.PyPIResponse, error) {
-	resp, _, err := cache.LoadJSON(ctx, h.cache, "raw:"+pypi.NormalizeName(name), packageTTL, func(ctx context.Context) (*pypi.PyPIResponse, bool, error) {
+func (h *PackageHandler) loadPackage(ctx context.Context, name string, opts ...cache.LoadOption) (*pypi.PyPIResponse, bool, error) {
+	resp, entry, err := cache.LoadJSON(ctx, h.cache, "raw:"+pypi.NormalizeName(name), packageTTL, func(ctx context.Context) (*pypi.PyPIResponse, bool, error) {
 		resp, err := h.pypiClient.FetchPackage(ctx, name)
 		if err == nil {
 			h.recordSearchDetails(resp)
@@ -147,26 +140,32 @@ func (h *PackageHandler) loadPackage(ctx context.Context, name string, opts ...c
 		return resp, false, err
 	}, opts...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if resp == nil {
-		return nil, errors.New("packages: cached raw response is null")
+		return nil, false, errors.New("packages: cached raw response is null")
 	}
-	return resp, nil
+	return resp, entry.Fresh, nil
 }
 
-// FetchPackage is an exported wrapper around fetchPackage for use by other handlers.
+// FetchPackage serves stale metadata while its refresh runs.
 func (h *PackageHandler) FetchPackage(ctx context.Context, name string) (*pypi.PyPIResponse, error) {
-	return h.fetchPackage(ctx, name)
+	resp, _, err := h.loadPackage(ctx, name)
+	return resp, err
 }
 
 func (h *PackageHandler) fetchPackageWithReleases(ctx context.Context, name string, opts ...cache.LoadOption) (*pypi.PyPIResponse, bool, error) {
-	resp, err := h.loadPackage(ctx, name, opts...)
+	resp, _, releasesFresh, err := h.loadPackageWithReleases(ctx, name, opts...)
+	return resp, releasesFresh, err
+}
+
+func (h *PackageHandler) loadPackageWithReleases(ctx context.Context, name string, opts ...cache.LoadOption) (resp *pypi.PyPIResponse, rawFresh, releasesFresh bool, err error) {
+	resp, rawFresh, err = h.loadPackage(ctx, name, opts...)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	resp, fresh := h.withReleases(ctx, name, resp, opts...)
-	return resp, fresh, nil
+	resp, releasesFresh = h.withReleases(ctx, name, resp, opts...)
+	return resp, rawFresh, releasesFresh, nil
 }
 
 func (h *PackageHandler) withReleases(ctx context.Context, name string, metadata *pypi.PyPIResponse, opts ...cache.LoadOption) (*pypi.PyPIResponse, bool) {
@@ -341,9 +340,8 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 	w.Write(value.Data) //nolint:errcheck
 }
 
-// packageCacheControl lets a client keep a fresh package page for the full TTL,
-// and for a minute a stale one served while its refresh runs or one built from a
-// stale Simple index or the JSON fallback in Simple mode.
+// packageCacheControl gives caches a shorter lifetime for a stale answer
+// so they ask again soon after the refresh lands.
 func packageCacheControl(fresh bool) string {
 	if fresh {
 		return "public, max-age=3600"
@@ -358,7 +356,7 @@ func (h *PackageHandler) GetDependencies(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	pkg, err := h.fetchPackage(r.Context(), name)
+	pkg, fresh, err := h.loadPackage(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -376,7 +374,7 @@ func (h *PackageHandler) GetDependencies(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", packageCacheControl(fresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
@@ -388,7 +386,7 @@ func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, fresh, err := h.fetchPackageWithReleases(r.Context(), name)
+	resp, rawFresh, releasesFresh, err := h.loadPackageWithReleases(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -442,7 +440,7 @@ func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", packageCacheControl(fresh))
+	w.Header().Set("Cache-Control", packageCacheControl(rawFresh && releasesFresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
@@ -665,7 +663,7 @@ func (h *PackageHandler) getText(w http.ResponseWriter, r *http.Request, raw str
 		return
 	}
 
-	resp, fresh, err := h.fetchPackageWithReleases(r.Context(), name)
+	resp, rawFresh, releasesFresh, err := h.loadPackageWithReleases(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -677,7 +675,7 @@ func (h *PackageHandler) getText(w http.ResponseWriter, r *http.Request, raw str
 
 	pkg := buildPackageMetadata(resp)
 	input := packageInputFrom(pkg)
-	w.Header().Set("Cache-Control", packageCacheControl(fresh))
+	w.Header().Set("Cache-Control", packageCacheControl(rawFresh && releasesFresh))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(textfmt.FormatPackage(&input))) //nolint:errcheck
 }
