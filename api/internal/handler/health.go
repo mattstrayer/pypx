@@ -3,8 +3,12 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -37,7 +41,17 @@ type HealthResponse struct {
 // and search databases accept a write and read, the search index holds
 // packages, and the volume holding databasePath has at least minFreeBytes free.
 // Any other state answers 503.
+//
+// It logs its first answer and each answer that differs from the one before,
+// with the error behind every failed check. The container's log is all a failed
+// release prints of the API, so this says which check kept a new API unready;
+// the Docker health check asks every 30 seconds, and a steady answer adds no
+// line.
 func NewHealth(cache cacheReadiness, index indexReadiness, databasePath string, minFreeBytes uint64) http.HandlerFunc {
+	var (
+		mu     sync.Mutex
+		logged string
+	)
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), healthTimeout)
 		defer cancel()
@@ -45,32 +59,52 @@ func NewHealth(cache cacheReadiness, index indexReadiness, databasePath string, 
 		resp := HealthResponse{Status: "ok", Checks: map[string]string{
 			"cache": "ok", "search": "ok", "index": "ok", "disk": "ok",
 		}}
-		fail := func(check, word string) {
+		var causes []string
+		fail := func(check, word, cause string) {
 			resp.Checks[check] = word
 			resp.Status = "unavailable"
+			if cause != "" {
+				causes = append(causes, cause)
+			}
 		}
 
 		if err := cache.CheckReady(ctx); err != nil {
-			fail("cache", "error")
+			fail("cache", "error", "cache: "+err.Error())
 		}
 		count, err := index.CheckReady(ctx)
 		resp.IndexPackages = count
 		switch {
 		case err != nil:
-			fail("search", "error")
-			fail("index", "unknown")
+			fail("search", "error", "search: "+err.Error())
+			fail("index", "unknown", "")
 		case count == 0:
-			fail("index", "empty")
+			fail("index", "empty", "search index: no packages")
 		}
 		var disk syscall.Statfs_t
 		if err := syscall.Statfs(filepath.Dir(databasePath), &disk); err != nil {
-			fail("disk", "error")
+			fail("disk", "error", "disk: "+err.Error())
 		} else {
 			resp.DiskFreeBytes = uint64(disk.Bavail) * uint64(disk.Bsize) //nolint:unconvert // field types differ by OS
 			if resp.DiskFreeBytes < minFreeBytes {
-				fail("disk", "low")
+				fail("disk", "low", fmt.Sprintf("disk: %d MiB free, %d MiB needed", resp.DiskFreeBytes>>20, minFreeBytes>>20))
 			}
 		}
+
+		// The answer is the status and check words; error text and counts vary
+		// between probes of the same failure and would log every probe. The line
+		// is written under the lock, so the last line logged is the answer
+		// compared against.
+		answer := resp.Status + fmt.Sprint(resp.Checks)
+		mu.Lock()
+		if answer != logged {
+			logged = answer
+			if resp.Status == "ok" {
+				log.Printf("readiness: ok, %d packages in the search index", resp.IndexPackages)
+			} else {
+				log.Printf("readiness: unavailable: %s", strings.Join(causes, "; "))
+			}
+		}
+		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
 		if resp.Status != "ok" {
