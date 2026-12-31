@@ -205,16 +205,70 @@ func (c *Cache) Delete(key string) error {
 	return err
 }
 
+// A docs row holds hundreds of kilobytes, and deleting one reads every page of
+// it: the v1.5.5 deploy purged 11,744 in 3m49s, about 20 ms a row, while a
+// delete holds the database's one write lock until it commits. So the purge
+// deletes purgeBatch rows per write, then leaves the lock free for as long as
+// the write held it, and never less than purgeMinPause. SQLite's busy handler
+// polls for the lock, at most 100 ms apart, instead of queueing for it, so a
+// writer waiting behind back-to-back batches could miss every gap until its
+// busy timeout ran out: 2 seconds for the readiness check.
+const (
+	purgeBatch    = 16
+	purgeMinPause = 150 * time.Millisecond
+)
+
+// purgePause waits between two batches of PurgeDocsBefore. Tests replace it to
+// look at the database while the purge is part way through.
+var purgePause = func(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // PurgeDocsBefore deletes cached docs, docs errors and diffs written under any
-// extractor version other than the given one. Keys of other families are kept.
-func (c *Cache) PurgeDocsBefore(version int) (int64, error) {
+// extractor version other than the given one, a few rows at a time (see
+// purgeBatch), and returns how many it deleted, also when ctx ends first. Keys
+// of other families are kept.
+func (c *Cache) PurgeDocsBefore(ctx context.Context, version int) (int64, error) {
 	var total int64
 	for _, family := range []string{"docs", "docs-err", "diff", "diffjson"} {
-		family := family + ":"
-		current := fmt.Sprintf("%sv%d:", family, version)
-		res, err := c.db.Exec(
-			`DELETE FROM cache WHERE substr(key, 1, ?) = ? AND substr(key, 1, ?) != ?`,
-			len(family), family, len(current), current,
+		first, current := family+":", fmt.Sprintf("%s:v%d:", family, version)
+		// The family's keys sort from first up to, not including, prefixEnd(first),
+		// with the current version's in the middle. Ranges let each batch find its
+		// rows in the key's index instead of reading the whole table.
+		for _, r := range [][2]string{{first, current}, {prefixEnd(current), prefixEnd(first)}} {
+			n, err := c.deleteKeyRange(ctx, r[0], r[1])
+			total += n
+			if err != nil {
+				return total, err
+			}
+		}
+	}
+	return total, nil
+}
+
+// prefixEnd returns the least key above every key that starts with prefix,
+// whose last byte must not be 0xff: the prefixes here end in ':', and ';'
+// follows it.
+func prefixEnd(prefix string) string {
+	return prefix[:len(prefix)-1] + string(prefix[len(prefix)-1]+1)
+}
+
+// deleteKeyRange deletes the rows whose keys are at least from and below to,
+// purgeBatch at a time.
+func (c *Cache) deleteKeyRange(ctx context.Context, from, to string) (int64, error) {
+	var total int64
+	for {
+		start := time.Now()
+		res, err := c.db.ExecContext(ctx,
+			`DELETE FROM cache WHERE rowid IN (SELECT rowid FROM cache WHERE key >= ? AND key < ? LIMIT ?)`,
+			from, to, purgeBatch,
 		)
 		if err != nil {
 			return total, err
@@ -224,8 +278,13 @@ func (c *Cache) PurgeDocsBefore(version int) (int64, error) {
 			return total, err
 		}
 		total += n
+		if n < purgeBatch {
+			return total, nil
+		}
+		if err := purgePause(ctx, max(time.Since(start), purgeMinPause)); err != nil {
+			return total, err
+		}
 	}
-	return total, nil
 }
 
 // Close releases the underlying database connection.

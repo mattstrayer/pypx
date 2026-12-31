@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -100,28 +101,33 @@ func TestCacheBusyTimeout(t *testing.T) {
 	}
 }
 
+// The purge finds rows by key range. docs:v10: sorts before docs:v1:, and
+// docs-latest: and diffjson: sort outside the docs: and diff: ranges, so these
+// keys sit on each range's edges.
 func TestPurgeDocsBefore(t *testing.T) {
 	c := newTestCache(t)
 	keys := []string{
 		"docs:httpx:1", "docs-err:httpx:1", "diff:httpx:1:2", "diffjson:httpx:1:2",
 		"docs:v1:httpx:1", "docs-err:v1:httpx:1", "diff:v1:httpx:1:2", "diffjson:v1:httpx:1:2",
-		"docs:v0:httpx:1", "pkg:httpx", "raw:httpx",
+		"docs:v0:httpx:1", "docs:v10:httpx:1", "diff:v2:httpx:1:2", "docs-latest:httpx",
+		"pkg:httpx", "raw:httpx",
 	}
 	for _, k := range keys {
 		if err := c.Set(k, []byte("x"), 0); err != nil {
 			t.Fatal(err)
 		}
 	}
-	n, err := c.PurgeDocsBefore(1)
+	n, err := c.PurgeDocsBefore(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("PurgeDocsBefore: %v", err)
 	}
-	if n != 5 {
-		t.Errorf("deleted %d rows, want 5", n)
+	if n != 7 {
+		t.Errorf("deleted %d rows, want 7", n)
 	}
 	gone := map[string]bool{
 		"docs:httpx:1": true, "docs-err:httpx:1": true, "diff:httpx:1:2": true,
-		"diffjson:httpx:1:2": true, "docs:v0:httpx:1": true,
+		"diffjson:httpx:1:2": true, "docs:v0:httpx:1": true, "docs:v10:httpx:1": true,
+		"diff:v2:httpx:1:2": true,
 	}
 	for _, k := range keys {
 		data, _, err := c.Get(k, 0)
@@ -134,6 +140,61 @@ func TestPurgeDocsBefore(t *testing.T) {
 		if !gone[k] && data == nil {
 			t.Errorf("%s should be kept", k)
 		}
+	}
+}
+
+// Source: the v1.5.5 deploy. Its purge of 11,744 stale docs rows took 3m49s as
+// one write per family, during which the readiness check, which needs a cache
+// write within 2 seconds, fails. Part way through a purge another writer must
+// get the lock without waiting, and the purge must leave it a pause to do so.
+func TestPurgeDocsBeforeLeavesTheLockFreeBetweenBatches(t *testing.T) {
+	c, path := newFileCache(t)
+	stale := purgeBatch*2 + 5
+	for i := 0; i < stale; i++ {
+		insertRow(t, c.db, fmt.Sprintf("docs:v5:pkg%d:1.0", i), []byte(`{"modules":[]}`), time.Hour, 0)
+	}
+	insertRow(t, c.db, "docs:v6:requests:2.32.3", []byte(`{"modules":[]}`), time.Hour, 0)
+
+	other, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+
+	var remaining []int
+	var pauses []time.Duration
+	prior := purgePause
+	t.Cleanup(func() { purgePause = prior })
+	purgePause = func(_ context.Context, d time.Duration) error {
+		pauses = append(pauses, d)
+		var n int
+		if err := other.QueryRow(`SELECT count(*) FROM cache WHERE key LIKE 'docs:v5:%'`).Scan(&n); err != nil {
+			t.Errorf("count between batches: %v", err)
+		}
+		remaining = append(remaining, n)
+		if _, err := other.Exec(`INSERT OR REPLACE INTO cache (key, value, created_at) VALUES ('pkg:requests', '{}', 1798000000)`); err != nil {
+			t.Errorf("write between batches: %v", err)
+		}
+		return nil
+	}
+
+	n, err := c.PurgeDocsBefore(context.Background(), 6)
+	if err != nil {
+		t.Fatalf("PurgeDocsBefore: %v", err)
+	}
+	if n != int64(stale) {
+		t.Errorf("deleted %d rows, want %d", n, stale)
+	}
+	if want := []int{stale - purgeBatch, stale - 2*purgeBatch}; !reflect.DeepEqual(remaining, want) {
+		t.Errorf("stale rows left at each pause = %v, want %v", remaining, want)
+	}
+	for _, d := range pauses {
+		if d < purgeMinPause {
+			t.Errorf("pause of %s, want at least %s", d, purgeMinPause)
+		}
+	}
+	if got := keysOf(t, c.db); !reflect.DeepEqual(got, []string{"docs:v6:requests:2.32.3", "pkg:requests"}) {
+		t.Errorf("keys after the purge = %v", got)
 	}
 }
 

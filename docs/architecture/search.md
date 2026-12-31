@@ -42,7 +42,7 @@ Both FTS tables use `packages_meta.id` as their rowid, so a package is updated o
 
 `prefix='1 2 3'` gives `packages_fts` its own index of one-, two- and three-character prefixes, which is what lets a query for `p` read five rows instead of walking the 150K names that start with `p`.
 
-Changing either `CREATE VIRTUAL TABLE` statement requires bumping `ftsSchemaVersion` in `index.go`. At startup `NewIndex` rebuilds both FTS tables from `packages_meta` when the stored version differs or the row counts disagree, and converts a database from the earlier schema (which keyed rows by exact name) in the same step. Production runs the same open in a separate database preparation container after saving the previous index and before starting the API health window. The API still checks the index when it starts, so standalone starts can convert a legacy index too.
+Changing either `CREATE VIRTUAL TABLE` statement requires bumping `ftsSchemaVersion` in `index.go`. At startup `NewIndex` rebuilds both FTS tables from `packages_meta` when the stored version differs or the row counts disagree, and converts a database from the earlier schema (which keyed rows by exact name) in the same step. Production runs the same open in a separate database preparation container (`pypx-api prepare-databases search`) after stopping the previous API and saving its index, and before starting the API health window. The API still checks the index when it starts, so standalone starts can convert a legacy index too.
 
 ## Search Flow
 

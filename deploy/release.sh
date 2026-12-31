@@ -345,15 +345,32 @@ save_index() {
   echo "Saved the search index in /data/$index_copy of the api_data volume"
 }
 
-# Run as the API user with the service's volume and limits. Bound the one-off
-# container from inside: timing out the Compose client alone could leave a
-# SQLite writer running while rollback puts the saved index back. BusyBox
-# timeout needs a waiting parent shell to enforce its deadline; it fails as PID 1.
-prepare_databases() {
-  [ "$prepare_supported" = 1 ] || return 0
-  preparation_started=1
+# run_prepare runs `/pypx-api prepare-databases` with the given arguments from
+# the new api image, as the API user with the service's volume and limits. Bound
+# the one-off container from inside: timing out the Compose client alone could
+# leave a SQLite writer running while rollback puts the saved index back.
+# BusyBox timeout needs a waiting parent shell to enforce its deadline; it fails
+# as PID 1.
+run_prepare() { # [phase]
   compose run --rm --no-deps -T --entrypoint /bin/sh api \
-    -c '/bin/busybox timeout -s KILL 600 /pypx-api prepare-databases; exit "$?"'
+    -c '/bin/busybox timeout -s KILL 600 /pypx-api prepare-databases "$@"; exit "$?"' prepare "$@"
+}
+
+# The image's io.pypx.prepare-databases label says how it prepares: 1 is one
+# command that does all of it, the search index conversion included, so it runs
+# after the api stopped; 2 splits it. Its cache phase runs while the previous api
+# serves, because its migrations only add and leave the index alone: a migration
+# that reads every row then slows the previous api's cache writes instead of
+# keeping the site down. Its search phase runs after the api stopped.
+prepare_cache() {
+  [ "$prepare_supported" = 2 ] || return 0
+  run_prepare cache
+}
+prepare_databases() {
+  case $prepare_supported in
+    1) preparation_started=1; run_prepare ;;
+    2) preparation_started=1; run_prepare search ;;
+  esac
 }
 
 # restore_index replaces the index with the copy, after stopping the api that may
@@ -470,6 +487,7 @@ case $room in
   *) fail_unchanged "Could not check the api_data volume for the search index copy" ;;
 esac
 
+prepare_cache || fail_unchanged "Could not prepare the cache database of ${release}"
 save_index || { echo "Could not save the search index" >&2; rollback; }
 prepare_databases || { echo "Could not prepare the API databases" >&2; rollback; }
 

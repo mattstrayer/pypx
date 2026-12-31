@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,10 +14,11 @@ import (
 )
 
 // A release must prepare the same database files the API will use before
-// Compose starts its health window (the v1.5.4 rollback): migrate both, and
-// delete the docs rows of older extractor versions that the server would
-// otherwise purge while its readiness check needs the cache.
-func TestPrepareDatabasesMigratesAndPurgesLegacyFilesAndExits(t *testing.T) {
+// Compose starts its health window (the v1.5.4 rollback), in two phases. The
+// deploy runs the cache phase while the previous release still serves, so it
+// must leave the search index, which that release writes, and the docs rows of
+// that release's extractor version alone. The search phase converts the index.
+func TestPrepareDatabasesMigratesEachPhaseAndExits(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "pypx-api")
 	build := exec.Command("go", "build", "-o", bin, ".")
@@ -60,20 +62,39 @@ func TestPrepareDatabasesMigratesAndPurgesLegacyFilesAndExits(t *testing.T) {
 		`INSERT INTO packages_fts SELECT name, summary, downloads FROM packages_meta`,
 	)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "prepare-databases")
-	cmd.Env = []string{"SQLITE_PATH=" + path, "API_PORT=0"}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("prepare-databases: %v\n%s", err, out)
+	prepare := func(phase string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "prepare-databases", phase)
+		cmd.Env = []string{"SQLITE_PATH=" + path, "API_PORT=0"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("prepare-databases %s: %v\n%s", phase, err, out)
+		}
+	}
+	converted := func() bool {
+		t.Helper()
+		idx := open(path + "-search")
+		defer func() { _ = idx.Close() }()
+		var n int
+		if err := idx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'popular_fts'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
 	}
 
+	prepare("cache")
 	c := open(path)
 	defer func() { _ = c.Close() }()
 	var cacheColumns int
 	if err := c.QueryRow(`SELECT count(*) FROM pragma_table_info('cache') WHERE name = 'accessed_at'`).Scan(&cacheColumns); err != nil || cacheColumns != 1 {
 		t.Errorf("cache migration: got %d access timestamp columns, err %v", cacheColumns, err)
 	}
+	if converted() {
+		t.Error("the cache phase converted the search index")
+	}
+
+	prepare("search")
 	var docsKeys []string
 	rows, err := c.Query(`SELECT key FROM cache WHERE key LIKE 'docs:%' ORDER BY key`)
 	if err != nil {
@@ -90,8 +111,8 @@ func TestPrepareDatabasesMigratesAndPurgesLegacyFilesAndExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = rows.Close()
-	if len(docsKeys) != 1 || docsKeys[0] != currentDocs {
-		t.Errorf("docs rows after preparation: got %q, want only %q", docsKeys, currentDocs)
+	if want := []string{staleDocs, currentDocs}; !slices.Equal(docsKeys, want) {
+		t.Errorf("docs rows after preparation: got %q, want %q", docsKeys, want)
 	}
 
 	idx := open(path + "-search")
