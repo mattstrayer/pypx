@@ -296,13 +296,13 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 		}()
 		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.workTimeout)
 		defer cancel()
-		// The page being built is stamped fresh for packageTTL, so it must come
-		// from a raw response that is fresh too, not a stale one served while a
-		// refresh runs.
-		resp, fresh, err := h.fetchPackageWithReleases(workCtx, name, cache.RefetchStale())
+		// RefetchStale can still return stale metadata if the refresh fails or
+		// the raw key is in backoff. Do not start a fresh page TTL from it.
+		resp, rawFresh, releasesFresh, err := h.loadPackageWithReleases(workCtx, name, cache.RefetchStale())
 		if err != nil {
 			return nil, err
 		}
+		fresh := rawFresh && releasesFresh
 		pkg := buildPackageResponse(resp)
 		b, err := json.Marshal(pkg)
 		if err != nil {
