@@ -11,6 +11,9 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/pypx/api/internal/sqlitedsn"
+	"modernc.org/sqlite"
 )
 
 // sweepNow is the clock the sweep tests run at. Row ages are offsets from it.
@@ -417,5 +420,151 @@ func TestReadinessCheckAndSweepLeaveThePoolWithTheDSNBusyTimeout(t *testing.T) {
 	}
 	if got := busyTimeoutOf(t, c.db); got != 5000 {
 		t.Errorf("busy_timeout after Sweep = %d ms, want 5000", got)
+	}
+}
+
+// The readiness check waits 2 seconds for the cache's write lock, so the sweep
+// must not hold it while it looks for expired rows: that scan reads nearly the
+// whole table for docs-err:. Another connection holds the lock throughout.
+func TestSweepFindsExpiredRowsWhileAnotherWriterHoldsTheLock(t *testing.T) {
+	c, _ := newFileCache(t)
+	insertRow(t, c.db, "docs-err:v12:requests:2.32.3", []byte("boom"), 48*time.Hour, 0)
+	insertRow(t, c.db, "docs-err:v12:numpy:2.2.0", []byte("boom"), time.Hour, 0)
+	var want int64
+	if err := c.db.QueryRow(`SELECT rowid FROM cache WHERE key = 'docs-err:v12:requests:2.32.3'`).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Both connections open first: opening one writes, through the DSN's
+	// auto_vacuum pragma.
+	holder, err := c.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Close() }()
+	scanner, err := c.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = scanner.Close() }()
+	if _, err := holder.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = holder.ExecContext(context.Background(), `ROLLBACK`) }()
+
+	ids, err := expiredRows(ctx, scanner, retention[0], sweepNow.Add(-day).Unix())
+	if err != nil {
+		t.Fatalf("scan for expired %s rows while another connection writes: %v", retention[0].prefix, err)
+	}
+	if !reflect.DeepEqual(ids, []int64{want}) {
+		t.Errorf("expired rowids = %v, want [%d]", ids, want)
+	}
+}
+
+// Each sweep write must be followed by a pause with the write lock released,
+// or a cache write waiting on the lock never gets it: SQLite's busy handler
+// retries at most every 100 ms, and a write issued at once wins the lock
+// first. The pause here writes from another connection that does not wait.
+func TestSweepPausesWithTheLockReleasedAfterEachWrite(t *testing.T) {
+	c, path := newFileCache(t)
+	c.db.SetMaxOpenConns(1)
+	fillStale(t, c.db, 2*sweepBatch+17)
+
+	var commits int
+	conn, err := c.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Raw(func(dc any) error {
+		dc.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 { commits++; return 0 })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+
+	other, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+
+	var pauses int
+	orig := pauseAfterWrite
+	t.Cleanup(func() { pauseAfterWrite = orig })
+	pauseAfterWrite = func(context.Context) error {
+		pauses++
+		if commits != pauses {
+			t.Errorf("pause %d came after %d sweep commits, want one commit per pause", pauses, commits)
+			commits = pauses
+		}
+		if _, err := other.Exec(`INSERT INTO readiness (id, ticks) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET ticks = ticks + 1`); err != nil {
+			t.Errorf("write from another connection at pause %d: %v", pauses, err)
+		}
+		return nil
+	}
+
+	res, err := c.Sweep(context.Background(), sweepNow)
+	if err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if res.Deleted["raw:"] != 2*sweepBatch+17 {
+		t.Fatalf("deleted raw rows = %d, want %d", res.Deleted["raw:"], 2*sweepBatch+17)
+	}
+	// Three DELETE batches, then the incremental vacuum of 417 rows of 50 KiB,
+	// about 5,000 pages and so more than one step.
+	if pauses < 3+2 {
+		t.Errorf("sweep paused %d times, want at least 3 after its deletes and 2 in its incremental vacuum", pauses)
+	}
+	assertShrunk(t, path, res)
+}
+
+// The closing checkpoint holds the write lock while it waits for readers, so
+// behind a reader that stays open it must give up within the readiness check's
+// 2 seconds instead of keeping the sweep's 30.
+func TestSweepCheckpointGivesUpBehindAnOpenReader(t *testing.T) {
+	c, _ := newFileCache(t)
+	insertRow(t, c.db, "pkg:requests", []byte(`{"name":"requests"}`), time.Hour, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	sweeper, err := c.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sweeper.Close() }()
+	restore, err := sqlitedsn.BorrowBusyTimeout(ctx, sweeper, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+
+	reader, err := c.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	if _, err := reader.ExecContext(ctx, `BEGIN`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = reader.ExecContext(context.Background(), `ROLLBACK`) }()
+	var n int
+	if err := reader.QueryRowContext(ctx, `SELECT count(*) FROM cache`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	insertRow(t, c.db, "pkg:numpy", []byte(`{"name":"numpy"}`), time.Hour, 0)
+
+	start := time.Now()
+	busy, err := checkpoint(ctx, sweeper)
+	if err != nil {
+		t.Fatalf("checkpoint behind an open reader: %v after %s", err, time.Since(start).Round(time.Millisecond))
+	}
+	if !busy {
+		t.Error("checkpoint reported done while a reader still held an older snapshot")
+	}
+	if waited := time.Since(start); waited >= 2*time.Second {
+		t.Errorf("checkpoint waited %s for the reader, want under the readiness check's 2s", waited.Round(time.Millisecond))
 	}
 }

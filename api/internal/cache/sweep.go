@@ -45,15 +45,39 @@ var retention = []retentionRule{
 	{prefix: "typed:", maxAge: 90 * day},
 }
 
+// The sweep writes in short steps and pauses after each one, so the cache
+// keeps accepting writes and the readiness check, which waits 2 seconds for
+// the write lock, passes while it runs. SQLite has no queue for the lock: a
+// waiting writer retries at most every 100 ms (the busy handler's longest
+// sleep), and a step issued at once takes the lock again first. Measured on
+// 125,000 expired rows, back-to-back steps kept a readiness check waiting past
+// its 2 seconds.
 const (
-	// sweepBatch bounds one DELETE so the write lock is released between
-	// batches and request handlers can write to the cache.
+	// sweepBatch is the most rows one DELETE removes.
 	sweepBatch = 200
-	// vacuumPages is the number of pages one incremental_vacuum call frees.
-	vacuumPages = 2000
+	// vacuumPages is the number of pages one incremental_vacuum call frees,
+	// 2 MiB of 4 KiB pages. 2000 held the lock for 70 ms on a laptop SSD, and
+	// the production volume ran the one-time VACUUM about 20 times slower.
+	vacuumPages = 500
+	// sweepPause is the wait after each step, longer than the busy handler's
+	// longest sleep.
+	sweepPause = 150 * time.Millisecond
 	// touchEvery limits recording reads to one write per row per day.
 	touchEvery = day
 )
+
+// pauseAfterWrite runs after each of the sweep's writes, with the write lock
+// released. It is a variable so a test can check the lock at each pause.
+var pauseAfterWrite = func(ctx context.Context) error {
+	t := time.NewTimer(sweepPause)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
 
 // SweepResult reports what one Sweep removed.
 type SweepResult struct {
@@ -114,7 +138,8 @@ func (c *Cache) touch(key string) {
 // SQLite, so a row served only from memory ages out and is built again once.
 //
 // A database created before incremental auto-vacuum existed is rewritten once
-// with VACUUM, which blocks cache writes while it runs. VACUUM builds a copy in
+// with VACUUM, which blocks cache writes, and so fails the readiness check, for
+// as long as it runs. VACUUM builds a copy in
 // SQLite's temporary directory and then writes it back through the write-ahead
 // log, so it needs about twice the file size free on the data volume only when
 // SQLITE_TMPDIR names that volume, as the compose files set it (see
@@ -139,27 +164,20 @@ func (c *Cache) Sweep(ctx context.Context, now time.Time) (SweepResult, error) {
 
 	for _, rule := range retention {
 		cutoff := now.Add(-rule.maxAge).Unix()
-		query := `DELETE FROM cache WHERE rowid IN (
-			SELECT rowid FROM cache WHERE created_at < ? AND substr(key, 1, ?) = ?`
-		args := []any{cutoff, len(rule.prefix), rule.prefix}
-		if rule.byRead {
-			query += ` AND COALESCE(accessed_at, created_at) < ?`
-			args = append(args, cutoff)
+		ids, err := expiredRows(ctx, conn, rule, cutoff)
+		if err != nil {
+			return res, fmt.Errorf("sweep %s: %w", rule.prefix, err)
 		}
-		query += ` LIMIT ?)`
-		args = append(args, sweepBatch)
-		for {
-			r, err := conn.ExecContext(ctx, query, args...)
+		for len(ids) > 0 {
+			batch := ids[:min(len(ids), sweepBatch)]
+			ids = ids[len(batch):]
+			n, err := deleteExpired(ctx, conn, rule, cutoff, batch)
 			if err != nil {
 				return res, fmt.Errorf("sweep %s: %w", rule.prefix, err)
 			}
-			n, err := r.RowsAffected()
-			if err != nil {
-				return res, err
-			}
 			res.Deleted[rule.prefix] += n
-			if n < sweepBatch {
-				break
+			if err := pauseAfterWrite(ctx); err != nil {
+				return res, err
 			}
 		}
 	}
@@ -169,6 +187,56 @@ func (c *Cache) Sweep(ctx context.Context, now time.Time) (SweepResult, error) {
 	}
 	res.BytesAfter = c.fileSize()
 	return res, nil
+}
+
+func expiredCondition(rule retentionRule, cutoff int64) (string, []any) {
+	cond := `created_at < ? AND substr(key, 1, ?) = ?`
+	args := []any{cutoff, len(rule.prefix), rule.prefix}
+	if rule.byRead {
+		cond += ` AND COALESCE(accessed_at, created_at) < ?`
+		args = append(args, cutoff)
+	}
+	return cond, args
+}
+
+// expiredRows returns the rowids of rule's family past cutoff. It only reads,
+// so it holds no write lock while it scans. The scan visits every row older
+// than cutoff, nearly the whole table for docs-err:; run inside a DELETE, it
+// holds the write lock for 0.4 seconds per family on a 1 GB file on a laptop.
+func expiredRows(ctx context.Context, conn *sql.Conn, rule retentionRule, cutoff int64) ([]int64, error) {
+	cond, args := expiredCondition(rule, cutoff)
+	rows, err := conn.QueryContext(ctx, `SELECT rowid FROM cache WHERE `+cond, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// deleteExpired deletes the rows among ids that are still past cutoff. The
+// condition is checked again because a row written or read since the scan is
+// no longer expired, and a rowid freed since can belong to a new row.
+func deleteExpired(ctx context.Context, conn *sql.Conn, rule retentionRule, cutoff int64, ids []int64) (int64, error) {
+	cond, condArgs := expiredCondition(rule, cutoff)
+	args := make([]any, 0, len(ids)+len(condArgs))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	args = append(args, condArgs...)
+	query := `DELETE FROM cache WHERE rowid IN (?` + strings.Repeat(`, ?`, len(ids)-1) + `) AND ` + cond
+	r, err := conn.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return r.RowsAffected()
 }
 
 // The one-time VACUUM needs free space on the volume holding the database and
@@ -218,11 +286,33 @@ func (c *Cache) shrink(ctx context.Context, conn *sql.Conn, res *SweepResult) er
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, vacuumPages)); err != nil {
 			return fmt.Errorf("incremental vacuum: %w", err)
 		}
+		if err := pauseAfterWrite(ctx); err != nil {
+			return err
+		}
 	}
-	// The write-ahead log holds the freed pages until a checkpoint truncates
-	// the main file. A busy checkpoint is not an error: the next one finishes it.
-	var busy, logFrames, checkpointed int
-	return conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed)
+	_, err := checkpoint(ctx, conn)
+	return err
+}
+
+// checkpointWait bounds how long the closing checkpoint waits for readers. A
+// TRUNCATE checkpoint holds the write lock while it waits for every reader of
+// an older snapshot to finish, so with the sweep's 30 seconds a reader that
+// stays open holds off every cache write for as long as it reads.
+const checkpointWait = 500 * time.Millisecond
+
+// checkpoint copies the write-ahead log into the main file and truncates both,
+// which returns the freed pages to the filesystem. It reports busy when a
+// reader kept it from finishing. That is not an error: the next checkpoint
+// finishes it.
+func checkpoint(ctx context.Context, conn *sql.Conn) (busy bool, err error) {
+	restore, err := sqlitedsn.BorrowBusyTimeout(ctx, conn, checkpointWait)
+	if err != nil {
+		return false, err
+	}
+	defer restore()
+	var blocked, logFrames, checkpointed int
+	err = conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&blocked, &logFrames, &checkpointed)
+	return blocked == 1, err
 }
 
 func (c *Cache) fileSize() int64 {
