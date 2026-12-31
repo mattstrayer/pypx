@@ -93,7 +93,23 @@ func prepareDatabases(path string) error {
 	return nil
 }
 
+// openLogged logs that the server is opening what before it starts and how
+// long it took once it is open. A failed release prints the API container's
+// log, which held nothing while the v1.5.4 API spent 152 seconds in its cache
+// database's first-start work: a start that stalls in one of these steps is
+// named there only by the line written before it.
+func openLogged[T any](what string, open func() (T, error)) (T, error) {
+	log.Printf("opening %s", what)
+	start := time.Now()
+	v, err := open()
+	if err == nil {
+		log.Printf("%s opened in %s", what, time.Since(start).Round(time.Millisecond))
+	}
+	return v, err
+}
+
 func main() {
+	started := time.Now()
 	// The server starts itself with this argument to extract one release in a child
 	// process. The child serves nothing and opens no database.
 	if len(os.Args) > 1 && os.Args[1] == handler.DocsWorkerCommand {
@@ -121,7 +137,7 @@ func main() {
 		port = "8080"
 	}
 
-	sqliteCache, err := cache.New(sqlitePath)
+	sqliteCache, err := openLogged("cache database", func() (*cache.Cache, error) { return cache.New(sqlitePath) })
 	if err != nil {
 		log.Fatalf("failed to open cache: %v", err)
 	}
@@ -143,7 +159,7 @@ func main() {
 	stopHangup := clearMemoryOnSIGHUP(c)
 	defer stopHangup()
 
-	searchIdx, err := search.NewIndex(sqlitePath + "-search")
+	searchIdx, err := openLogged("search index", func() (*search.Index, error) { return search.NewIndex(sqlitePath + "-search") })
 	if err != nil {
 		log.Fatalf("failed to create search index: %v", err)
 	}
@@ -234,7 +250,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		log.Printf("server listening on :%s", port)
+		log.Printf("server listening on :%s, %s after start", port, time.Since(started).Round(time.Millisecond))
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}

@@ -1,11 +1,15 @@
 package handler_test
 
 import (
+	"bytes"
+	"database/sql"
 	"encoding/json"
+	"log"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pypx/api/internal/cache"
@@ -130,5 +134,88 @@ func TestHealthKeepsDatabasesIntact(t *testing.T) {
 	data, _, err := c.Get("pkg:requests", 0)
 	if err != nil || string(data) != `{"name":"requests"}` {
 		t.Fatalf("cache row = %q, %v", data, err)
+	}
+}
+
+// Source: the v1.5.4 rollback, whose release log showed nothing of why the new
+// API never turned healthy. The container log is all a failed release prints of
+// the API, so the readiness check must log its first answer and each change,
+// naming the failed check and its error, and add nothing while the answer stays
+// the same: Docker asks every 30 seconds. The lock is the one the cache sweep's
+// VACUUM holds.
+func TestHealthLogsEachChangeOfItsAnswer(t *testing.T) {
+	var logs bytes.Buffer
+	orig := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(orig) })
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pypx.db")
+	c, err := cache.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	idx, err := search.NewIndex(filepath.Join(dir, "pypx.db-search"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+	h := handler.NewHealth(c, idx, path, handler.MinFreeBytes)
+	probe := func(want int) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+		if rr.Code != want {
+			t.Fatalf("status code = %d, want %d; body %s", rr.Code, want, rr.Body)
+		}
+	}
+
+	probe(http.StatusServiceUnavailable)
+	probe(http.StatusServiceUnavailable)
+	if err := idx.UpsertBatch([]search.PackageEntry{{Name: "requests"}, {Name: "django"}, {Name: "flask"}}); err != nil {
+		t.Fatal(err)
+	}
+	probe(http.StatusOK)
+	probe(http.StatusOK)
+
+	writer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	lock, err := writer.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := lock.ExecContext(t.Context(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	probe(http.StatusServiceUnavailable)
+	if _, err := lock.ExecContext(t.Context(), `ROLLBACK`); err != nil {
+		t.Fatal(err)
+	}
+	probe(http.StatusOK)
+
+	var got []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if i := strings.Index(line, "readiness: "); i >= 0 {
+			got = append(got, line[i:])
+		}
+	}
+	want := []string{
+		"readiness: unavailable: search index: no packages",
+		"readiness: ok, 3 packages in the search index",
+		"readiness: unavailable: cache: database is locked",
+		"readiness: ok, 3 packages in the search index",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("readiness lines = %q, want %d lines like %q", got, len(want), want)
+	}
+	for i := range want {
+		if !strings.HasPrefix(got[i], want[i]) {
+			t.Errorf("readiness line %d = %q, want it to start with %q", i, got[i], want[i])
+		}
 	}
 }

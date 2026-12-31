@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -85,5 +86,75 @@ func TestServerBinaryRunsAsDocsWorker(t *testing.T) {
 	}
 	if matches, _ := filepath.Glob(db + "*"); len(matches) != 0 {
 		t.Errorf("the worker created %v: it opened the database", matches)
+	}
+}
+
+// Source: the v1.5.4 rollback. The new API spent 152 seconds in its first-start
+// cache database work and wrote nothing meanwhile, so the container log that the
+// failed release printed could not say where it stopped. Each database step must
+// be named in the log before it runs: here another writer holds the search
+// index, the server waits on it for its busy timeout and gives up, and the line
+// naming that step must come before the failure, after the cache's two lines.
+func TestServerLogsEachDatabaseStepBeforeItRuns(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pypx-api")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Env = append(os.Environ(), "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+
+	path := filepath.Join(dir, "pypx.db")
+	index, err := sql.Open("sqlite", path+"-search")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = index.Close() }()
+	holder, err := index.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Close() }()
+	for _, query := range []string{
+		`CREATE TABLE packages_meta (name TEXT PRIMARY KEY, summary TEXT, downloads INTEGER)`,
+		`INSERT INTO packages_meta VALUES ('requests', 'Python HTTP for Humans.', 1475670244)`,
+		`BEGIN EXCLUSIVE`,
+	} {
+		if _, err := holder.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { _, _ = holder.ExecContext(context.Background(), `ROLLBACK`) }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin)
+	cmd.Env = []string{"SQLITE_PATH=" + path, "API_PORT=0"}
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("exit = %v, want the server to give up on the held search index\n%s", err, out)
+	}
+
+	// The docs purge logs from its own goroutine at any point, so only the
+	// order of the lines below is fixed.
+	want := []string{
+		"opening cache database",
+		"cache database opened in ",
+		"opening search index",
+		"failed to create search index: ",
+	}
+	next := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "search index opened in ") || strings.Contains(line, "server listening") {
+			t.Errorf("logged %q while another writer held the search index", line)
+		}
+		if next < len(want) && strings.Contains(line, want[next]) {
+			next++
+		}
+	}
+	if next < len(want) {
+		t.Errorf("log lacks %q after %q:\n%s", want[next], want[:next], out)
 	}
 }
