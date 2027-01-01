@@ -31,6 +31,8 @@ docs-err:v{ExtractorVersion}:{name}:{version}  Docs extraction error (5 min TTL)
 ### Handler structure
 Every handler reads through `cache.LoadJSON` (or `cache.Load`): a fresh row is returned, a stale row is returned and rebuilt in the background, and a miss is built once however many requests ask. The build must report an upstream failure as an error, or mark its value `Partial`; either way nothing is stored, so a failure is never cached as an answer.
 
+Package metadata and its release history are two inputs: `raw:{name}` and, in `simple` mode, `simple:{name}`. Read them together through `PackageHandler.loadPackageData` and take `Cache-Control` and a derived row's freshness from its `Fresh()`, which is true only when both were fresh. Diffs and release file links deliberately read `ReleasesFresh` alone and ignore the raw row's age; another route that drops an input makes that choice just as explicitly.
+
 ### Changelog source interface
 ```go
 type Source interface {

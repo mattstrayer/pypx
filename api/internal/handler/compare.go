@@ -150,7 +150,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 	skipped *textfmt.SkippedPackage
 	stale   bool
 }) {
-	resp, fresh, err := h.pkg.fetchPackageWithReleases(ctx, name)
+	data, err := h.pkg.loadPackageData(ctx, name)
 	if err != nil {
 		switch {
 		case errors.Is(err, pypi.ErrNotFound):
@@ -163,8 +163,8 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 		return
 	}
 
-	out.stale = !fresh
-	pkg := buildPackageMetadata(resp)
+	out.stale = !data.Fresh()
+	pkg := buildPackageMetadata(data.Resp)
 	row := textfmt.ComparePackageInput{
 		Name:             pkg.Name,
 		Version:          pkg.Version,
@@ -202,7 +202,7 @@ func (h *CompareHandler) fetchOne(ctx context.Context, name string) (out struct 
 	safego.Go("compare.typed", func() {
 		defer sg.Done()
 		ts, _ := pypi.CheckTypeSupport(ctx2, h.pypi, name) // compare shows a best-effort column and caches nothing
-		ts, _ = withPyTyped(ctx2, h.pypi, h.pkg.cache, name, resp, ts)
+		ts, _ = withPyTyped(ctx2, h.pypi, h.pkg.cache, name, data.Resp, ts)
 		switch ts.Status {
 		case "typed":
 			row.Typed = "yes"

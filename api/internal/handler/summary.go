@@ -28,7 +28,7 @@ func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, fresh, err := h.pkg.fetchPackageWithReleases(r.Context(), name)
+	data, err := h.pkg.loadPackageData(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -38,7 +38,7 @@ func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pkg := buildPackageMetadata(resp)
+	pkg := buildPackageMetadata(data.Resp)
 	pkgInput := packageInputFrom(pkg)
 
 	// Best-effort security: ignore errors, omit section if it fails.
@@ -52,7 +52,7 @@ func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
 		Security: secInput,
 	})
 
-	w.Header().Set("Cache-Control", packageCacheControl(fresh))
+	w.Header().Set("Cache-Control", packageCacheControl(data.Fresh()))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(body)) //nolint:errcheck
 }

@@ -41,7 +41,7 @@ func (h *PackageHandler) GetReleaseFileLinks(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	pkg, releasesFresh, err := h.fetchPackageWithReleases(r.Context(), name)
+	data, err := h.loadPackageData(r.Context(), name)
 	if errors.Is(err, pypi.ErrNotFound) {
 		http.Error(w, "package not found", http.StatusNotFound)
 		return
@@ -51,7 +51,7 @@ func (h *PackageHandler) GetReleaseFileLinks(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to fetch package", http.StatusBadGateway)
 		return
 	}
-	if len(pkg.Releases[version]) == 0 {
+	if len(data.Resp.Releases[version]) == 0 {
 		http.Error(w, "version not found", http.StatusNotFound)
 		return
 	}
@@ -68,7 +68,7 @@ func (h *PackageHandler) GetReleaseFileLinks(w http.ResponseWriter, r *http.Requ
 		byFilename[file.Filename] = file
 	}
 	links := make([]ReleaseFileLinks, 0)
-	for _, release := range pkg.Releases[version] {
+	for _, release := range data.Resp.Releases[version] {
 		file, ok := byFilename[release.Filename]
 		if !ok {
 			continue
@@ -83,7 +83,7 @@ func (h *PackageHandler) GetReleaseFileLinks(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to encode response", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Cache-Control", packageCacheControl(entry.Fresh && releasesFresh))
+	w.Header().Set("Cache-Control", packageCacheControl(entry.Fresh && data.ReleasesFresh))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }

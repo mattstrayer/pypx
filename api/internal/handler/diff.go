@@ -77,17 +77,17 @@ type buildResult struct {
 // On validation/fetch error it returns a non-nil errMsg with the appropriate
 // HTTP status code.
 func (h *DiffHandler) build(ctx context.Context, name, from, to string) buildResult {
-	pkgResp, fresh, err := h.pkg.fetchPackageWithReleases(ctx, name)
+	data, err := h.pkg.loadPackageData(ctx, name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			return buildResult{status: http.StatusNotFound, errMsg: "package not found"}
 		}
 		return buildResult{status: http.StatusBadGateway, errMsg: "failed to fetch package"}
 	}
-	if _, ok := pkgResp.Releases[from]; !ok {
+	if _, ok := data.Resp.Releases[from]; !ok {
 		return buildResult{status: http.StatusBadRequest, errMsg: "from version does not exist: " + from}
 	}
-	if _, ok := pkgResp.Releases[to]; !ok {
+	if _, ok := data.Resp.Releases[to]; !ok {
 		return buildResult{status: http.StatusBadRequest, errMsg: "to version does not exist: " + to}
 	}
 
@@ -137,7 +137,7 @@ func (h *DiffHandler) build(ctx context.Context, name, from, to string) buildRes
 	// A section left unavailable because an upstream failed, timed out or the
 	// section panicked may answer on a later try. Only a package that has no
 	// changelog is final.
-	transient := !fresh || in.ChangelogUnavailable == changelogFetchError ||
+	transient := !data.ReleasesFresh || in.ChangelogUnavailable == changelogFetchError ||
 		in.DepChangesUnavailable != "" ||
 		in.APIChangesUnavailable != ""
 	return buildResult{in: in, transient: transient}

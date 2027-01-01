@@ -61,7 +61,7 @@ SQLite pragmas belong to one connection, and `database/sql` opens and recycles c
 
 ## Load: stale-while-revalidate, one build per key
 
-`cache.Load(ctx, cacher, key, ttl, fetch)` and the typed `cache.LoadJSON` serve package metadata (`raw:`), Simple release indexes (`simple:`), stats, security, extras, changelog and popular.
+`cache.Load(ctx, cacher, key, ttl, fetch)` and the typed `cache.LoadJSON` serve package metadata (`raw:`), Simple release indexes (`simple:`), package pages (`pkg:`), stats, security, extras, changelog and popular.
 
 ```mermaid
 sequenceDiagram
@@ -85,9 +85,9 @@ sequenceDiagram
 - **The build outlives the request.** It runs on a context detached from the request, with its own 30-second timeout, so a visitor who closes the tab does not cancel the fetch for the others waiting on it or leave a half-built answer behind. The request's own context only bounds how long that caller waits.
 - **A failure is never stored.** A fetch that returns an error stores nothing; a stale value stays and is served. A fetch that returns a `Partial` value (a rate-limited GitHub, a repository owner's name GitHub did not give, one failed pypistats call, a conda-forge or Simple API outage) is served to the waiting requests with `Cache-Control: public, max-age=60`, but it is not stored and never replaces a stale value. With nothing cached, the next request asks the upstream again.
 - **A failed key waits before it asks again.** After a build of a key fails, returns `Partial` or panics, requests that find its stale value serve it without asking the upstream for 30 seconds. Each further failure in a row doubles the wait, up to 5 minutes, and a build that succeeds ends it. So a down or rate-limited upstream gets one call per key per interval instead of one per stale hit. A request with nothing cached still asks, since it has nothing to serve. The record is kept in memory only, so a restart forgets it.
-- **`RefetchStale()`** makes `Load` try a fresh build before answering. If the build fails or the key is waiting after a failed build, `Load` can return the stale row. On a package page miss, `PackageHandler.Get` uses this option for `raw:{name}` and checks the returned freshness before writing `pkg:{name}`.
+- **`RefetchStale()`** makes `Load` try a fresh build before answering. If the build fails or the key is waiting after a failed build, `Load` can return the stale row. The package page's build uses this option for `raw:{name}` and the Simple index, so it asks PyPI again before it builds from a stale row.
 
-`pkg:{name}` and its rollout variants have their own stale path in `PackageHandler.Get`, built on `cache.RefreshInBackground`, which shares the same per-key build group and the same wait after a failed build. A page built in Simple mode from a stale index or JSON fallback is not stored as a fresh page, and a background refresh that meets one counts as failed.
+`pkg:{name}` and its rollout variants (`pkg:compare:{name}`, `pkg:simple:{name}`) are built within 20 seconds instead of 30; the PyPI client's own 15-second timeout fires first. The build reads `raw:{name}` and the release history through the cache, so a fresh raw row is reused and only a stale one asks PyPI. When either input is still stale after that, because PyPI failed, the raw key is waiting after a failed fetch, or Simple mode read a stale index or fell back to the JSON list, the page is `Partial`: it is served for a minute, not stored, and the page key waits before its next build like any failed one.
 
 Endpoints that do **not** use stale-while-revalidate: docs (indefinite TTL — keyed by version, so a version's docs never change) and diff (also keyed by two versions; stored only when every section answered).
 
@@ -122,11 +122,13 @@ In every key, `{name}` is the PEP 503 normalized package name (lowercase, runs o
 
 ## HTTP Cache-Control Headers
 
-The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page (`/api/packages/{name}`) follows the same rule: an hour for a fresh copy and a minute for a stale page served while it is rebuilt. On a miss, a page built from stale PyPI metadata is also sent for a minute and not stored. Its text twin and the versions and dependencies routes also send an hour for a fresh raw PyPI row and a minute for a stale one. With `PYPX_RELEASES_SOURCE=simple`, a package page built from a stale Simple index or the JSON fallback is sent for a minute and not stored. The text twin, versions, summary and compare routes also send a minute when they read release history from a stale Simple index or the JSON fallback.
+The API also sets `Cache-Control` headers on responses. Browsers follow them, and so does the Cloudflare cache rule for the package page and the popular list, which holds an answer at the edge for the time in its header. For the endpoints that use `cache.Load`, the header follows the freshness of what was served: a client may keep a fresh, complete answer for the full TTL, and a stale or partial one for a minute, so the browser asks again once the refresh has landed. The package page (`/api/packages/{name}`) follows the same rule: an hour for a fresh copy and a minute for a stale page served while it is rebuilt or a page built from a stale input.
+
+Package data has two inputs: the raw PyPI row (`raw:{name}`) and the release history, which is the raw row's own list in the `json` and `compare` modes and the Simple index in `simple` mode. The package handler reads both through one loader that reports the freshness of each. Only when both inputs were fresh is a built page stored, and do the page, its text twin, versions, summary and both forms of compare send an hour; otherwise they send a minute. In `simple` mode a stale Simple index or the JSON fallback counts as a stale input. Dependencies read only the raw row and follow its freshness. Two routes ignore the raw row's age on purpose: release file links follow the Simple index they read, and a diff is transient only when `simple` mode read a stale index or fell back to the JSON list.
 
 | Endpoint | Fresh | Stale or partial |
 |---|---|---|
-| Package page (JSON and `.txt`), versions, dependencies | `public, max-age=3600` (1 hour) | `public, max-age=60` |
+| Package page (JSON and `.txt`), versions, dependencies, summary, compare (JSON and `.txt`) | `public, max-age=3600` (1 hour) | `public, max-age=60` |
 | Release file links | `public, max-age=3600` (1 hour) | `public, max-age=60`, while the Simple index is rebuilt |
 | Stats | `public, max-age=86400` (24 hours) | `public, max-age=60` |
 | Security, extras | `public, max-age=86400` (24 hours) | `public, max-age=60` |
