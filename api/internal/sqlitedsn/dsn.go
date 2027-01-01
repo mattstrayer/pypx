@@ -3,21 +3,25 @@ package sqlitedsn
 
 import "strings"
 
-// pragmas are set through the DSN because SQLite pragmas such as busy_timeout
-// and synchronous belong to one connection, and database/sql opens, closes and
-// recycles connections on its own. A PRAGMA run with db.Exec reaches only the
-// pooled connection that happened to serve it; every other connection then runs
-// with a zero busy timeout and answers a concurrent write with SQLITE_BUSY.
-const pragmas = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+// WithConnectionPragmas sets busy_timeout and synchronous on every pooled
+// connection. It leaves the file's journal mode alone. A path that is already
+// a file: URI is returned unchanged.
+func WithConnectionPragmas(path string) string {
+	if strings.HasPrefix(path, "file:") {
+		return path
+	}
+	return path + "?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+}
 
 // File returns the DSN that opens the database at path with busy_timeout, WAL
 // and synchronous=NORMAL applied to every pooled connection. A path that is
 // already a file: URI is returned unchanged.
 func File(path string) string {
-	if strings.HasPrefix(path, "file:") {
+	dsn := WithConnectionPragmas(path)
+	if dsn == path {
 		return path
 	}
-	return path + "?" + pragmas
+	return dsn + "&_pragma=journal_mode(WAL)"
 }
 
 // WriteTx is File for a database whose transactions all write: each begins with

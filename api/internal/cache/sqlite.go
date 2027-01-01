@@ -28,24 +28,10 @@ type Cache struct {
 	path string
 }
 
-// fileDSN is sqlitedsn.File with incremental auto-vacuum added. The mode is
-// fixed when a file's first table is created and must be a connection pragma
-// in the DSN: a PRAGMA statement run after Open does not take, because the
-// DSN's journal_mode(WAL) has already written the new file's header (measured:
-// the mode stays 0). A file: URI is returned as it came, and its database is
-// converted once by Sweep.
-func fileDSN(path string) string {
-	dsn := sqlitedsn.File(path)
-	if dsn == path {
-		return path
-	}
-	return dsn + "&_pragma=auto_vacuum(INCREMENTAL)"
-}
-
 // New opens (or creates) a SQLite database at dsn and initialises the cache
 // table. Use ":memory:" for an ephemeral in-process cache.
 func New(dsn string) (*Cache, error) {
-	db, err := sql.Open("sqlite", fileDSN(dsn))
+	db, err := sql.Open("sqlite", sqlitedsn.WithConnectionPragmas(dsn))
 	if err != nil {
 		return nil, err
 	}
@@ -60,14 +46,7 @@ func New(dsn string) (*Cache, error) {
 		db.SetConnMaxLifetime(5 * time.Minute)
 	}
 
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS cache (
-			key        TEXT    PRIMARY KEY,
-			value      BLOB    NOT NULL,
-			created_at INTEGER NOT NULL
-		)
-	`)
-	if err != nil {
+	if err := createCacheTable(db, dsn); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -90,6 +69,43 @@ func New(dsn string) (*Cache, error) {
 		c.path = dsn
 	}
 	return c, nil
+}
+
+func createCacheTable(db *sql.DB, dsn string) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	if !strings.HasPrefix(dsn, "file:") {
+		var pages int
+		if err := conn.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
+			return err
+		}
+		// WAL writes the first page, so set auto_vacuum before enabling WAL
+		// or creating any tables. Sweep still converts legacy files.
+		if pages == 0 {
+			if _, err := conn.ExecContext(ctx, `PRAGMA auto_vacuum=INCREMENTAL`); err != nil {
+				return err
+			}
+		}
+		if dsn != ":memory:" {
+			if _, err := conn.ExecContext(ctx, `PRAGMA journal_mode=WAL`); err != nil {
+				return err
+			}
+		}
+	}
+
+	_, err = conn.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS cache (
+			key        TEXT    PRIMARY KEY,
+			value      BLOB    NOT NULL,
+			created_at INTEGER NOT NULL
+		)
+	`)
+	return err
 }
 
 // migrate adds what newer code needs to a cache database made by older code.
