@@ -437,23 +437,23 @@ func TestSweepFindsExpiredRowsWhileAnotherWriterHoldsTheLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	// Both connections open first: opening one writes, through the DSN's
-	// auto_vacuum pragma.
+	c.db.SetMaxIdleConns(0) // Force a new physical connection for the scan.
 	holder, err := c.db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Close() }()
-	scanner, err := c.db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = scanner.Close() }()
 	if _, err := holder.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = holder.ExecContext(context.Background(), `ROLLBACK`) }()
 
+	start := time.Now()
+	scanner, err := c.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("open scanner connection with a writer active after %s: %v", time.Since(start).Round(time.Millisecond), err)
+	}
+	defer func() { _ = scanner.Close() }()
 	ids, err := expiredRows(ctx, scanner, retention[0], sweepNow.Add(-day).Unix())
 	if err != nil {
 		t.Fatalf("scan for expired %s rows while another connection writes: %v", retention[0].prefix, err)
