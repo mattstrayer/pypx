@@ -1,7 +1,6 @@
-// End-to-end check of the built Nitro server (.output/server/index.mjs): server-rendered
-// pages, response status and Cache-Control headers, and the server routes. Run after
-// `pnpm run build` with `pnpm run test:e2e`. The API is a stub that replays readings
-// captured from the real Go API (fixtures/), so no network and no database are needed.
+// End-to-end checks of the built Nitro server: server-rendered pages, response headers,
+// server routes, and browser hydration. Run with `make test-web-built`. The API stub
+// uses local fixtures, so the running tests need no external services or database.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -9,24 +8,47 @@ import { createServer as createHttpServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { after, before, describe, it } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { chromium } from 'playwright-core'
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url))
 const packageSix = fixture('package-six.json')
+const six = JSON.parse(packageSix)
+const json = (data) => [200, 'application/json', JSON.stringify(data)]
+const sixVersions = ['1.17.0', '1.16.0'].map((version) => ({
+  version,
+  upload_time: six.release_cadence.last_released_at,
+  install_size: six.install_size,
+  module_format: six.module_format,
+  files: version === six.version ? six.latest_files : [],
+}))
+const sixDocs = {
+  package: 'six', version: six.version, available: true,
+  modules: [{ name: 'six', functions: [{ name: 'iteritems', signature: 'iteritems(mapping)' }], classes: [], exceptions: [] }],
+}
 // What a sanitiser slip in the API would let through to the README the package page
 // shows with v-html: a script and an inline event handler.
 const injectedReadme = '<p>readme</p><script>window.__readmeScript = 1</script><img src="x" onerror="window.__readmeHandler = 1">'
-const packageWithInjectedReadme = JSON.stringify({ ...JSON.parse(packageSix), description_html: injectedReadme })
+const packageWithInjectedReadme = JSON.stringify({ ...six, description_html: injectedReadme })
 
-// What the real API answers: package-six.json and the 404 body are captured from it;
-// /popular and /sitemap/popular are its readings on a fresh database before the worker's
-// first sync.
+// The package response and 404 body came from the real API. The other responses are
+// small stand-ins for the API data the pages read.
 const apiRoutes = {
   '/api/packages/six': () => [200, 'application/json', packageSix],
+  '/api/packages/six/versions': () => json(sixVersions),
+  '/api/packages/six/versions/1.17.0/files': () => json(six.latest_files.map(({ filename }) => ({ filename }))),
+  '/api/packages/six/changelog': () => json({ package: 'six', source: '', repo_url: '', entries: [] }),
+  '/api/packages/six/security': () => json({ package: 'six', version: six.version, vulns: [] }),
+  '/api/packages/six/extras': () => json({ package: 'six', type_support: { status: 'untyped' }, conda_forge: null }),
+  '/api/packages/six/stats': () => json({ package: 'six', period: '4w', overall: [], python_versions: [], systems: [] }),
+  '/api/packages/six/docs': () => json(sixDocs),
+  '/api/packages/six/docs/status': () => json({ available: true }),
+  '/api/packages/six/diff': () => json({ package: 'six', from: '1.16.0', to: '1.17.0', changelog: [] }),
+  '/api/compare': () => json({ packages: [], skipped: [] }),
   '/api/packages/seven': () => [200, 'application/json', packageSix],
   '/api/packages/injected-readme': () => [200, 'application/json', packageWithInjectedReadme],
   '/api/packages/missing-package': () => [404, 'text/plain; charset=utf-8', 'package not found\n'],
   '/api/packages/down-package': () => [503, 'text/plain; charset=utf-8', 'upstream unavailable\n'],
-  '/api/popular': () => [200, 'application/json', '[]'],
+  '/api/popular': () => json([{ name: 'six', summary: six.summary, downloads: 1000 }]),
   '/api/sitemap/popular': () => [200, 'application/json', '{"packages":[]}'],
   '/api/sitemap/cached': () => [200, 'application/json', '{"packages":["six"]}'],
 }
@@ -67,6 +89,8 @@ before(async () => {
       PORT: String(port),
       HOST: '127.0.0.1',
       NUXT_API_BASE: `http://127.0.0.1:${stub.address().port}/api`,
+      NUXT_PUBLIC_API_BASE: '/api',
+      NUXT_PUBLIC_ADS_PUBLISHER: '',
     },
     stdio: 'inherit',
   })
@@ -154,6 +178,60 @@ describe('server-rendered pages', () => {
     assert.equal(response.status, 503)
     assert.equal(response.headers.get('cache-control'), 'no-store')
   })
+})
+
+describe('browser hydration', () => {
+  let browser
+  // The captured README links to external images; every host but the local app fails to resolve.
+  before(async () => {
+    browser = await chromium.launch({ args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] })
+  })
+  after(async () => { await browser?.close() })
+
+  for (const [path, heading] of [
+    ['/', /The Python Package/],
+    ['/popular', 'Popular Packages'],
+    ['/packages/six', 'six'],
+    ['/packages/six?tab=dependencies', 'six'],
+    ['/packages/six?tab=versions', 'six'],
+    ['/packages/six?tab=stats', 'six'],
+    ['/packages/six/1.17.0', 'six'],
+    ['/packages/six/docs', 'six API documentation'],
+    ['/packages/six/diff', 'Version Diff'],
+    ['/packages/six/diff?from=1.16.0&to=1.17.0', 'Version Diff'],
+    ['/compare', 'Compare Packages'],
+    ['/compare?pkgs=six,seven', 'Compare Packages'],
+  ]) {
+    it(`hydrates ${path} without mismatches`, async () => {
+      const page = await browser.newPage()
+      try {
+        const errors = []
+        page.on('console', (message) => {
+          if (/\bhydration\b[\s\S]*\bmismatch(?:es)?\b/i.test(message.text())) errors.push(message.text())
+        })
+        page.on('pageerror', (error) => errors.push(error.message))
+        // A busy machine can take tens of seconds to serve and hydrate one page.
+        page.setDefaultTimeout(60_000)
+        const response = await page.goto(`${base}${path}`, { waitUntil: 'domcontentloaded' })
+        assert.equal(response?.status(), 200)
+        assert.equal(page.url(), `${base}${path}`)
+        // A successful HTTP response alone doesn't prove the client hydrated it.
+        const mounted = await page.waitForFunction(() => {
+          const nuxt = document.getElementById('__nuxt')?.__vue_app__?.$nuxt
+          if (nuxt?.isHydrating === false) {
+            return { serverRendered: nuxt.payload.serverRendered, error: nuxt.payload.error?.message }
+          }
+        })
+        const { serverRendered, error } = await mounted.jsonValue()
+        assert.equal(serverRendered, true, 'expected an SSR payload')
+        assert.ok(!error, error)
+        assert.equal(await page.getByRole('heading', { level: 1, name: heading }).count(), 1)
+        assert.equal(errors.length, 0, errors.join('\n'))
+      } finally {
+        await page.close()
+      }
+    })
+  }
 })
 
 describe('server routes', () => {

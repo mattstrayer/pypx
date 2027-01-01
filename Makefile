@@ -32,8 +32,8 @@ test-goopy: ## goopy tests with the race detector (-short skips the scheduled ec
 test-web: ## Web unit tests (vitest)
 	cd web && $(PNPM) run test
 
-test-web-built: ## Build the web app, then check its pages, headers and server routes
-	cd web && $(PNPM) run build && $(PNPM) run test:e2e
+test-web-built: ## Build the web app, then check HTTP responses and hydration in Chromium
+	cd web && $(PNPM) run test:e2e:install && $(PNPM) run build:e2e && $(PNPM) run test:e2e
 
 test-uptime: ## Check scripts/check-uptime.sh against a local server (no network)
 	bash scripts/check-uptime.test.sh

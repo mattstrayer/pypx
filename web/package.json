@@ -15,7 +15,9 @@
   },
   "scripts": {
     "build": "nuxt build",
-    "test:e2e": "node --test __tests__/built-app.mjs",
+    "build:e2e": "PYPX_TEST_HYDRATION=1 nuxt build",
+    "test:e2e": "PLAYWRIGHT_BROWSERS_PATH=0 node --test __tests__/built-app.mjs",
+    "test:e2e:install": "PLAYWRIGHT_BROWSERS_PATH=0 playwright-core install --only-shell chromium",
     "dev": "nuxt dev",
     "fmt": "oxfmt app/",
     "fmt:check": "oxfmt --check app/",
@@ -53,6 +55,7 @@
     "oxfmt": "0.84.0",
     "oxlint": "1.99.0",
     "oxlint-plugin-complexity": "4.2.1",
+    "playwright-core": "1.66.1",
     "typescript": "6.0.3",
     "vitest": "5.1.2",
     "vue-tsc": "3.4.4"

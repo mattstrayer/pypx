@@ -72,10 +72,12 @@ const {
   { server: false, watch: [committedNames] },
 );
 
-// With server: false the status is idle until the browser starts the request, so a shared
-// link renders the skeleton rather than the "enter package names" prompt.
+// The server renders this fetch idle, while the browser has already made it pending when it
+// hydrates (Nuxt starts a server: false fetch in onBeforeMount, before the first render). So
+// the skeleton keys on committed names, not on pending: a link without two names renders the
+// prompt on both sides, and a shared link renders the skeleton on both.
 const loading = computed(
-  () => status.value === "pending" || (status.value === "idle" && committedNames.value.length >= 2),
+  () => committedNames.value.length >= 2 && (status.value === "pending" || status.value === "idle"),
 );
 
 // Column order: successful packages first, then skipped
