@@ -75,6 +75,8 @@ Three pages go beyond that split:
 
 A failed client fetch shows an error with a Retry button instead of an empty state. `useApi` does not retry on its own (`retry: 0`), so each click is one request.
 
+The browser's first render must match the server's HTML, so a page renders the same view whether a `server: false` fetch is idle, as on the server, or already pending, as it is when the browser hydrates. `make test-web-built` loads every page in Chromium from a build with Vue's production mismatch details turned on (`PYPX_TEST_HYDRATION=1`), and fails on any hydration mismatch.
+
 ## Composables
 
 **`composables/useApi.ts`**  

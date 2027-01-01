@@ -21,7 +21,7 @@ importers:
         version: 4.2.0(@nuxt/schema@4.7.1)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(oxc-parser@0.163.0)(rolldown@1.6.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.6.0)(rollup@4.71.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)))
       '@nuxtjs/seo':
         specifier: 6.2.1
-        version: 6.2.1(7ee9f1af5c11fddde2cdaa4b96f2dc6a)
+        version: 6.2.1(40ffb7b246a93e6df199c2c4a1537425)
       '@tailwindcss/vite':
         specifier: 4.3.5
         version: 4.3.5(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
@@ -55,7 +55,7 @@ importers:
     devDependencies:
       '@nuxt/test-utils':
         specifier: 4.5.0
-        version: 4.5.0(a3e2bacfed8ae85ec71f110ed0adc974)
+        version: 4.5.0(f28ac4cad37f460cabf1bf73e570aea8)
       '@takumi-rs/core':
         specifier: 2.23.2
         version: 2.23.2(csstype@3.2.4)
@@ -80,6 +80,9 @@ importers:
       oxlint-plugin-complexity:
         specifier: 4.2.1
         version: 4.2.1(diff@9.0.0)(estree-walker@3.0.3)(oxc-parser@0.163.0)
+      playwright-core:
+        specifier: 1.66.1
+        version: 1.66.1
       typescript:
         specifier: 6.0.3
         version: 6.0.3
@@ -3660,6 +3663,11 @@ packages:
   pkg-types@2.4.0:
     resolution: {integrity: sha512-07Fys7iVx0X6TcviMOgogM1Lk33ZyqOezMnU79S+kffWqwolG/5W9V8EgQSeYCIfFTYVgssRbnH630Oa2+soBA==}
 
+  playwright-core@1.66.1:
+    resolution: {integrity: sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   postcss-calc@11.3.0:
     resolution: {integrity: sha512-DjOpy9au57PK8MXPrjDbGIVjO6VN4CGy4ADzPGi1vEJ0XOpJ/MxoCB5FRgQ3Hnv58oobpBZtERS/qwQVT3WPWQ==}
     engines: {node: ^22.22.3 || ^24.15 || >=26.0}
@@ -5379,7 +5387,7 @@ snapshots:
       rc9: 3.1.0
       std-env: 4.3.0
 
-  '@nuxt/test-utils@4.5.0(a3e2bacfed8ae85ec71f110ed0adc974)':
+  '@nuxt/test-utils@4.5.0(f28ac4cad37f460cabf1bf73e570aea8)':
     dependencies:
       '@clack/prompts': 1.9.0
       '@nuxt/devtools-kit': 3.4.4(@nuxt/schema@4.7.1)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(oxc-parser@0.163.0)(rolldown@1.6.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.6.0)(rollup@4.71.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)))(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
@@ -5408,6 +5416,7 @@ snapshots:
       h3: 2.1.1(crossws@0.4.17(srvx@1.0.10))
       happy-dom: 21.0.4
       nuxt: 4.7.1(@babel/plugin-syntax-jsx@7.29.17(@babel/core@7.29.19(supports-color@10.2.2)))(@babel/plugin-syntax-typescript@7.29.17(@babel/core@7.29.19(supports-color@10.2.2)))(@oxc-project/types@0.161.0)(@types/node@26.6.12)(@vue/compiler-sfc@3.5.47)(acorn@8.19.2)(bare-buffer@3.7.4)(confbox@0.3.2)(db0@0.3.4)(dotenv@17.4.2)(esbuild@0.28.2)(giget@3.3.2)(lightningcss@1.33.0)(mlly@1.8.2)(oxc-parser@0.163.0)(oxlint@1.99.0)(rolldown@1.6.0)(rollup-plugin-visualizer@7.3.0(rolldown@1.6.0)(rollup@4.71.0))(rollup@4.71.0)(srvx@1.0.10)(supports-color@10.2.2)(terser@5.51.4)(typescript@6.0.3)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1)
+      playwright-core: 1.66.1
       vite: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)
       vitest: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(happy-dom@21.0.4)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
       vue-router: 5.7.7(@vue/compiler-sfc@3.5.47)(esbuild@0.28.2)(rolldown@1.6.0)(rollup@4.71.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vue@3.5.48(typescript@6.0.3))
@@ -5577,7 +5586,7 @@ snapshots:
       - unplugin
       - vue
 
-  '@nuxtjs/seo@6.2.1(7ee9f1af5c11fddde2cdaa4b96f2dc6a)':
+  '@nuxtjs/seo@6.2.1(40ffb7b246a93e6df199c2c4a1537425)':
     dependencies:
       '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(oxc-parser@0.163.0)(rolldown@1.6.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.6.0)(rollup@4.71.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)))
       '@nuxtjs/robots': 7.3.1(be31d56a11a0d4f9af4191542cff84a1)
@@ -5585,7 +5594,7 @@ snapshots:
       nuxt: 4.7.1(@babel/plugin-syntax-jsx@7.29.17(@babel/core@7.29.19(supports-color@10.2.2)))(@babel/plugin-syntax-typescript@7.29.17(@babel/core@7.29.19(supports-color@10.2.2)))(@oxc-project/types@0.161.0)(@types/node@26.6.12)(@vue/compiler-sfc@3.5.47)(acorn@8.19.2)(bare-buffer@3.7.4)(confbox@0.3.2)(db0@0.3.4)(dotenv@17.4.2)(esbuild@0.28.2)(giget@3.3.2)(lightningcss@1.33.0)(mlly@1.8.2)(oxc-parser@0.163.0)(oxlint@1.99.0)(rolldown@1.6.0)(rollup-plugin-visualizer@7.3.0(rolldown@1.6.0)(rollup@4.71.0))(rollup@4.71.0)(srvx@1.0.10)(supports-color@10.2.2)(terser@5.51.4)(typescript@6.0.3)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vue-tsc@3.4.4(typescript@6.0.3))(yaml@2.9.1)
       nuxt-ai-ready: 3.7.1(4f15ce838a24c709de20809f0339c822)
       nuxt-link-checker: 6.1.0(4275753ef3c3d2fb2970d9c33005e6ae)
-      nuxt-og-image: 7.4.1(e124bd9914ea0e624f09fae077873d44)
+      nuxt-og-image: 7.4.1(bec9d5259450bec86aa25fa21e84c159)
       nuxt-schema-org: 7.2.0(a4c7289b6fce07a60c77bed10cec39b7)
       nuxt-seo-utils: 9.2.1(08e4b0061af611f0627057a1589d7083)
       nuxt-site-config: 5.2.0(be31d56a11a0d4f9af4191542cff84a1)
@@ -7998,7 +8007,7 @@ snapshots:
       - vue
       - zod
 
-  nuxt-og-image@7.4.1(e124bd9914ea0e624f09fae077873d44):
+  nuxt-og-image@7.4.1(bec9d5259450bec86aa25fa21e84c159):
     dependencies:
       '@clack/prompts': 1.9.0
       '@nuxt/kit': 4.7.1(@nuxt/schema@4.7.1)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.2)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(oxc-parser@0.163.0)(rolldown@1.6.0)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.6.0)(rollup@4.71.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)))
@@ -8035,6 +8044,7 @@ snapshots:
     optionalDependencies:
       '@takumi-rs/core': 2.23.2(csstype@3.2.4)
       fontless: 1.4.1(devframe@1.4.0(cac@7.1.1)(srvx@1.0.10))(esbuild@0.28.2)(jiti@2.7.0)(lightningcss@1.33.0)(postcss@8.5.35)(rolldown@1.6.0)(rollup@4.71.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
+      playwright-core: 1.66.1
       tailwindcss: 4.3.5
       unifont: 1.1.0
     transitivePeerDependencies:
@@ -8657,6 +8667,8 @@ snapshots:
       confbox: 0.3.2
       exsolve: 1.3.1
       pathe: 2.0.3
+
+  playwright-core@1.66.1: {}
 
   postcss-calc@11.3.0(postcss@8.5.35):
     dependencies:
@@ -9396,7 +9408,7 @@ snapshots:
 
   vitest-environment-nuxt@2.0.0:
     dependencies:
-      '@nuxt/test-utils': 4.5.0(a3e2bacfed8ae85ec71f110ed0adc974)
+      '@nuxt/test-utils': 4.5.0(f28ac4cad37f460cabf1bf73e570aea8)
 
   vitest@5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(happy-dom@21.0.4)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)):
     dependencies:

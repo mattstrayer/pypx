@@ -16,7 +16,7 @@ const period = ref("4w");
 const { fetchStats } = useApi();
 const {
   data: stats,
-  pending,
+  status,
   error,
   refresh,
 } = useAsyncData(
@@ -24,6 +24,10 @@ const {
   () => fetchStats(props.name, period.value),
   { server: false, watch: [period, () => props.name] },
 );
+
+// The server renders this fetch idle and the browser hydrates it already pending, so the
+// spinner shows for both: the browser's first render then matches the server's HTML.
+const loading = computed(() => status.value === "idle" || status.value === "pending");
 
 function setPeriod(p: string) {
   period.value = p;
@@ -145,7 +149,7 @@ const sparklineXLabels = computed(() => {
     </div>
 
     <!-- Loading state -->
-    <div v-if="pending" class="flex items-center justify-center py-24">
+    <div v-if="loading" class="flex items-center justify-center py-24">
       <div class="h-8 w-8 animate-spin rounded-full border-2 border-subtle border-t-primary" />
     </div>
 

@@ -48,6 +48,10 @@ export default defineNuxtConfig({
     },
   },
 
+  // Vue leaves class, style and attribute mismatch checks out of production builds;
+  // the built-app test builds them in to catch every hydration mismatch.
+  debug: process.env.PYPX_TEST_HYDRATION === '1' ? { hydration: true } : undefined,
+
   vite: {
     plugins: [
       import('@tailwindcss/vite').then((m) => m.default()),
