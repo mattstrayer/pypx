@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/pypx/api/internal/cache"
@@ -130,13 +131,19 @@ func TestFormFeedDescription_StaleRefreshDoesNotCrash(t *testing.T) {
 	if w := serve(r, "/api/packages/evilpkg"); w.Code != http.StatusOK {
 		t.Fatalf("priming request = %d: %s", w.Code, w.Body.String())
 	}
+	// The priming miss stored the raw PyPI row and the page together, so both
+	// go stale together. A fresh raw row would be reused without asking PyPI.
+	backdateCache(t, dbPath, "raw:evilpkg")
 	backdateCache(t, dbPath, "pkg:evilpkg")
 	version.Store("2.0.0")
 
 	if w := serve(r, "/api/packages/evilpkg"); w.Code != http.StatusOK {
 		t.Fatalf("stale request = %d, want 200", w.Code)
 	}
-	safego.Wait()
+	eventually(t, "the refreshed page row", func() bool {
+		_, fresh, err := c.Get("pkg:evilpkg", time.Hour)
+		return err == nil && fresh
+	})
 
 	w := serve(r, "/api/packages/evilpkg")
 	var page struct {

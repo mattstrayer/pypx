@@ -19,10 +19,8 @@ import (
 	"github.com/pypx/api/internal/markdown"
 	"github.com/pypx/api/internal/pypi"
 	"github.com/pypx/api/internal/rst"
-	"github.com/pypx/api/internal/safego"
 	"github.com/pypx/api/internal/search"
 	"github.com/pypx/api/internal/textfmt"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -75,7 +73,6 @@ type PackageHandler struct {
 	cache         cache.Cacher
 	index         *search.Index
 	releaseSource ReleaseSource
-	sf            singleflight.Group
 	// workTimeout bounds one shared fetch. Tests shorten it.
 	workTimeout time.Duration
 }
@@ -154,18 +151,35 @@ func (h *PackageHandler) FetchPackage(ctx context.Context, name string) (*pypi.P
 	return resp, err
 }
 
-func (h *PackageHandler) fetchPackageWithReleases(ctx context.Context, name string, opts ...cache.LoadOption) (*pypi.PyPIResponse, bool, error) {
-	resp, _, releasesFresh, err := h.loadPackageWithReleases(ctx, name, opts...)
-	return resp, releasesFresh, err
+// packageData is a package's PyPI metadata with its release history in
+// Resp.Releases, and how fresh each of the two inputs was when it was read.
+type packageData struct {
+	Resp *pypi.PyPIResponse
+
+	// RawFresh is the freshness of the raw:{name} row, PyPI's JSON metadata.
+	RawFresh bool
+
+	// ReleasesFresh is false when the release history came from a stale Simple
+	// index, or from the JSON fallback in Simple mode. In JSON and compare modes
+	// the history is the JSON metadata's own, which RawFresh already covers.
+	ReleasesFresh bool
 }
 
-func (h *PackageHandler) loadPackageWithReleases(ctx context.Context, name string, opts ...cache.LoadOption) (resp *pypi.PyPIResponse, rawFresh, releasesFresh bool, err error) {
-	resp, rawFresh, err = h.loadPackage(ctx, name, opts...)
+// Fresh reports whether both inputs were fresh. A response that shows the
+// metadata, the release history or anything computed from either may be kept
+// for the full hour, or stored as a fresh row, only when it is true.
+func (d packageData) Fresh() bool {
+	return d.RawFresh && d.ReleasesFresh
+}
+
+// loadPackageData reads the metadata and the release history through the cache.
+func (h *PackageHandler) loadPackageData(ctx context.Context, name string, opts ...cache.LoadOption) (packageData, error) {
+	resp, rawFresh, err := h.loadPackage(ctx, name, opts...)
 	if err != nil {
-		return nil, false, false, err
+		return packageData{}, err
 	}
-	resp, releasesFresh = h.withReleases(ctx, name, resp, opts...)
-	return resp, rawFresh, releasesFresh, nil
+	resp, releasesFresh := h.withReleases(ctx, name, resp, opts...)
+	return packageData{Resp: resp, RawFresh: rawFresh, ReleasesFresh: releasesFresh}, nil
 }
 
 func (h *PackageHandler) withReleases(ctx context.Context, name string, metadata *pypi.PyPIResponse, opts ...cache.LoadOption) (*pypi.PyPIResponse, bool) {
@@ -174,23 +188,6 @@ func (h *PackageHandler) withReleases(ctx context.Context, name string, metadata
 	var fresh bool
 	resp.Releases, fresh = r.read(ctx, name, metadata.Releases, opts...)
 	return &resp, fresh
-}
-
-// fetchPackageForce fetches from PyPI and updates the raw cache, bypassing any
-// cached value. Used for background revalidation.
-func (h *PackageHandler) fetchPackageForce(ctx context.Context, name string) (*pypi.PyPIResponse, error) {
-	resp, err := h.pypiClient.FetchPackage(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	h.recordSearchDetails(resp)
-
-	cacheKey := "raw:" + pypi.NormalizeName(name)
-	if encoded, err := json.Marshal(resp); err == nil {
-		h.cache.Set(cacheKey, encoded, packageTTL) //nolint:errcheck
-	}
-
-	return resp, nil
 }
 
 // packageName reads the {name} route parameter and returns its PEP 503
@@ -250,94 +247,42 @@ func (h *PackageHandler) get(w http.ResponseWriter, r *http.Request, raw string)
 		cacheKey = "pkg:" + string(h.releaseSource) + ":" + name
 	}
 
-	// Check cache.
-	if data, fresh, err := h.cache.Get(cacheKey, packageTTL); err == nil && data != nil {
-		w.Header().Set("Cache-Control", packageCacheControl(fresh))
-		w.Header().Set("Content-Type", "application/json")
-		var pkg PackageResponse
-		if json.Unmarshal(data, &pkg) == nil {
-			data, _ = json.Marshal(normalizePackageResponse(pkg))
-		}
-		w.Write(data) //nolint:errcheck
-
-		if !fresh {
-			// Serve stale data immediately and refresh in the background.
-			// cache.RefreshInBackground deduplicates concurrent refreshes for
-			// the same key via singleflight.
-			cache.RefreshInBackground(h.cache, cacheKey, packageTTL, func() ([]byte, error) {
-				resp, err := h.fetchPackageForce(context.Background(), name)
-				if err != nil {
-					return nil, err
-				}
-				resp, fresh := h.withReleases(context.Background(), name, resp, cache.RefetchStale())
-				if !fresh {
-					return nil, errors.New("packages: simple release index is not fresh")
-				}
-				return json.Marshal(buildPackageResponse(resp))
-			})
-		}
-		return
-	}
-
-	// Cache miss — fetch, enrich, and cache. singleflight collapses concurrent
-	// misses for the same package into one upstream call. The shared call runs
-	// on its own context, because the first caller's request context ends when
-	// that visitor leaves, which would fail every visitor waiting on the same
-	// call. Each caller stops waiting when its own request ends.
-	ctx := r.Context()
-	ch := h.sf.DoChan(cacheKey, func() (v any, err error) {
-		// singleflight runs this on its own goroutine, which chi's Recoverer
-		// does not cover, and ends the process on a panic that escapes it.
-		defer func() {
-			if p := recover(); p != nil {
-				safego.Recovered("PackageHandler.Get", p)
-				err = safego.ErrPanicked
-			}
-		}()
-		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.workTimeout)
-		defer cancel()
-		// RefetchStale can still return stale metadata if the refresh fails or
-		// the raw key is in backoff. Do not start a fresh page TTL from it.
-		resp, rawFresh, releasesFresh, err := h.loadPackageWithReleases(workCtx, name, cache.RefetchStale())
+	entry, err := cache.Load(r.Context(), h.cache, cacheKey, packageTTL, func(ctx context.Context) (cache.Value, error) {
+		// RefetchStale asks PyPI again for a stale raw row, but still returns
+		// that row when the fetch fails or the raw key is waiting after a
+		// failed one. A page built from it is Partial, so it is not stored.
+		data, err := h.loadPackageData(ctx, name, cache.RefetchStale())
 		if err != nil {
-			return nil, err
+			return cache.Value{}, err
 		}
-		fresh := rawFresh && releasesFresh
-		pkg := buildPackageResponse(resp)
-		b, err := json.Marshal(pkg)
+		b, err := json.Marshal(buildPackageResponse(data.Resp))
 		if err != nil {
-			return nil, err
+			return cache.Value{}, err
 		}
-		if fresh {
-			h.cache.Set(cacheKey, b, packageTTL) //nolint:errcheck
-		}
-		return cache.Value{Data: b, Partial: !fresh}, nil
-	})
-	var res singleflight.Result
-	select {
-	case res = <-ch:
-	case <-ctx.Done():
-		// This caller is gone, or the route's timeout middleware has answered.
-		return
-	}
-	if res.Err != nil {
-		if errors.Is(res.Err, pypi.ErrNotFound) {
+		return cache.Value{Data: b, Partial: !data.Fresh()}, nil
+	}, cache.Timeout(h.workTimeout))
+	if err != nil {
+		switch {
+		case r.Context().Err() != nil:
+			// This caller is gone, or the route's timeout middleware has answered.
+		case errors.Is(err, pypi.ErrNotFound):
 			http.Error(w, "package not found", http.StatusNotFound)
-			return
+		default:
+			http.Error(w, "failed to fetch package", http.StatusBadGateway)
 		}
-		http.Error(w, "failed to fetch package", http.StatusBadGateway)
 		return
 	}
 
-	value, ok := res.Val.(cache.Value)
-	if !ok || value.Data == nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+	// A row stored before every list and map was sent as [] or {} may hold null
+	// for one, which the response contract does not allow.
+	data := entry.Data
+	var pkg PackageResponse
+	if json.Unmarshal(data, &pkg) == nil {
+		data, _ = json.Marshal(normalizePackageResponse(pkg))
 	}
-
-	w.Header().Set("Cache-Control", packageCacheControl(!value.Partial))
+	w.Header().Set("Cache-Control", packageCacheControl(entry.Fresh))
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(value.Data) //nolint:errcheck
+	w.Write(data) //nolint:errcheck
 }
 
 // packageCacheControl gives caches a shorter lifetime for a stale answer
@@ -386,7 +331,7 @@ func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, rawFresh, releasesFresh, err := h.loadPackageWithReleases(r.Context(), name)
+	data, err := h.loadPackageData(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -396,8 +341,8 @@ func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	versions := make([]VersionInfo, 0, len(resp.Releases))
-	for version, releaseFiles := range resp.Releases {
+	versions := make([]VersionInfo, 0, len(data.Resp.Releases))
+	for version, releaseFiles := range data.Resp.Releases {
 		if len(releaseFiles) == 0 {
 			continue
 		}
@@ -440,7 +385,7 @@ func (h *PackageHandler) GetVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", packageCacheControl(rawFresh && releasesFresh))
+	w.Header().Set("Cache-Control", packageCacheControl(data.Fresh()))
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(encoded) //nolint:errcheck
 }
@@ -663,7 +608,7 @@ func (h *PackageHandler) getText(w http.ResponseWriter, r *http.Request, raw str
 		return
 	}
 
-	resp, rawFresh, releasesFresh, err := h.loadPackageWithReleases(r.Context(), name)
+	data, err := h.loadPackageData(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, pypi.ErrNotFound) {
 			http.Error(w, "package not found", http.StatusNotFound)
@@ -673,9 +618,9 @@ func (h *PackageHandler) getText(w http.ResponseWriter, r *http.Request, raw str
 		return
 	}
 
-	pkg := buildPackageMetadata(resp)
+	pkg := buildPackageMetadata(data.Resp)
 	input := packageInputFrom(pkg)
-	w.Header().Set("Cache-Control", packageCacheControl(rawFresh && releasesFresh))
+	w.Header().Set("Cache-Control", packageCacheControl(data.Fresh()))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(textfmt.FormatPackage(&input))) //nolint:errcheck
 }

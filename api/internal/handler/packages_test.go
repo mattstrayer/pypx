@@ -1058,7 +1058,9 @@ func TestGetSWRStaleHitRefreshesInBackground(t *testing.T) {
 	prime := httptest.NewRequest(http.MethodGet, "/packages/requests", nil)
 	router.ServeHTTP(httptest.NewRecorder(), prime)
 
-	// Force the cache entry to be stale by backdating created_at.
+	// The miss stored the raw PyPI row and the page together, so both go stale
+	// together. A fresh raw row would be reused without asking PyPI.
+	backdateCache(t, dbPath, "raw:requests")
 	backdateCache(t, dbPath, "pkg:requests")
 
 	// Point the upstream at v2 so the background refresh picks it up.
@@ -1116,20 +1118,7 @@ func TestGetSWRStaleHitRefreshesInBackground(t *testing.T) {
 
 // TestGetSWRConcurrentStaleHitsRefreshExactlyOnce verifies that N concurrent
 // requests that all see the same stale entry trigger exactly one upstream
-// background refresh (deduplicated via singleflight in RefreshInBackground).
-// setCountingCache wraps a cache.Cacher and counts Set calls, letting a test
-// wait until every fire-and-forget background refresh has completed its write.
-type setCountingCache struct {
-	cache.Cacher
-	sets atomic.Int32
-}
-
-func (s *setCountingCache) Set(key string, value []byte, ttl time.Duration) error {
-	err := s.Cacher.Set(key, value, ttl)
-	s.sets.Add(1)
-	return err
-}
-
+// background refresh (cache.Load shares one build per key).
 func TestGetSWRConcurrentStaleHitsRefreshExactlyOnce(t *testing.T) {
 	const concurrency = 10
 
@@ -1146,11 +1135,8 @@ func TestGetSWRConcurrentStaleHitsRefreshExactlyOnce(t *testing.T) {
 	defer mock.Close()
 
 	c, dbPath := mustTempCache(t)
-	// Count cache writes so the test can wait for the background refresh to finish
-	// its final cache.Set before returning, so it never leaks into a later test.
-	counting := &setCountingCache{Cacher: c}
 	client := pypi.NewClient(pypi.WithBaseURL(mock.URL))
-	h := handler.NewPackageHandler(client, counting)
+	h := handler.NewPackageHandler(client, c)
 	router := chi.NewRouter()
 	router.Get("/packages/{name}", h.Get)
 
@@ -1166,7 +1152,9 @@ func TestGetSWRConcurrentStaleHitsRefreshExactlyOnce(t *testing.T) {
 	primeRouter.Get("/packages/{name}", primeHandler.Get)
 	primeRouter.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/packages/requests", nil))
 
-	// Force stale.
+	// The prime stored the raw PyPI row and the page together, so both go stale
+	// together. A fresh raw row would be reused without asking PyPI.
+	backdateCache(t, dbPath, "raw:requests")
 	backdateCache(t, dbPath, "pkg:requests")
 
 	// Fire concurrency concurrent GETs — all should see stale and return 200.
@@ -1188,27 +1176,17 @@ func TestGetSWRConcurrentStaleHitsRefreshExactlyOnce(t *testing.T) {
 	}
 
 	close(ready)
-	// Give goroutines time to issue their background refresh calls and block on gate.
-	time.Sleep(100 * time.Millisecond)
-
-	// Release all blocked refresh calls.
+	// A stale hit answers without waiting for the refresh, and the refresh
+	// cannot finish before the gate opens, so every hit met it in flight.
+	wg.Wait()
 	close(gate)
 
-	wg.Wait()
-
-	// The dedup'd background refresh from RefreshInBackground runs independently
-	// of the HTTP handler goroutines, so wg.Wait() does not cover it. Wait until
-	// exactly one upstream call has been observed AND its cache.Set has landed
-	// (cache.Set is the refresh goroutine's last step), so it never leaks past
-	// this test. This also drains the process-global refreshGroup key before the
-	// next iteration reuses it.
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if upstreamCount.Load() >= 1 && counting.sets.Load() >= 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	// The refresh outlives the requests. Waiting for the page row it writes
+	// last keeps it from outliving this test's cache.
+	eventually(t, "the refreshed page row", func() bool {
+		_, fresh, err := c.Get("pkg:requests", time.Hour)
+		return err == nil && fresh
+	})
 
 	if got := upstreamCount.Load(); got != 1 {
 		t.Errorf("expected exactly 1 upstream background-refresh call (singleflight dedup), got %d", got)

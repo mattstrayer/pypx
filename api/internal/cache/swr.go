@@ -17,9 +17,6 @@ import (
 // After a refresh of key fails or panics, calls for key start no fetch for the
 // interval Load waits after a failed build, so the caller keeps serving its
 // stale value.
-//
-// Load covers the handlers that cache a rebuildable response; this remains for
-// the one caller that refreshes a derived value through another key.
 func RefreshInBackground(c Cacher, key string, ttl time.Duration, fetch func() ([]byte, error)) {
 	fk := flightKey(c, key)
 	if retries.waiting(fk) {
